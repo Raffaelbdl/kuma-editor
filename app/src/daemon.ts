@@ -4,9 +4,11 @@
 // The one it does **not** own is a daemon already serving the same project file. Two
 // daemons writing one `.kuma.json` would each believe they own it — the invariant the
 // design rests on — and that one is usually a `kuma mcp`. So the shell attaches instead,
-// and leaves it running.
+// and leaves it running. It is found wherever it listens: `kuma servers` reads the notes
+// every daemon leaves (`crates/kuma-daemon/src/running.rs`), so a `kuma mcp` that started
+// a private daemon on a spare port is joined, not doubled.
 
-import { ChildProcess, spawn } from "node:child_process";
+import { ChildProcess, execFile, spawn } from "node:child_process";
 import net from "node:net";
 import fs from "node:fs";
 import path from "node:path";
@@ -38,10 +40,10 @@ export interface StartOptions {
   onExit: (d: Daemon, code: number | null, signal: string | null) => void;
 }
 
-/** `/api/health` from a daemon on `port`, or null if nothing healthy answers. */
-async function health(port: number, timeoutMs = 1500): Promise<Record<string, unknown> | null> {
+/** `/api/health` from the daemon at `url`, or null if nothing healthy answers. */
+async function health(url: string, timeoutMs = 1500): Promise<Record<string, unknown> | null> {
   try {
-    const r = await fetch(`http://127.0.0.1:${port}/api/health`, { signal: AbortSignal.timeout(timeoutMs) });
+    const r = await fetch(`${url}/api/health`, { signal: AbortSignal.timeout(timeoutMs) });
     if (!r.ok) return null;
     return (await r.json()) as Record<string, unknown>;
   } catch {
@@ -57,11 +59,72 @@ function realpath(p: string): string {
   }
 }
 
-/** True when the daemon on `port` serves exactly `projectFile`. */
-async function serves(port: number, projectFile: string): Promise<boolean> {
-  const h = await health(port);
-  const theirs = typeof h?.project === "string" ? h.project : null;
-  return theirs !== null && realpath(theirs) === realpath(projectFile);
+/** Whether two paths name one file, links and all. */
+export function sameFile(a: string, b: string): boolean {
+  return realpath(a) === realpath(b);
+}
+
+/** True when the daemon at `url` serves exactly `projectFile`. */
+async function serves(url: string, projectFile: string): Promise<boolean> {
+  const h = await health(url);
+  return typeof h?.project === "string" && sameFile(h.project, projectFile);
+}
+
+/** One daemon as `kuma servers --json` reports it. */
+export interface Running {
+  /** Where its editor is: `http://127.0.0.1:<port>`. */
+  url: string;
+  /** The project file it serves, absolute. */
+  project: string;
+  /** Null for a daemon on 7455 that left no note (one from before notes). */
+  pid: number | null;
+  /** Seconds since the epoch. */
+  started: number | null;
+  revision: number | null;
+  /** False when its port is held but `/api/health` did not answer in time: busy, or hung. */
+  answering: boolean;
+}
+
+/**
+ * Every kuma daemon on this machine, by `kuma servers --json` — the one reader of the
+ * notes daemons leave, which also drops the notes of daemons that were killed. Empty when
+ * it cannot say (a `kuma` from before `servers`, or one that failed): a list that is
+ * missing a daemon only costs the launcher a suggestion, and `start` its own check on 7455.
+ */
+export function running(bin: string, timeoutMs = 10_000): Promise<Running[]> {
+  return new Promise((resolve) => {
+    execFile(bin, ["servers", "--json"], { encoding: "utf8", timeout: timeoutMs }, (err, stdout) => {
+      if (err) return resolve([]);
+      try {
+        const parsed: unknown = JSON.parse(stdout);
+        if (!Array.isArray(parsed)) return resolve([]);
+        resolve(
+          parsed
+            .filter((x): x is Record<string, unknown> => typeof x?.url === "string" && typeof x?.project === "string")
+            .map((x) => ({
+              url: String(x.url).replace(/\/+$/, ""),
+              project: String(x.project),
+              pid: typeof x.pid === "number" ? x.pid : null,
+              started: typeof x.started === "number" ? x.started : null,
+              revision: typeof x.revision === "number" ? x.revision : null,
+              answering: x.answering !== false,
+            })),
+        );
+      } catch {
+        resolve([]);
+      }
+    });
+  });
+}
+
+/** A daemon already serving `projectFile`, found by its note, wherever it listens. */
+async function alreadyServing(bin: string, projectFile: string): Promise<string | null> {
+  for (const r of await running(bin)) {
+    // Asked again rather than trusted: the listing is a moment old, and attaching to the
+    // wrong project's daemon would show that project in this one's window.
+    if (r.answering && sameFile(r.project, projectFile) && (await serves(r.url, projectFile))) return r.url;
+  }
+  return null;
 }
 
 async function portFree(port: number): Promise<boolean> {
@@ -93,13 +156,17 @@ async function freePort(): Promise<number> {
  * a project opened there is a project Claude Code can join without configuration.
  */
 async function choosePort(projectFile: string): Promise<{ port: number; attach: boolean }> {
-  if (await serves(DEFAULT_PORT, projectFile)) return { port: DEFAULT_PORT, attach: true };
+  if (await serves(`http://127.0.0.1:${DEFAULT_PORT}`, projectFile)) return { port: DEFAULT_PORT, attach: true };
   if (await portFree(DEFAULT_PORT)) return { port: DEFAULT_PORT, attach: false };
   return { port: await freePort(), attach: false };
 }
 
 export async function start(opts: StartOptions): Promise<Daemon> {
   const projectFile = path.resolve(opts.projectFile);
+  const theirs = await alreadyServing(opts.bin, projectFile);
+  if (theirs) {
+    return { projectFile, port: Number(new URL(theirs).port) || 80, url: theirs, owned: false, child: null, log: [] };
+  }
   const { port, attach } = await choosePort(projectFile);
   const url = `http://127.0.0.1:${port}`;
 
@@ -139,7 +206,7 @@ export async function start(opts: StartOptions): Promise<Daemon> {
   // shows up as an exit with a reason on stderr rather than as a timeout.
   const deadline = Date.now() + START_TIMEOUT_MS;
   for (;;) {
-    if (await serves(port, projectFile)) {
+    if (await serves(url, projectFile)) {
       settled = true;
       return daemon;
     }

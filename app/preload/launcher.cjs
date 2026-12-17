@@ -6,6 +6,8 @@ const { contextBridge, ipcRenderer, webUtils } = require("electron");
 contextBridge.exposeInMainWorld("launcher", {
   info: () => ipcRenderer.invoke("app:info"),
   recents: () => ipcRenderer.invoke("recents:list"),
+  /** Daemons already serving a project on this machine (`kuma servers`). */
+  running: () => ipcRenderer.invoke("running:list"),
   forget: (file) => ipcRenderer.invoke("recents:remove", String(file)),
   clearRecents: () => ipcRenderer.invoke("recents:clear"),
   pickProject: () => ipcRenderer.invoke("project:pick"),

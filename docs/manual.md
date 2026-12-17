@@ -416,7 +416,23 @@ native file picker, file drops, and a daemon that starts and stops with the wind
 
 ```
 npm run app                                  # installs its own deps on first run, builds, starts
+npm run app:install                          # Linux: add "kuma" to the desktop's app grid
 ```
+
+`app:install` writes a `kuma-app` command to `~/.local/bin`, the bear as an icon, and a
+`kuma-app.desktop` entry, all pointing at this checkout — so a rebuild is picked up without
+reinstalling; only moving the checkout needs it again. The command puts the `node` the
+install ran under first on `PATH`, because an app started from the desktop does not get
+what a shell rc adds (nvm's `node` above all) and the hyperframes CLI runs under `node`.
+`npm --prefix app run uninstall-desktop` takes all three away.
+
+On Ubuntu 23.10 and later, Electron started from the app grid aborts at once: the kernel
+refuses the user namespaces Chromium's sandbox needs to any program without an AppArmor
+profile (`kernel.apparmor_restrict_unprivileged_userns`). From a terminal it works only
+because VS Code's or Claude's own profile is inherited. `app:install` writes a profile that
+names kuma's Electron, as `/etc/apparmor.d/code` does for VS Code, and prints the one `sudo`
+command that installs it; until it is installed, clicking the icon shows a notification
+saying so rather than nothing.
 
 It opens a **launcher**, dressed as the editor is: your recent projects, each with its
 frame's shape, size and rate, and *open…* (Ctrl+O) and *new project* (Ctrl+N) in the top bar;
@@ -434,7 +450,13 @@ configuration.
 The one daemon the app does *not* stop is one that was already serving that project file
 when you opened it. Two daemons writing one `.kuma.json` would each think they own it, and
 the one already there is usually a `kuma mcp` with a Claude Code session behind it, so the
-app shares it instead and leaves it running.
+app shares it instead and leaves it running. It is found wherever it listens, through the
+notes below — a `kuma mcp` that could not have 7455 runs its daemon on a spare port.
+
+So the launcher also lists, above the projects, what is **running now**: every daemon on the
+machine (`kuma servers`), with its project, address and uptime, checked again every few
+seconds while the launcher is on screen. Opening one joins the work an agent or a terminal
+has under way, and closing its window leaves that daemon running as it was found.
 
 Any project open in the app can also be opened in a browser: **`kuma servers`** (or `kuma
 ps`) lists every daemon running on the machine with its address and project — the app's,

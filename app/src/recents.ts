@@ -81,7 +81,7 @@ export function nameOf(file: string): string {
 }
 
 /** Size and fps read straight off the file — a read-only peek, so no daemon is needed. */
-function summarize(file: string): Partial<Recent> {
+export function summarize(file: string): Partial<Recent> {
   try {
     const p = JSON.parse(fs.readFileSync(file, "utf8")) as { name?: string; width?: number; height?: number; fps?: { num?: number; den?: number } | number };
     const fps = typeof p.fps === "number" ? p.fps : p.fps?.num && p.fps?.den ? p.fps.num / p.fps.den : undefined;

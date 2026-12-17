@@ -11,6 +11,26 @@ interface Recent {
   missing?: boolean;
 }
 
+/** A daemon already serving a project on this machine (`kuma servers`), as the main
+ *  process describes it. */
+interface Running {
+  url: string;
+  project: string;
+  name: string;
+  pid: number | null;
+  /** Seconds since the epoch. */
+  started: number | null;
+  answering: boolean;
+  width?: number;
+  height?: number;
+  fps?: string;
+  missing?: boolean;
+  /** Already in a window of this app. */
+  open: boolean;
+  /** This app started it, rather than an agent's `kuma mcp` or a terminal's `kuma serve`. */
+  owned: boolean;
+}
+
 interface AppInfo {
   version: string;
   kuma: { bin: string; repo: string; version: string } | null;
@@ -32,6 +52,7 @@ interface NewProject {
 interface LauncherBridge {
   info(): Promise<AppInfo>;
   recents(): Promise<Recent[]>;
+  running(): Promise<Running[]>;
   forget(file: string): Promise<Recent[]>;
   clearRecents(): Promise<Recent[]>;
   pickProject(): Promise<string | null>;
@@ -97,6 +118,12 @@ const dropHint = document.getElementById("drop-hint")!;
 
 let info: AppInfo;
 let recents: Recent[] = [];
+let running: Running[] = [];
+/** The "running now" box of the projects page, redrawn on its own as daemons come and go
+ *  so the rest of the page — the filter's focus above all — is left alone. */
+let runningBox: HTMLElement | null = null;
+/** The projects page's list, for the same reason: its "running" tags follow that list. */
+let recentsList: HTMLElement | null = null;
 let filter = "";
 let view: "recents" | "new" = "recents";
 
@@ -166,6 +193,10 @@ function showRecents() {
   view = "recents";
   const p = page();
 
+  runningBox = el("section", "running");
+  p.appendChild(runningBox);
+  renderRunning();
+
   const head = el("div", "head");
   const count = el("span", "count", recents.length ? String(recents.length) : "");
   const filterBox = el("label", "filter");
@@ -177,6 +208,7 @@ function showRecents() {
   search.oninput = () => {
     filter = search.value;
     renderList(list);
+    renderRunning();
   };
   filterBox.append(el("span", "", "/"), search);
   head.append(el("h1", "", "projects"), count, el("span", "spacer"));
@@ -193,13 +225,14 @@ function showRecents() {
 
   const list = el("div", "list");
   p.appendChild(list);
+  recentsList = list;
   renderList(list);
   // The filter is the only thing worth typing into here.
   if (recents.length > 6) search.focus();
 }
 
 /** The frame's shape, to scale inside a 36px box, so a vertical project looks like one. */
-function shape(r: Recent): HTMLElement {
+function shape(r: { width?: number; height?: number }): HTMLElement {
   const box = el("div", "shape");
   const frame = el("i");
   const w = r.width && r.height ? r.width : 16;
@@ -241,6 +274,7 @@ function renderList(list: HTMLElement) {
     const name = el("div", "name");
     name.appendChild(el("span", "", r.name));
     if (r.missing) name.appendChild(el("span", "tag", "missing"));
+    else if (running.some((d) => d.project === r.path)) name.appendChild(el("span", "tag live", "running"));
     const pathLine = el("div", "path", shortPath(r.path));
     pathLine.title = r.path;
     who.append(name, pathLine);
@@ -269,6 +303,104 @@ function renderList(list: HTMLElement) {
       };
     }
     list.appendChild(row);
+  }
+}
+
+// ---- running now ----
+
+const matches = (name: string, p: string) => {
+  const q = filter.trim().toLowerCase();
+  return !q || name.toLowerCase().includes(q) || p.toLowerCase().includes(q);
+};
+
+/** "3m", "2h", "4d": how long a daemon has been up. */
+function uptime(started: number): string {
+  const s = Math.max(0, Date.now() / 1000 - started);
+  if (s < 60) return `${Math.floor(s)}s`;
+  if (s < 3600) return `${Math.floor(s / 60)}m`;
+  if (s < 86400) return `${Math.floor(s / 3600)}h`;
+  return `${Math.floor(s / 86400)}d`;
+}
+
+/**
+ * The daemons already serving a project — usually an agent's `kuma mcp` — offered first,
+ * since opening one joins work that is under way. Opening attaches to that daemon rather
+ * than starting a second writer for the file (`daemon.start`); closing the window then
+ * leaves it running, as it was found. Nothing is drawn when nothing runs.
+ */
+function renderRunning() {
+  const box = runningBox;
+  if (!box) return;
+  const shown = running.filter((r) => matches(r.name, r.project));
+  box.replaceChildren();
+  box.style.display = shown.length ? "" : "none";
+  if (!shown.length) return;
+
+  const head = el("div", "head");
+  head.append(el("h1", "", "running now"), el("span", "count", String(shown.length)));
+  const why = el("span", "why", "already open in kuma, an agent's session or a terminal — open one to join it");
+  head.appendChild(why);
+  box.appendChild(head);
+
+  const list = el("div", "list");
+  for (const r of shown) {
+    const usable = r.answering && !r.missing;
+    const row = el("div", `recent live${usable ? "" : " missing"}`);
+    const who = el("div", "who");
+    const name = el("div", "name");
+    name.appendChild(el("span", "", r.name));
+    if (r.open) name.appendChild(el("span", "tag here", "open here"));
+    if (!r.answering) name.appendChild(el("span", "tag", "not answering"));
+    else if (r.missing) name.appendChild(el("span", "tag", "missing"));
+    const pathLine = el("div", "path", shortPath(r.project));
+    pathLine.title = r.project;
+    who.append(name, pathLine);
+
+    const meta = el("div", "meta");
+    const facts = [r.width && r.height ? `${r.width}×${r.height}` : "", r.fps ? `${r.fps} fps` : ""].filter(Boolean).join(" · ");
+    const where = [r.url.replace(/^https?:\/\//, ""), r.started ? `up ${uptime(r.started)}` : ""].filter(Boolean).join(" · ");
+    const whereLine = el("div", "when", where);
+    whereLine.title = [r.url, r.pid ? `pid ${r.pid}` : "", r.owned ? "started by this app" : "started elsewhere — closing its window leaves it running"].filter(Boolean).join("\n");
+    meta.append(el("div", "", facts), whereLine);
+
+    const go = button(r.open ? "show" : "open", () => {}, "go");
+    go.disabled = !usable;
+    go.onclick = (e) => {
+      e.stopPropagation();
+      void open(r.project);
+    };
+
+    row.append(shape(r), who, meta, go);
+    if (usable) {
+      row.tabIndex = 0;
+      row.onclick = () => void open(r.project);
+      row.onkeydown = (e) => {
+        if (e.key === "Enter" && e.target === row) void open(r.project);
+      };
+    }
+    list.appendChild(row);
+  }
+  box.appendChild(list);
+}
+
+/** Ask again which daemons run, and redraw only if that changed. */
+let refreshing = false;
+async function refreshRunning() {
+  if (refreshing || !info?.kuma) return;
+  refreshing = true;
+  try {
+    const next = await launcher.running();
+    const changed = JSON.stringify(next) !== JSON.stringify(running);
+    running = next;
+    if (changed && view === "recents") {
+      renderRunning();
+      // The recents' "running" tags read the same list.
+      if (recentsList) renderList(recentsList);
+    }
+  } catch {
+    // A listing that failed this time costs a suggestion, nothing more.
+  } finally {
+    refreshing = false;
   }
 }
 
@@ -485,16 +617,26 @@ window.addEventListener("keydown", (e) => {
 
 // ---- start ----
 
+/** How often the launcher asks which daemons run while it is on screen. Each ask is one
+ *  `kuma servers`, a process and a few loopback requests. */
+const RUNNING_EVERY_MS = 5_000;
+
 async function start() {
   [info, recents] = await Promise.all([launcher.info(), launcher.recents()]);
   renderChrome();
   showRecents();
+  void refreshRunning();
+  setInterval(() => {
+    if (document.visibilityState === "visible") void refreshRunning();
+  }, RUNNING_EVERY_MS);
+  window.addEventListener("focus", () => void refreshRunning());
   launcher.onCommand((name) => {
     if (name === "new-project" && info.kuma) showNew();
   });
   launcher.onRecentsChanged(async () => {
     recents = await launcher.recents();
     if (view === "recents") showRecents();
+    void refreshRunning();
   });
 }
 

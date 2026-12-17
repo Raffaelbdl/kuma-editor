@@ -110,3 +110,12 @@ kbd { font: 10px var(--mono); border: 1px solid var(--line); padding: 0 4px; col
 #drop-hint > div { display: flex; flex-direction: column; align-items: center; gap: 16px; font: 400 12px var(--label); text-transform: lowercase; }
 #drop-hint .mono { font: 13px var(--mono); color: var(--accent-text); text-transform: none; }
 #drop-hint.on { display: flex; }
+
+/* ---- running now: daemons already serving a project, offered before the history */
+.running { margin-bottom: 26px; }
+.running .head .why { font-size: 11px; color: var(--fg-3); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+.running .list { border-color: color-mix(in srgb, var(--accent) 45%, var(--line-2)); }
+.recent .go { padding: 3px 10px; font-size: 11px; }
+.recent.live:hover .go:not(:disabled), .recent.live:focus-visible .go:not(:disabled) { border-color: var(--accent); color: var(--accent-text); }
+.tag.live { background: var(--accent); color: var(--on-accent); }
+.tag.here { background: var(--bg-2); color: var(--fg-2); border: 1px solid var(--line); }

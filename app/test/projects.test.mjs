@@ -3,23 +3,21 @@
 // failure it produces is the exact one a stale binary produced in practice.
 
 import { strict as assert } from "node:assert";
-import { after, describe, it } from "node:test";
+import { describe, it } from "node:test";
 import fs from "node:fs";
-import os from "node:os";
 import path from "node:path";
 import { createRequire } from "node:module";
+import { scratch } from "./helpers.mjs";
 
 const require = createRequire(import.meta.url);
 const projects = require("../dist/projects.js");
 const REPO = path.resolve(import.meta.dirname, "..", "..");
 
-const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "kuma-projects-test-"));
-after(() => fs.rmSync(tmp, { recursive: true, force: true }));
+const { dir: tmp, write } = scratch("kuma-projects-test-");
 
 /** A fake `kuma` whose `init` writes `body` at `--project`. */
 function fakeKuma(name, body) {
-  const bin = path.join(tmp, name);
-  fs.writeFileSync(bin, `#!/bin/sh
+  return write(name, `#!/bin/sh
 out=""
 while [ $# -gt 0 ]; do case "$1" in --project) out="$2"; shift 2;; *) shift;; esac; done
 mkdir -p "$(dirname "$out")"
@@ -27,21 +25,13 @@ cat > "$out" <<'JSON'
 ${body}
 JSON
 exit 0
-`);
-  fs.chmodSync(bin, 0o755);
-  return bin;
+`, 0o755);
 }
 
 const GOOD = '{"version":1,"name":"x","master":"main","bin":{"main":{"name":"Main","source":{"tracks":[],"markers":[]}}}}';
 const OLD_FORMAT = '{"version":1,"name":"x","assets":{},"tracks":[],"markers":[]}';
 
 describe("checkOpenable", () => {
-  const write = (name, text) => {
-    const f = path.join(tmp, name);
-    fs.writeFileSync(f, text);
-    return f;
-  };
-
   it("accepts a project", () => {
     projects.checkOpenable(write("ok.kuma.json", GOOD));
   });

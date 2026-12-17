@@ -3,18 +3,17 @@
 // without Electron, a daemon or a display.
 
 import { strict as assert } from "node:assert";
-import { after, describe, it } from "node:test";
+import { describe, it } from "node:test";
 import fs from "node:fs";
-import os from "node:os";
 import path from "node:path";
 import { createRequire } from "node:module";
+import { scratch } from "./helpers.mjs";
 
 const require = createRequire(import.meta.url);
 const kuma = require("../dist/kuma.js");
 const REPO = path.resolve(import.meta.dirname, "..", "..");
 
-const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "kuma-app-test-"));
-after(() => fs.rmSync(tmp, { recursive: true, force: true }));
+const { dir: tmp } = scratch("kuma-app-test-");
 
 /** Run `fn` with these env vars set, restoring whatever was there. */
 function withEnv(vars, fn) {

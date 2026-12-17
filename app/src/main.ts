@@ -16,7 +16,7 @@ import { pathToFileURL } from "node:url";
 import * as daemon from "./daemon";
 import type { Daemon } from "./daemon";
 import * as projects from "./projects";
-import { Recents, nameOf, summarize } from "./recents";
+import { Recents, describe, nameOf } from "./recents";
 import { Kuma, libraryFallback, repoWarnings, resolveKuma, uiBuildProblem } from "./kuma";
 
 const APP_DIR = path.resolve(__dirname, "..");
@@ -502,18 +502,11 @@ function wireIpc() {
    *  One opened from here is attached to, never doubled (`daemon.start`). */
   ipcMain.handle("running:list", async () => {
     if (!kuma) return [];
-    const open = [...editors.values()];
+    const open = new Map([...editors.values()].map((d) => [daemon.realpath(d.projectFile), d]));
     return (await daemon.running(kuma.bin)).map((r) => {
-      const here = open.find((d) => daemon.sameFile(d.projectFile, r.project));
-      return {
-        ...r,
-        name: nameOf(r.project),
-        ...summarize(r.project),
-        missing: !fs.existsSync(r.project),
-        // Open in a window of this shell; `owned` when this shell also started it.
-        open: !!here,
-        owned: !!here?.owned,
-      };
+      const here = open.get(daemon.realpath(r.project));
+      // `open`: in a window of this shell; `owned`: this shell also started it.
+      return { ...r, ...describe(r.project), open: !!here, owned: !!here?.owned };
     });
   });
 

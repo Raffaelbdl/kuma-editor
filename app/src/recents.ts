@@ -52,13 +52,14 @@ export class Recents {
 
   /** Newest first, each marked with whether its file is still there. */
   list(): Recent[] {
-    return this.items.map((r) => ({ ...r, ...summarize(r.path), missing: !fs.existsSync(r.path) }));
+    return this.items.map((r) => ({ ...r, ...describe(r.path) }));
   }
 
   /** Record an open. Moves an existing entry to the front rather than duplicating it. */
   touch(file: string): void {
     const p = path.resolve(file);
-    this.items = [{ path: p, name: nameOf(p), openedAt: Date.now(), ...summarize(p) }, ...this.items.filter((r) => path.resolve(r.path) !== p)].slice(0, MAX);
+    const { missing: _, ...about } = describe(p);
+    this.items = [{ path: p, openedAt: Date.now(), ...about }, ...this.items.filter((r) => path.resolve(r.path) !== p)].slice(0, MAX);
     this.save();
   }
 
@@ -80,19 +81,36 @@ export function nameOf(file: string): string {
   return path.basename(file).replace(/\.kuma\.json$/i, "").replace(/\.json$/i, "");
 }
 
-/** Size and fps read straight off the file — a read-only peek, so no daemon is needed. */
-export function summarize(file: string): Partial<Recent> {
+/** What a project row shows about a file: its name, size and rate, or that it is gone. */
+export type About = Pick<Recent, "name" | "width" | "height" | "fps"> & { missing: boolean };
+
+/** Each file's `About`, by its mtime and size: the launcher asks every few seconds for every
+ *  running project, and a project file can be large and rarely changes. */
+const described = new Map<string, { mtimeMs: number; size: number; about: About }>();
+
+/** Name, size and fps read straight off the file — a read-only peek, so no daemon is needed. */
+export function describe(file: string): About {
+  let stat: fs.Stats;
+  try {
+    stat = fs.statSync(file);
+  } catch {
+    described.delete(file);
+    return { name: nameOf(file), missing: true };
+  }
+  const hit = described.get(file);
+  if (hit && hit.mtimeMs === stat.mtimeMs && hit.size === stat.size) return hit.about;
+  const about: About = { name: nameOf(file), missing: false };
   try {
     const p = JSON.parse(fs.readFileSync(file, "utf8")) as { name?: string; width?: number; height?: number; fps?: { num?: number; den?: number } | number };
     const fps = typeof p.fps === "number" ? p.fps : p.fps?.num && p.fps?.den ? p.fps.num / p.fps.den : undefined;
-    return {
-      name: p.name || nameOf(file),
-      width: p.width,
-      height: p.height,
-      // 29.97 rather than 29.970029970029973, and 30 rather than 30.00.
-      fps: fps === undefined ? undefined : String(Math.round(fps * 100) / 100),
-    };
+    about.name = p.name || about.name;
+    about.width = p.width;
+    about.height = p.height;
+    // 29.97 rather than 29.970029970029973, and 30 rather than 30.00.
+    if (fps !== undefined) about.fps = String(Math.round(fps * 100) / 100);
   } catch {
-    return {};
+    // Unreadable or not JSON: the name from the file name is all there is to say.
   }
+  described.set(file, { mtimeMs: stat.mtimeMs, size: stat.size, about });
+  return about;
 }

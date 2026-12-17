@@ -12,17 +12,19 @@ import { ChildProcess, execFile, spawn } from "node:child_process";
 import net from "node:net";
 import fs from "node:fs";
 import path from "node:path";
+import { promisify } from "node:util";
 
+const run = promisify(execFile);
 
 /** Where a hand-run `kuma serve` and `kuma mcp` look by default. */
 const DEFAULT_PORT = 7455;
+const DEFAULT_URL = `http://127.0.0.1:${DEFAULT_PORT}`;
 const START_TIMEOUT_MS = 30_000;
 const KILL_GRACE_MS = 4_000;
 
 export interface Daemon {
   /** Canonical project file this daemon serves. */
   projectFile: string;
-  port: number;
   url: string;
   /** True when this shell spawned it, and therefore kills it. */
   owned: boolean;
@@ -51,7 +53,7 @@ async function health(url: string, timeoutMs = 1500): Promise<Record<string, unk
   }
 }
 
-function realpath(p: string): string {
+export function realpath(p: string): string {
   try {
     return fs.realpathSync(p);
   } catch {
@@ -60,7 +62,7 @@ function realpath(p: string): string {
 }
 
 /** Whether two paths name one file, links and all. */
-export function sameFile(a: string, b: string): boolean {
+function sameFile(a: string, b: string): boolean {
   return realpath(a) === realpath(b);
 }
 
@@ -80,7 +82,6 @@ export interface Running {
   pid: number | null;
   /** Seconds since the epoch. */
   started: number | null;
-  revision: number | null;
   /** False when its port is held but `/api/health` did not answer in time: busy, or hung. */
   answering: boolean;
 }
@@ -88,42 +89,39 @@ export interface Running {
 /**
  * Every kuma daemon on this machine, by `kuma servers --json` — the one reader of the
  * notes daemons leave, which also drops the notes of daemons that were killed. Empty when
- * it cannot say (a `kuma` from before `servers`, or one that failed): a list that is
- * missing a daemon only costs the launcher a suggestion, and `start` its own check on 7455.
+ * it cannot say (a `kuma` from before `servers`, or one that failed): a list missing a
+ * daemon only costs the launcher a suggestion.
  */
-export function running(bin: string, timeoutMs = 10_000): Promise<Running[]> {
-  return new Promise((resolve) => {
-    execFile(bin, ["servers", "--json"], { encoding: "utf8", timeout: timeoutMs }, (err, stdout) => {
-      if (err) return resolve([]);
-      try {
-        const parsed: unknown = JSON.parse(stdout);
-        if (!Array.isArray(parsed)) return resolve([]);
-        resolve(
-          parsed
-            .filter((x): x is Record<string, unknown> => typeof x?.url === "string" && typeof x?.project === "string")
-            .map((x) => ({
-              url: String(x.url).replace(/\/+$/, ""),
-              project: String(x.project),
-              pid: typeof x.pid === "number" ? x.pid : null,
-              started: typeof x.started === "number" ? x.started : null,
-              revision: typeof x.revision === "number" ? x.revision : null,
-              answering: x.answering !== false,
-            })),
-        );
-      } catch {
-        resolve([]);
-      }
-    });
-  });
+export async function running(bin: string, timeoutMs = 10_000): Promise<Running[]> {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse((await run(bin, ["servers", "--json"], { encoding: "utf8", timeout: timeoutMs })).stdout);
+  } catch {
+    return [];
+  }
+  if (!Array.isArray(parsed)) return [];
+  return parsed
+    .filter((x): x is { url: string; project: string } & Record<string, unknown> => typeof x?.url === "string" && typeof x?.project === "string")
+    .map((x) => ({
+      url: x.url.replace(/\/+$/, ""),
+      project: x.project,
+      pid: typeof x.pid === "number" ? x.pid : null,
+      started: typeof x.started === "number" ? x.started : null,
+      answering: x.answering !== false,
+    }));
 }
 
-/** A daemon already serving `projectFile`, found by its note, wherever it listens. */
+/**
+ * The daemon already serving `projectFile`, wherever it listens, or null. 7455 is asked
+ * first: one request, and where an agent's `kuma mcp` usually is. Otherwise the notes are
+ * read, and a match asked again rather than trusted — the listing compares paths as written
+ * and is a moment old, and the wrong project's daemon would show it in this one's window.
+ */
 async function alreadyServing(bin: string, projectFile: string): Promise<string | null> {
-  for (const r of await running(bin)) {
-    // Asked again rather than trusted: the listing is a moment old, and attaching to the
-    // wrong project's daemon would show that project in this one's window.
-    if (r.answering && sameFile(r.project, projectFile) && (await serves(r.url, projectFile))) return r.url;
-  }
+  if (await serves(DEFAULT_URL, projectFile)) return DEFAULT_URL;
+  const mine = realpath(projectFile);
+  const candidates = (await running(bin)).filter((r) => r.url !== DEFAULT_URL && r.answering && realpath(r.project) === mine);
+  for (const r of candidates) if (await serves(r.url, projectFile)) return r.url;
   return null;
 }
 
@@ -151,28 +149,20 @@ async function freePort(): Promise<number> {
 }
 
 /**
- * The port to serve `projectFile` on. 7455 is preferred because that is where
+ * The port a daemon of our own serves on. 7455 is preferred because that is where
  * `kuma mcp` — and so the `.mcp.json` that `kuma init` writes — looks for a daemon:
  * a project opened there is a project Claude Code can join without configuration.
  */
-async function choosePort(projectFile: string): Promise<{ port: number; attach: boolean }> {
-  if (await serves(`http://127.0.0.1:${DEFAULT_PORT}`, projectFile)) return { port: DEFAULT_PORT, attach: true };
-  if (await portFree(DEFAULT_PORT)) return { port: DEFAULT_PORT, attach: false };
-  return { port: await freePort(), attach: false };
+async function choosePort(): Promise<number> {
+  return (await portFree(DEFAULT_PORT)) ? DEFAULT_PORT : freePort();
 }
 
 export async function start(opts: StartOptions): Promise<Daemon> {
   const projectFile = path.resolve(opts.projectFile);
   const theirs = await alreadyServing(opts.bin, projectFile);
-  if (theirs) {
-    return { projectFile, port: Number(new URL(theirs).port) || 80, url: theirs, owned: false, child: null, log: [] };
-  }
-  const { port, attach } = await choosePort(projectFile);
+  if (theirs) return { projectFile, url: theirs, owned: false, child: null, log: [] };
+  const port = await choosePort();
   const url = `http://127.0.0.1:${port}`;
-
-  if (attach) {
-    return { projectFile, port, url, owned: false, child: null, log: [] };
-  }
 
   // Which library it reads is the daemon's rule (`library_dirs`); the launcher only reports it.
   const child = spawn(opts.bin, ["serve", "--project", projectFile, "--bind", `127.0.0.1:${port}`], {
@@ -181,7 +171,7 @@ export async function start(opts: StartOptions): Promise<Daemon> {
     stdio: ["ignore", "pipe", "pipe"],
   });
 
-  const daemon: Daemon = { projectFile, port, url, owned: true, child, log: [] };
+  const daemon: Daemon = { projectFile, url, owned: true, child, log: [] };
   const record = (chunk: Buffer) => {
     for (const line of chunk.toString().split("\n")) {
       if (!line.trim()) continue;

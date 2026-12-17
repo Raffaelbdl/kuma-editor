@@ -431,8 +431,10 @@ refuses the user namespaces Chromium's sandbox needs to any program without an A
 profile (`kernel.apparmor_restrict_unprivileged_userns`). From a terminal it works only
 because VS Code's or Claude's own profile is inherited. `app:install` writes a profile that
 names kuma's Electron, as `/etc/apparmor.d/code` does for VS Code, and prints the one `sudo`
-command that installs it; until it is installed, clicking the icon shows a notification
-saying so rather than nothing.
+command that installs it; until it is installed (or while it names a checkout since moved),
+clicking the icon shows a notification saying so rather than nothing. Turning the sandbox
+off (`--no-sandbox`) would also start it, and is not done: the editor's windows run the
+project's own overlay pages.
 
 It opens a **launcher**, dressed as the editor is: your recent projects, each with its
 frame's shape, size and rate, and *open…* (Ctrl+O) and *new project* (Ctrl+N) in the top bar;

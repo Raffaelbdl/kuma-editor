@@ -6,22 +6,20 @@ import { strict as assert } from "node:assert";
 import { after, describe, it } from "node:test";
 import fs from "node:fs";
 import http from "node:http";
-import os from "node:os";
 import path from "node:path";
 import { createRequire } from "node:module";
+import { scratch } from "./helpers.mjs";
 
 const require = createRequire(import.meta.url);
 const daemon = require("../dist/daemon.js");
 
-const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "kuma-daemon-test-"));
-after(() => fs.rmSync(tmp, { recursive: true, force: true }));
+const { dir: tmp, write } = scratch("kuma-daemon-test-");
 
 /** A fake `kuma`: `servers --json` prints `listing`; `serve` leaves a mark and fails, so a
  *  test can tell whether the shell tried to start a daemon of its own. */
 function fakeKuma(name, listing, { exit = 0 } = {}) {
-  const bin = path.join(tmp, name);
   const mark = path.join(tmp, `${name}.served`);
-  fs.writeFileSync(bin, `#!/bin/sh
+  const bin = write(name, `#!/bin/sh
 case "$1" in
   servers) cat <<'JSON'
 ${listing}
@@ -30,8 +28,7 @@ JSON
   serve) touch '${mark}'; exit 1;;
 esac
 exit 2
-`);
-  fs.chmodSync(bin, 0o755);
+`, 0o755);
   return { bin, served: () => fs.existsSync(mark) };
 }
 
@@ -51,11 +48,7 @@ async function fakeDaemon(project) {
   return `http://127.0.0.1:${srv.address().port}`;
 }
 
-const project = (name) => {
-  const f = path.join(tmp, `${name}.kuma.json`);
-  fs.writeFileSync(f, "{}");
-  return f;
-};
+const project = (name) => write(`${name}.kuma.json`, "{}");
 
 describe("running", () => {
   it("reads what `kuma servers --json` lists", async () => {
@@ -66,7 +59,7 @@ describe("running", () => {
     const { bin } = fakeKuma("lists", listing);
     const got = await daemon.running(bin);
     assert.equal(got.length, 2);
-    assert.deepEqual(got[0], { url: "http://127.0.0.1:7455", project: "/p/a.kuma.json", pid: 12, started: 1700000000, revision: 3, answering: true });
+    assert.deepEqual(got[0], { url: "http://127.0.0.1:7455", project: "/p/a.kuma.json", pid: 12, started: 1700000000, answering: true });
     assert.equal(got[1].url, "http://127.0.0.1:41234", "a trailing slash would break `${url}/api/...`");
     assert.equal(got[1].answering, false);
   });

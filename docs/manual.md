@@ -434,7 +434,10 @@ configuration.
 The one daemon the app does *not* stop is one that was already serving that project file
 when you opened it. Two daemons writing one `.kuma.json` would each think they own it, and
 the one already there is usually a `kuma mcp` with a Claude Code session behind it, so the
-app shares it instead and leaves it running.
+app shares it instead and leaves it running. It works the other way round too: a `kuma mcp`
+started for a project the app already has open joins the app's daemon, even when that
+window got a spare port rather than 7455. Both sides find the other through the notes
+`kuma servers` reads (below), so neither starts a second writer on whatever port it is on.
 
 Any project open in the app can also be opened in a browser: **`kuma servers`** (or `kuma
 ps`) lists every daemon running on the machine with its address and project — the app's,
@@ -891,7 +894,7 @@ and the values live with the rest of the project's decisions.
 - **Claude Code says `kuma … Failed to connect ("Connection closed")`** — the `kuma mcp`
   process exited at startup. Run the exact command from `.mcp.json` by hand
   (`kuma mcp --project <file>`); the reason is printed on stderr. `kuma mcp` reuses a
-  running `kuma serve` for the same project, starts a private daemon on a free port if the
+  running daemon for the same project, on `--bind` or any port `kuma servers` lists, starts a private daemon on a free port if the
   running one serves another project, and never routes loopback requests through
   `http_proxy`. Then `/mcp` → reconnect in Claude Code.
 - **"Preview engine unavailable: …"** — the toast carries the daemon's reason; `GET /api/health`

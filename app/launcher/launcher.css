@@ -73,7 +73,9 @@ kbd { font: 10px var(--mono); border: 1px solid var(--line); padding: 0 4px; col
 .recent .path { font-size: 11px; color: var(--fg-3); margin-top: 3px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .recent .meta { text-align: right; font-size: 11px; color: var(--fg-2); white-space: nowrap; }
 .recent .meta .when { color: var(--fg-3); margin-top: 3px; }
-.recent .forget { padding: 3px 8px; font-size: 11px; visibility: hidden; }
+/* A row's own button: small, so the row stays the thing you click. */
+.recent .small { padding: 3px 8px; font-size: 11px; }
+.recent .forget { visibility: hidden; }
 .recent:hover .forget, .recent:focus-within .forget { visibility: visible; }
 .recent.missing { cursor: default; }
 .recent.missing .name, .recent.missing .meta { opacity: 0.55; }
@@ -110,3 +112,11 @@ kbd { font: 10px var(--mono); border: 1px solid var(--line); padding: 0 4px; col
 #drop-hint > div { display: flex; flex-direction: column; align-items: center; gap: 16px; font: 400 12px var(--label); text-transform: lowercase; }
 #drop-hint .mono { font: 13px var(--mono); color: var(--accent-text); text-transform: none; }
 #drop-hint.on { display: flex; }
+
+/* ---- running now: daemons already serving a project, offered before the history */
+.running { margin-bottom: 26px; }
+.running .head .why { min-width: 0; }
+.running .list { border-color: color-mix(in srgb, var(--accent) 45%, var(--line-2)); }
+.recent.live:hover .go:not(:disabled), .recent.live:focus-visible .go:not(:disabled) { border-color: var(--accent); color: var(--accent-text); }
+.tag.live { background: var(--accent); color: var(--on-accent); }
+.tag.here { background: var(--bg-2); color: var(--fg-2); border: 1px solid var(--line); }

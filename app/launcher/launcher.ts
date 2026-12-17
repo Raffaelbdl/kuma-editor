@@ -11,6 +11,26 @@ interface Recent {
   missing?: boolean;
 }
 
+/** A daemon already serving a project on this machine (`kuma servers`), as the main
+ *  process describes it. */
+interface Running {
+  url: string;
+  project: string;
+  name: string;
+  pid: number | null;
+  /** Seconds since the epoch. */
+  started: number | null;
+  answering: boolean;
+  width?: number;
+  height?: number;
+  fps?: string;
+  missing?: boolean;
+  /** Already in a window of this app. */
+  open: boolean;
+  /** This app started it, rather than an agent's `kuma mcp` or a terminal's `kuma serve`. */
+  owned: boolean;
+}
+
 interface AppInfo {
   version: string;
   kuma: { bin: string; repo: string; version: string } | null;
@@ -32,6 +52,7 @@ interface NewProject {
 interface LauncherBridge {
   info(): Promise<AppInfo>;
   recents(): Promise<Recent[]>;
+  running(): Promise<Running[]>;
   forget(file: string): Promise<Recent[]>;
   clearRecents(): Promise<Recent[]>;
   pickProject(): Promise<string | null>;
@@ -97,8 +118,12 @@ const dropHint = document.getElementById("drop-hint")!;
 
 let info: AppInfo;
 let recents: Recent[] = [];
+let running: Running[] = [];
 let filter = "";
 let view: "recents" | "new" = "recents";
+/** Redraw the projects page's two lists in place, set by `showRecents`: typing in the filter
+ *  or a daemon coming and going leaves the rest of the page, the filter's focus above all. */
+let redrawLists = () => {};
 
 const MOD = navigator.platform.startsWith("Mac") ? "⌘" : "Ctrl ";
 
@@ -166,6 +191,9 @@ function showRecents() {
   view = "recents";
   const p = page();
 
+  const runningBox = el("section", "running");
+  p.appendChild(runningBox);
+
   const head = el("div", "head");
   const count = el("span", "count", recents.length ? String(recents.length) : "");
   const filterBox = el("label", "filter");
@@ -176,7 +204,7 @@ function showRecents() {
   search.value = filter;
   search.oninput = () => {
     filter = search.value;
-    renderList(list);
+    redrawLists();
   };
   filterBox.append(el("span", "", "/"), search);
   head.append(el("h1", "", "projects"), count, el("span", "spacer"));
@@ -193,13 +221,23 @@ function showRecents() {
 
   const list = el("div", "list");
   p.appendChild(list);
-  renderList(list);
+  redrawLists = () => {
+    renderRunning(runningBox);
+    renderList(list);
+  };
+  redrawLists();
   // The filter is the only thing worth typing into here.
   if (recents.length > 6) search.focus();
 }
 
+/** Whether a project passes the filter, by its name or its path. */
+function matches(name: string, file: string): boolean {
+  const q = filter.trim().toLowerCase();
+  return !q || name.toLowerCase().includes(q) || file.toLowerCase().includes(q);
+}
+
 /** The frame's shape, to scale inside a 36px box, so a vertical project looks like one. */
-function shape(r: Recent): HTMLElement {
+function shape(r: { width?: number; height?: number }): HTMLElement {
   const box = el("div", "shape");
   const frame = el("i");
   const w = r.width && r.height ? r.width : 16;
@@ -211,10 +249,47 @@ function shape(r: Recent): HTMLElement {
   return box;
 }
 
+/** One project's row, in either list: its shape, name and tags, path, size and rate, a
+ *  last line of its own, and one button. A row that cannot be opened is drawn dimmed. */
+function projectRow(r: {
+  file: string;
+  name: string;
+  width?: number;
+  height?: number;
+  fps?: string;
+  /** Text and extra class of each tag after the name. */
+  tags: [string, string][];
+  when: HTMLElement;
+  action: HTMLButtonElement;
+  openable: boolean;
+  kind?: string;
+}): HTMLElement {
+  const row = el("div", ["recent", r.kind, r.openable ? "" : "missing"].filter(Boolean).join(" "));
+  const name = el("div", "name");
+  name.appendChild(el("span", "", r.name));
+  for (const [text, cls] of r.tags) name.appendChild(el("span", `tag ${cls}`.trim(), text));
+  const pathLine = el("div", "path", shortPath(r.file));
+  pathLine.title = r.file;
+  const who = el("div", "who");
+  who.append(name, pathLine);
+
+  const meta = el("div", "meta");
+  meta.append(el("div", "", [r.width && r.height ? `${r.width}×${r.height}` : "", r.fps ? `${r.fps} fps` : ""].filter(Boolean).join(" · ")), r.when);
+
+  row.append(shape(r), who, meta, r.action);
+  if (r.openable) {
+    row.tabIndex = 0;
+    row.onclick = () => void open(r.file);
+    row.onkeydown = (e) => {
+      if (e.key === "Enter" && e.target === row) void open(r.file);
+    };
+  }
+  return row;
+}
+
 function renderList(list: HTMLElement) {
   list.replaceChildren();
-  const q = filter.trim().toLowerCase();
-  const shown = recents.filter((r) => !q || r.name.toLowerCase().includes(q) || r.path.toLowerCase().includes(q));
+  const shown = recents.filter((r) => matches(r.name, r.path));
 
   if (!shown.length) {
     // The list's own frame is for rows; the empty state draws its own.
@@ -235,41 +310,83 @@ function renderList(list: HTMLElement) {
   }
   list.className = "list";
 
+  const live = new Set(running.map((d) => d.project));
   for (const r of shown) {
-    const row = el("div", `recent${r.missing ? " missing" : ""}`);
-    const who = el("div", "who");
-    const name = el("div", "name");
-    name.appendChild(el("span", "", r.name));
-    if (r.missing) name.appendChild(el("span", "tag", "missing"));
-    const pathLine = el("div", "path", shortPath(r.path));
-    pathLine.title = r.path;
-    who.append(name, pathLine);
-
-    const meta = el("div", "meta");
-    meta.append(
-      el("div", "", [r.width && r.height ? `${r.width}×${r.height}` : "", r.fps ? `${r.fps} fps` : ""].filter(Boolean).join(" · ")),
-      el("div", "when", ago(r.openedAt)),
-    );
-
     // Forgetting keeps the project on disk; it only drops it from this list.
-    const forget = button("forget", () => {}, "forget");
+    const forget = el("button", "small forget", "forget");
     forget.title = "Drop it from this list — the project stays on disk";
     forget.onclick = async (e) => {
       e.stopPropagation();
       recents = await launcher.forget(r.path);
       showRecents();
     };
-
-    row.append(shape(r), who, meta, forget);
-    if (!r.missing) {
-      row.tabIndex = 0;
-      row.onclick = () => void open(r.path);
-      row.onkeydown = (e) => {
-        if (e.key === "Enter" && e.target === row) void open(r.path);
-      };
-    }
-    list.appendChild(row);
+    const tags: [string, string][] = r.missing ? [["missing", ""]] : live.has(r.path) ? [["running", "live"]] : [];
+    list.appendChild(projectRow({ ...r, file: r.path, tags, when: el("div", "when", ago(r.openedAt)), action: forget, openable: !r.missing }));
   }
+}
+
+// ---- running now ----
+
+/** "3m", "2h", "4d": how long a daemon has been up. */
+function uptime(started: number): string {
+  const s = Math.max(0, Date.now() / 1000 - started);
+  if (s < 60) return `${Math.floor(s)}s`;
+  if (s < 3600) return `${Math.floor(s / 60)}m`;
+  if (s < 86400) return `${Math.floor(s / 3600)}h`;
+  return `${Math.floor(s / 86400)}d`;
+}
+
+/** What the running list shows, uptimes included: a redraw is due when this changes. */
+const shownOf = (l: Running[]) => JSON.stringify(l.map((r) => [r, r.started ? uptime(r.started) : ""]));
+/** `shownOf` the list as last drawn. */
+let drawn = "";
+
+/** The daemons already serving a project, offered before the history; hidden when none. */
+function renderRunning(box: HTMLElement) {
+  drawn = shownOf(running);
+  const shown = running.filter((r) => matches(r.name, r.project));
+  box.replaceChildren();
+  box.style.display = shown.length ? "" : "none";
+  if (!shown.length) return;
+
+  const head = el("div", "head");
+  head.append(
+    el("h1", "", "running now"),
+    el("span", "count", String(shown.length)),
+    el("span", "why tagline", "already open in kuma, an agent's session or a terminal — open one to join it"),
+  );
+  const list = el("div", "list");
+  box.append(head, list);
+
+  for (const r of shown) {
+    const openable = r.answering && !r.missing;
+    const tags: [string, string][] = [];
+    if (r.open) tags.push(["open here", "here"]);
+    if (!r.answering) tags.push(["not answering", ""]);
+    else if (r.missing) tags.push(["missing", ""]);
+
+    const when = el("div", "when", [r.url.replace(/^https?:\/\//, ""), r.started ? `up ${uptime(r.started)}` : ""].filter(Boolean).join(" · "));
+    when.title = [r.url, r.pid ? `pid ${r.pid}` : "", r.owned ? "started by this app" : "started elsewhere — closing its window leaves it running"].filter(Boolean).join("\n");
+    // No handler of its own: a click bubbles to the row, which opens it.
+    const go = el("button", "small go", r.open ? "show" : "open");
+    go.disabled = !openable;
+    list.appendChild(projectRow({ ...r, file: r.project, tags, when, action: go, openable, kind: "live" }));
+  }
+}
+
+/** Ask again which daemons run, and redraw the lists only if what they show changed. */
+async function refreshRunning() {
+  running = await launcher.running();
+  if (view === "recents" && shownOf(running) !== drawn) redrawLists();
+}
+
+/** How often the launcher asks which daemons run while its projects are on screen. Each ask
+ *  is one `kuma servers`: a process and a loopback request per daemon. A chain of timeouts
+ *  rather than an interval, so a slow ask is never overlapped by the next. */
+const RUNNING_EVERY_MS = 5_000;
+async function pollRunning() {
+  if (document.visibilityState === "visible" && view === "recents") await refreshRunning();
+  setTimeout(() => void pollRunning(), RUNNING_EVERY_MS);
 }
 
 // ---- new project ----
@@ -489,12 +606,14 @@ async function start() {
   [info, recents] = await Promise.all([launcher.info(), launcher.recents()]);
   renderChrome();
   showRecents();
+  if (info.kuma) void pollRunning();
   launcher.onCommand((name) => {
     if (name === "new-project" && info.kuma) showNew();
   });
   launcher.onRecentsChanged(async () => {
     recents = await launcher.recents();
     if (view === "recents") showRecents();
+    if (info.kuma) void refreshRunning();
   });
 }
 

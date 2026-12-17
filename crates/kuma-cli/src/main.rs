@@ -1231,15 +1231,23 @@ fn since(secs: u64) -> String {
 
 /// Decide which daemon the MCP server talks to:
 /// 1. a running daemon on `--bind` that serves *this* project → use it;
-/// 2. a daemon serving another project, a busy port, or a lost bind race → a private
+/// 2. a daemon noted as serving it on any other port (the desktop app's second and later
+///    windows, another `kuma mcp`'s private one) → use it, rather than be a second writer;
+/// 3. a daemon serving another project, a busy port, or a lost bind race → a private
 ///    daemon on a free port;
-/// 3. nothing there → start our own on `--bind`.
+/// 4. nothing there → start our own on `--bind`.
 async fn resolve_daemon(cli: &Cli) -> anyhow::Result<(String, Option<String>)> {
     let mut cfg = config(cli)?;
     let url = format!("http://{}", cfg.bind);
     let wanted = cfg.project_file.clone();
-    let note = match kuma_mcp::client::health(&url).await {
-        Some(h) if serves(&h, &wanted) => return Ok((url.clone(), stale(&h, &url))),
+    let on_bind = kuma_mcp::client::health(&url).await;
+    if let Some(h) = on_bind.as_ref().filter(|h| serves(h, &wanted)) {
+        return Ok((url.clone(), stale(h, &url)));
+    }
+    if let Some((theirs, h)) = noted_daemon(&wanted, &kuma_daemon::running::url_for(cfg.bind)).await {
+        return Ok((theirs.clone(), stale(&h, &theirs)));
+    }
+    let note = match on_bind {
         Some(h) => {
             let theirs = h["project"].as_str().unwrap_or("?");
             format!("This MCP server is connected to a PRIVATE daemon for {} because the daemon at {url} (the one behind the browser UI) serves a different project, {theirs}. Edits here will not show in that UI. To unify: run `kuma mcp-config --project {theirs}` and reconnect, or restart `kuma serve -p {}`.", wanted.display(), wanted.display())
@@ -1273,6 +1281,27 @@ async fn resolve_daemon(cli: &Cli) -> anyhow::Result<(String, Option<String>)> {
     Ok((format!("http://{addr}"), Some(format!("{note} Its own UI is at http://{addr}."))))
 }
 
+/// The daemon serving `project` on some address other than `skip`, found by the note it
+/// left (`kuma servers` reads the same ones), with its `/api/health`. Only notes naming
+/// this project are asked, all at once, oldest first; the answer decides, since a note is a
+/// claim and its port may have been reused.
+async fn noted_daemon(project: &Path, skip: &str) -> Option<(String, serde_json::Value)> {
+    let notes = tokio::task::spawn_blocking(kuma_daemon::running::notes).await.ok()?;
+    let probes: Vec<_> = notes
+        .into_iter()
+        .filter(|(_, n)| n.url != skip && n.project.canonicalize().is_ok_and(|p| p == project))
+        .map(|(_, n)| tokio::spawn(async move { let h = kuma_mcp::client::health(&n.url).await; (n.url, h) }))
+        .collect();
+    for probe in probes {
+        if let Ok((url, Some(h))) = probe.await {
+            if serves(&h, project) {
+                return Some((url, h));
+            }
+        }
+    }
+    None
+}
+
 /// The note for an agent when the daemon this MCP server attaches to was started by another
 /// build of kuma: its tools may call routes that daemon lacks. None when the builds agree.
 fn stale(health: &serde_json::Value, url: &str) -> Option<String> {
@@ -1302,6 +1331,40 @@ mod tests {
         let other = stale(&serde_json::json!({ "build": "0.1.0 (abc)" }), url).unwrap();
         assert!(other.contains("kuma 0.1.0 (abc)") && other.contains(VERSION), "{other}");
         assert!(stale(&serde_json::json!({}), url).unwrap().contains("an older kuma"));
+    }
+
+    /// The desktop app put this project on a spare port (a second window): `kuma mcp` finds
+    /// its note and joins it, whether `--bind` holds another project's daemon or nothing,
+    /// and starts no daemon of its own — two would be two writers on one file.
+    #[tokio::test]
+    async fn mcp_joins_a_daemon_noted_on_another_port() {
+        let tmp = tempfile::tempdir().unwrap();
+        let notes = tmp.path().join("daemons");
+        std::env::set_var("KUMA_DAEMONS_DIR", &notes);
+        let repo = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let cli = |project: &Path, bind: &str, cmd: &str| {
+            Cli::try_parse_from(["kuma", "--project", &project.to_string_lossy(), "--repo", &repo.to_string_lossy(), "--bind", bind, cmd]).unwrap()
+        };
+        let project = |name: &str| {
+            let p = tmp.path().join(format!("{name}.kuma.json"));
+            let doc = kuma_core::Project::new_default(name, 1920, 1080, kuma_core::Fps::default());
+            std::fs::write(&p, serde_json::to_vec(&doc).unwrap()).unwrap();
+            p
+        };
+        let (mine, other) = (project("mine"), project("other"));
+        let (_app, app) = kuma_daemon::serve(config(&cli(&mine, "127.0.0.1:0", "serve")).unwrap()).await.unwrap();
+        let (_bound, bound) = kuma_daemon::serve(config(&cli(&other, "127.0.0.1:0", "serve")).unwrap()).await.unwrap();
+        let free = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap();
+
+        for bind in [bound, free] {
+            let (url, note) = resolve_daemon(&cli(&mine, &bind.to_string(), "mcp")).await.unwrap();
+            assert_eq!(url, format!("http://{app}"), "--bind {bind}");
+            assert_eq!(note, None, "the same build, and no private daemon to explain");
+        }
+        let noted = std::fs::read_dir(&notes).unwrap().count();
+        std::env::remove_var("KUMA_DAEMONS_DIR");
+        assert_eq!(noted, 2, "no daemon was started besides the app's and the one on --bind");
+        assert!(std::net::TcpStream::connect(free).is_err(), "nothing took the free --bind");
     }
 
     #[test]

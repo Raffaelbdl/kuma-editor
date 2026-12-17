@@ -16,7 +16,7 @@ import { pathToFileURL } from "node:url";
 import * as daemon from "./daemon";
 import type { Daemon } from "./daemon";
 import * as projects from "./projects";
-import { Recents, nameOf } from "./recents";
+import { Recents, describe, nameOf } from "./recents";
 import { Kuma, libraryFallback, repoWarnings, resolveKuma, uiBuildProblem } from "./kuma";
 
 const APP_DIR = path.resolve(__dirname, "..");
@@ -33,6 +33,9 @@ const editors = new Map<BrowserWindow, Daemon>();
 const panelWindows = new Map<BrowserWindow, { editor: BrowserWindow; daemon: Daemon }>();
 /** Every window's colour before its page paints: the editor's `--bg-0` (`ui/src/themes.css`). */
 const BACKGROUND = "#121722";
+/** The bear, for the title bar and the taskbar where the desktop draws a window's own icon
+ *  (X11). The app grid's icon is the `.desktop` entry's (`scripts/install-desktop.mjs`). */
+const ICON = path.join(APP_DIR, "assets", "icon.png");
 /** The application menu as a template, so an editor window can pop one submenu of it.
  *  The title bar is ours, but the menus that drop out of it stay native — they keep
  *  accelerator labels, checkmarks and platform behaviour that HTML would only mimic. */
@@ -84,6 +87,7 @@ function showLauncher() {
     minHeight: 520,
     title: "kuma",
     backgroundColor: BACKGROUND,
+    icon: ICON,
     show: false,
     autoHideMenuBar: true,
     webPreferences: {
@@ -152,6 +156,7 @@ function panelWindowFor(editor: BrowserWindow, d: Daemon, id: string, size: { wi
     minHeight: 140,
     title: `${id} — ${nameOf(d.projectFile)} — kuma`,
     backgroundColor: BACKGROUND,
+    icon: ICON,
     show: false,
     frame: false,
     webPreferences: editorPreferences(d),
@@ -174,6 +179,7 @@ function editorFor(d: Daemon): BrowserWindow {
     minHeight: 640,
     title: `${nameOf(d.projectFile)} — kuma`,
     backgroundColor: BACKGROUND,
+    icon: ICON,
     show: false,
     // The editor draws its own title bar, with the menu in it. The launcher keeps a
     // normal frame: it has no menu, so there would be nothing to gain.
@@ -489,6 +495,19 @@ function wireIpc() {
     recents.clear();
     rebuildMenu();
     return recents.list();
+  });
+
+  /** The daemons already running on this machine — a `kuma mcp` an agent started, a
+   *  `kuma serve` in a terminal, this shell's own — so the launcher can offer to open them.
+   *  One opened from here is attached to, never doubled (`daemon.start`). */
+  ipcMain.handle("running:list", async () => {
+    if (!kuma) return [];
+    const open = new Map([...editors.values()].map((d) => [daemon.realpath(d.projectFile), d]));
+    return (await daemon.running(kuma.bin)).map((r) => {
+      const here = open.get(daemon.realpath(r.project));
+      // `open`: in a window of this shell; `owned`: this shell also started it.
+      return { ...r, ...describe(r.project), open: !!here, owned: !!here?.owned };
+    });
   });
 
   ipcMain.handle("project:pick", async (e) => {

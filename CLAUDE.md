@@ -56,6 +56,7 @@ kuma library                              # install library/ into ~/.local/share
 kuma serve -p myvideo.kuma.json           # http://127.0.0.1:7455 (--bind / KUMA_BIND)
 kuma mcp -p myvideo.kuma.json             # stdio MCP; starts the daemon in-process if none is running
 npm run app                               # the desktop app: launcher, then a window per project
+npm run app:install                       # Linux: kuma in the app grid (~/.local/bin/kuma-app + .desktop)
 ```
 
 System deps (Debian/Ubuntu): `ffmpeg melt libmlt-dev libmlt++-dev libsdl2-dev libturbojpeg0-dev cmake xvfb`.

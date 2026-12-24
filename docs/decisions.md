@@ -3726,9 +3726,14 @@ Weighed and not done:
   saved picture too, and everything outside its mask was lost. Each masked effect after a
   clip's first now goes on a one-track tractor over what came before (`Host::wrap`): a new
   frame, numbered the same, so ranges and keys do not move, and a clip with one masked effect
-  compiles as it did. `masked_effects_on_one_clip_each_keep_to_their_mask`. Found with it and
-  open: a mask's keys are read against the source's frames, not the clip's, so a *moving*
-  mask is early on a clip with an `in`.
+  compiles as it did. `masked_effects_on_one_clip_each_keep_to_their_mask`. Found with it: the
+  next one.
+- **A moving mask was early on a clip with an `in`** — fixed. `rotoscoping` reads its keys
+  against the element's own frames, and they were written counting from the filter's `in`,
+  as every other animation is, so the mask reached its last key early, or began on it. The
+  keys now add the filter's `in`: nothing on a still, a frozen clip or a sequence placement,
+  whose elements start at zero, and the same on every tractor `Host::wrap` lays over a clip.
+  `a_moving_mask_keeps_the_clips_time`.
 - **A marker's stamp is not a change** — fixed. The daemon stamps `origin` on a marker a plan
   leaves, the script does not state one, and `diff` took the difference for the editor's
   change: `apply_plan` listed the plan's own markers as `kept`, and the script could neither

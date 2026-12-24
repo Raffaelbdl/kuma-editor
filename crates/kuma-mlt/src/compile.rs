@@ -1049,11 +1049,12 @@ fn mask_start(w: &mut XmlWriter, host: &mut Host, span: &Span, open: &dyn Fn(&mu
     w.property("filter.alpha_operation", "min");
     let (width, height) = (ctx.project.width as f64, ctx.project.height as f64);
     // A moving mask is a spline per key, by frame, which `rotoscoping` moves between in
-    // straight lines — as the mask's keys say it does.
+    // straight lines — as the mask's keys say it does. The frames are the element's own, not
+    // counted from the filter's `in` as every MLT animation's are.
     let spline = if m.keyframes.is_empty() {
         mask_spline(m, width, height)
     } else {
-        let keys: Vec<String> = m.keyframes.iter().map(|k| format!("\"{}\":{}", at(k.t), mask_spline(&m.at_key(k), width, height))).collect();
+        let keys: Vec<String> = m.keyframes.iter().map(|k| format!("\"{}\":{}", span.f_in + at(k.t), mask_spline(&m.at_key(k), width, height))).collect();
         format!("{{{}}}", keys.join(","))
     };
     w.property("filter.spline", spline);

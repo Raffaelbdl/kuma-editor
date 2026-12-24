@@ -71,6 +71,38 @@ fn a_recording_is_metered_and_its_pauses_found_in_its_own_seconds() {
     assert_eq!(measure(&file, None, Quiet::default(), &stop, &|_| {}).unwrap_err(), "cancelled");
 }
 
+/// ffmpeg reads its stdin as keys, and a `-` there quietens it until the meter's summary is
+/// gone. A daemon inside `kuma mcp` has the agent's messages on stdin: run as a child of
+/// itself, this test measures with that on its own.
+#[test]
+fn a_measure_leaves_stdin_alone() {
+    use std::io::Write;
+    use std::process::{Command, Stdio};
+    const FILE: &str = "KUMA_TEST_MEASURE";
+    if let Some(file) = std::env::var_os(FILE) {
+        let no = std::sync::atomic::AtomicBool::new(false);
+        kuma_overlay::loudness::measure(file.as_ref(), None, Default::default(), &no, &|_| {}).unwrap();
+        assert_eq!(std::io::read_to_string(std::io::stdin()).unwrap(), "-----");
+        return;
+    }
+    if !media::ffprobe_available() {
+        eprintln!("ffmpeg unavailable; skipping loudness test");
+        return;
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let tone = make(tmp.path(), "tone.wav", &["-f", "lavfi", "-i", "sine=duration=200:sample_rate=8000"]);
+    let mut child = Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", "a_measure_leaves_stdin_alone"])
+        .env(FILE, &tone)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    child.stdin.take().unwrap().write_all(b"-----").unwrap();
+    let out = child.wait_with_output().unwrap();
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stdout));
+}
+
 /// A transparent picture says so, which is what tells an agent why it shows black: where
 /// it is clear the tracks below show, and the master's background where there are none.
 #[test]

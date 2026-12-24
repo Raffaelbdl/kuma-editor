@@ -93,6 +93,39 @@ fn a_plan_is_applied_and_the_next_keeps_the_editors_changes() {
     assert!(st.project.read().unwrap().seq("main").unwrap().markers.is_empty());
 }
 
+/// The daemon stamps who left a marker as the plan lands. The plan does not know, and that
+/// is no conflict: it relabels and removes its own markers, and a person's stays.
+#[test]
+fn a_plan_can_change_the_markers_it_left() {
+    let dir = tempfile::tempdir().unwrap();
+    let st = state(dir.path());
+    let markers = || -> Vec<(f64, String, Option<String>)> {
+        st.project.read().unwrap().seq("main").unwrap().markers.iter().map(|m| (m.t, m.label.clone(), m.origin.clone())).collect()
+    };
+    let one = [("c1", 0.0, 4.0)];
+    let req = write(dir.path(), &plan(&one, json!([{ "t": 1.0, "label": "one" }, { "t": 2.0, "label": "two" }])));
+    plans::apply(&st, &req).unwrap();
+    assert_eq!(markers()[0].2.as_deref(), Some("test"), "stamped");
+    for exact in [false, true] {
+        let again = plans::apply(&st, &PlanRequest { exact, ..req.clone() }).unwrap();
+        assert_eq!((again.ops, again.kept.len()), (0, 0), "the stamp is nothing to send");
+    }
+
+    // A person's at the same time as the plan's.
+    let person = json!([{ "op": "add", "path": "/bin/main/source/markers/1", "value": { "t": 1.0, "label": "mine", "origin": "ui" } }]);
+    st.apply_patch(&serde_json::from_value::<Vec<json_patch::PatchOperation>>(person).unwrap(), None, "ui", &[]).unwrap();
+    for label in ["uno", "eins"] {
+        let req = write(dir.path(), &plan(&one, json!([{ "t": 1.0, "label": label }])));
+        let out = plans::apply(&st, &req).unwrap();
+        assert!(out.kept.is_empty(), "{:?}", out.kept);
+        let mut now = markers();
+        now.sort_by(|a, b| b.1.cmp(&a.1));
+        now.sort_by_key(|m| m.1 == "mine");
+        assert_eq!(now, [(1.0, label.to_string(), Some("test".to_string())), (1.0, "mine".to_string(), Some("ui".to_string()))]);
+        assert_eq!(plans::apply(&st, &req).unwrap().ops, 0);
+    }
+}
+
 /// A dry run says what would change and changes nothing, base included; a plan the
 /// validator refuses makes no revision and leaves the base as it was, so the next plan is
 /// still merged against what the project really came from.

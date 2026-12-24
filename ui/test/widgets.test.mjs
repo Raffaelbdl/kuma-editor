@@ -243,6 +243,18 @@ describe("a mask: where an effect acts", { skip: why ? `skipping: ${why}` : fals
     await page.eval(`window.dispatchEvent(new PointerEvent("pointerup", { bubbles: true })), true`);
   });
 
+  it("keeps a drag's preview when the frame for the edit before it arrives", async () => {
+    // One drag let go and the next begun, and then the frame that answers the first.
+    await page.eval(`(() => { const r = document.querySelector('#inspector [data-prop="exposure"] input[type=range]');
+      const to = (v, type) => { r.value = v; r.dispatchEvent(new Event(type, { bubbles: true })); };
+      to("1", "input"); to("1", "change"); to("1.5", "input");
+      const c = document.querySelector("#preview .grade-live"); if (c) c.hidden = true;
+      document.querySelector("#preview .stage").dispatchEvent(new Event("frame", { bubbles: true })); return true; })()`);
+    await page.until(`document.querySelector("#preview .grade-live")?.hidden === false`);
+    await page.until(`${EFFECTS}.then(e => e[0].exposure === 1)`);
+    await settled(page);
+  });
+
   it("keys the shape at the playhead, writes into the key, and holds where it was when the last key goes", async () => {
     const where = `document.querySelector('#inspector [data-prop="where"]')`;
     const press = (label) => `[...${where}.querySelectorAll("button")].find(b => b.textContent === ${JSON.stringify(label)}).click(), true`;

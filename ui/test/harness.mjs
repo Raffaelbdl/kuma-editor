@@ -37,8 +37,27 @@ export function findBrowser() {
   return null;
 }
 
-export const findKuma = () =>
-  ["target/release/kuma", "target/debug/kuma"].map((p) => path.join(REPO, p)).find((p) => fs.existsSync(p)) ?? null;
+const mtime = (file) => fs.statSync(file, { throwIfNoEntry: false })?.mtimeMs ?? 0;
+
+/** The daemon to test: `KUMA_BIN` (as the desktop shell has it), else the build made last —
+ *  a release build left from weeks ago must not win over today's debug one. */
+export function findKuma() {
+  if (process.env.KUMA_BIN) return path.resolve(process.env.KUMA_BIN);
+  return ["target/release/kuma", "target/debug/kuma"].map((p) => path.join(REPO, p))
+    .filter((p) => fs.existsSync(p)).sort((a, b) => mtime(b) - mtime(a))[0] ?? null;
+}
+
+/** A source `kuma` was built from that has changed since, or null. Cargo lists them beside
+ *  the binary (`kuma.d`), so an edit to a Rust test, which rebuilds nothing, is not one. */
+function changedSince(kuma) {
+  let deps;
+  try { deps = fs.readFileSync(`${kuma}.d`, "utf8"); } catch { return null; }
+  const built = mtime(kuma);
+  // `target: source source …`, a space inside a path written `\ `. A source that has gone
+  // changed too.
+  const sources = deps.split("\n")[0].replace(/^.*?: /, "").match(/(?:\\ |\S)+/g) ?? [];
+  return sources.map((s) => s.replaceAll("\\ ", " ")).find((s) => !fs.existsSync(s) || mtime(s) > built) ?? null;
+}
 
 export const freePort = () =>
   new Promise((resolve, reject) => {
@@ -50,12 +69,21 @@ export const freePort = () =>
     });
   });
 
-/** Why these tests cannot run here, or null when they can. */
-export const missing = () =>
-  !findKuma() ? "no kuma binary (cargo build --release)"
-  : !fs.existsSync(path.join(REPO, "ui/dist/index.html")) ? "ui/dist is not built"
-  : !findBrowser() ? "no Chromium"
-  : null;
+/** Why these tests cannot run here, or null when they can. A daemon older than its source is
+ *  not a reason to skip but an error: its passes would say nothing about the code here.
+ *  Naming one in `KUMA_BIN` is how to test an old one on purpose. */
+export function missing() {
+  const kuma = findKuma();
+  if (!kuma) return "no kuma binary (cargo build)";
+  if (!fs.existsSync(kuma)) throw new Error(`KUMA_BIN names ${kuma}, which does not exist`);
+  const changed = process.env.KUMA_BIN ? null : changedSince(kuma);
+  if (changed) {
+    throw new Error(`${path.relative(REPO, kuma)} is older than ${path.relative(REPO, changed)}: these tests would run an old daemon. ` +
+      "Run `cargo build`, or name a binary in KUMA_BIN to test that one as it is.");
+  }
+  if (!fs.existsSync(path.join(REPO, "ui/dist/index.html"))) return "ui/dist is not built";
+  return findBrowser() ? null : "no Chromium";
+}
 
 /** The preview engine's socket, played by the page: ready at once, and every command the
  *  page sends kept in `window.__engine`. Every other socket is the real one. */
@@ -107,7 +135,10 @@ export async function driver(url) {
   // `--headless` explicitly: `findBrowser` may hand back a full Chrome, which without it
   // looks for an X server and exits before it ever opens the debugging port.
   const chrome = spawn(findBrowser(), [
-    "--headless", `--remote-debugging-port=${port}`, "--no-sandbox", "--disable-gpu", "--hide-scrollbars",
+    "--headless", `--remote-debugging-port=${port}`, "--no-sandbox", "--hide-scrollbars",
+    // WebGL2 in software, which the grade preview draws with: `--disable-gpu` leaves none, and
+    // a real GPU would make what is drawn depend on the machine.
+    "--use-angle=swiftshader", "--enable-unsafe-swiftshader",
     "--window-size=1600,950", "about:blank",
   ], { stdio: "ignore" });
 

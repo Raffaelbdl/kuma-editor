@@ -196,7 +196,8 @@ fn emit_sequence(ctx: &Ctx, seq_id: &str, seq: &Sequence, is_root: bool, w: &mut
         (format!("seq_{seq_id}"), format!("bg_{seq_id}"), format!("bgpl_{seq_id}"))
     };
     let span = [("id", bg.clone()), ("in", "0".into()), ("out", (total - 1).to_string())];
-    emit_color(w, &span, if is_root { "black" } else { "0x00000000" }, total, |_| {});
+    open_color(w, &span, if is_root { "black" } else { "0x00000000" }, total);
+    w.close("producer");
     w.open("playlist", &[("id", bg_pl.clone())]);
     w.empty("entry", &[("producer", bg), ("in", "0".into()), ("out", (total - 1).to_string())]);
     w.close("playlist");
@@ -261,7 +262,7 @@ fn emit_sequence(ctx: &Ctx, seq_id: &str, seq: &Sequence, is_root: bool, w: &mut
     // while a nested sequence's tractor is shared by its placements, so each placement
     // carries its own copy of them (`emit_sequence_effects`).
     if is_root {
-        emit_effects(ctx, w, &Span { id: "main_tractor".into(), f_in: 0, f_out: total - 1, pre: 0, post: 0 }, seq.effects.iter(), 1.0);
+        emit_effects(ctx, w, &mut Host::new("tractor", "main_tractor"), &Span { id: "main_tractor".into(), f_in: 0, f_out: total - 1, pre: 0, post: 0 }, seq.effects.iter(), 1.0);
     }
     w.close("tractor");
     Ok(())
@@ -466,8 +467,8 @@ fn compile_track(ctx: &Ctx, track: &Track, total: i64, w: &mut XmlWriter) -> Res
 
     // Emit one producer per clip.
     let mut blends = Vec::new();
-    for p in &plans {
-        emit_clip_producer(ctx, p, w)?;
+    for p in &mut plans {
+        p.producer_id = emit_clip_producer(ctx, p, w)?;
         for e in &p.clip.effects {
             if let Effect::Blend { mode } = e {
                 if *mode != BlendMode::Normal {
@@ -565,7 +566,9 @@ fn compile_track(ctx: &Ctx, track: &Track, total: i64, w: &mut XmlWriter) -> Res
 /// repeated with its sound hidden. Not MLT's `freeze` filter, which reads the "original
 /// producer" and so held black for a sequence and deadlocked on a still. The clip's
 /// filters go on the tractor, so they act on the held frame and keep moving.
-fn emit_clip_producer(ctx: &Ctx, p: &Plan, w: &mut XmlWriter) -> Result<(), CompileError> {
+///
+/// Returns the id to cut, which is not always `producer_id`: see [`mask_start`].
+fn emit_clip_producer(ctx: &Ctx, p: &Plan, w: &mut XmlWriter) -> Result<String, CompileError> {
     let clip = p.clip;
     let len = p.p_out - p.p_in + 1;
     let item = ctx.item(clip)?;
@@ -577,8 +580,7 @@ fn emit_clip_producer(ctx: &Ctx, p: &Plan, w: &mut XmlWriter) -> Result<(), Comp
             // A frozen clip's producer is its source and nothing more: the filters go on
             // the wrapper.
             let id = if p.held.is_some() { format!("{}_src", p.producer_id) } else { p.producer_id.clone() };
-            emit_source(ctx, p, &id, w)?;
-            id
+            emit_source(ctx, p, &id, w)?
         }
     };
     let cut = |w: &mut XmlWriter| Item::padded_cut(&source, p.p_in, p.p_out, p.short).for_each(|it| it.write(w));
@@ -597,18 +599,17 @@ fn emit_clip_producer(ctx: &Ctx, p: &Plan, w: &mut XmlWriter) -> Result<(), Comp
         w.empty("track", &[("producer", sound), ("hide", "video".into())]);
         w.empty("track", &[("producer", held), ("hide", "audio".into())]);
         w.close("multitrack");
-        emit_filters(ctx, p, w);
-        w.close("tractor");
+        Ok(emit_filters(ctx, p, "tractor", w))
     } else if item.is_sequence() {
         // A sequence is already a producer (its tractor), emitted once for the whole
         // document. This placement is a playlist that cuts it and hangs its own filters,
         // so a second placement of the same sequence is unaffected by them.
         w.open("playlist", &[("id", p.producer_id.clone())]);
         cut(w);
-        emit_filters(ctx, p, w);
-        w.close("playlist");
+        Ok(emit_filters(ctx, p, "playlist", w))
+    } else {
+        Ok(source)
     }
-    Ok(())
 }
 
 /// What a placement of sequence `id` cuts: its tractor, or, when the sequence has effects
@@ -623,26 +624,28 @@ fn emit_sequence_effects(ctx: &Ctx, p: &Plan, id: &str, seq: &Sequence, w: &mut 
     let own = format!("{}_seq", p.producer_id);
     w.open("playlist", &[("id", own.clone())]);
     w.empty("entry", &[("producer", tractor), ("in", "0".into()), ("out", (total - 1).to_string())]);
-    emit_effects(ctx, w, &Span { id: own.clone(), f_in: 0, f_out: total - 1, pre: 0, post: 0 }, seq.effects.iter(), 1.0);
+    emit_effects(ctx, w, &mut Host::new("playlist", &own), &Span { id: own.clone(), f_in: 0, f_out: total - 1, pre: 0, post: 0 }, seq.effects.iter(), 1.0);
     w.close("playlist");
     own
 }
 
 /// The producer for a clip's file, colour or overlay, as `id`: with the clip's filters,
-/// unless it is the source of a wrapper that carries them.
-fn emit_source(ctx: &Ctx, p: &Plan, id: &str, w: &mut XmlWriter) -> Result<(), CompileError> {
+/// unless it is the source of a wrapper that carries them. Returns the id to cut.
+fn emit_source(ctx: &Ctx, p: &Plan, id: &str, w: &mut XmlWriter) -> Result<String, CompileError> {
     let clip = p.clip;
     let len = p.p_out - p.p_in + 1;
     // The producer spans 0..=p_out; the playlist entry cuts it to p_in..=p_out. Putting
     // `in` on the producer too would clamp its playtime and freeze the clip on one frame.
     let base = [("id", id.to_string()), ("in", "0".into()), ("out", p.p_out.to_string())];
-    let filters = |w: &mut XmlWriter| {
-        if !p.wrapped {
-            emit_filters(ctx, p, w);
+    let finish = |w: &mut XmlWriter, tag: &'static str| {
+        if p.wrapped {
+            w.close(tag);
+            return id.to_string();
         }
+        emit_filters(ctx, p, tag, w)
     };
 
-    match &ctx.item(clip)?.source {
+    Ok(match &ctx.item(clip)?.source {
         BinSource::File { path: media, kind, proxy } => {
             // A proxy stands in for the media only when asked, and only for the picture.
             let proxies = ctx.opts.proxies.as_ref().filter(|_| !ctx.opts.streams.audio());
@@ -677,10 +680,12 @@ fn emit_source(ctx: &Ctx, p: &Plan, id: &str, w: &mut XmlWriter) -> Result<(), C
             if !still && !ctx.opts.streams.video() {
                 w.property("video_index", "-1");
             }
-            filters(w);
-            w.close(tag);
+            finish(w, tag)
         }
-        BinSource::Color { color } => emit_color(w, &base, &mlt_color(color), len, filters),
+        BinSource::Color { color } => {
+            open_color(w, &base, &mlt_color(color), len);
+            finish(w, "producer")
+        }
         BinSource::Sequence(_) => return Err(CompileError::Internal(format!("clip `{}`: a sequence has no producer of its own", clip.id))),
         BinSource::Folder { .. } => return Err(CompileError::Internal(format!("clip `{}` places a folder", clip.id))),
         BinSource::Overlay { .. } => {
@@ -699,22 +704,18 @@ fn emit_source(ctx: &Ctx, p: &Plan, id: &str, w: &mut XmlWriter) -> Result<(), C
             w.property("resource", bake.resource.to_string_lossy());
             w.property("length", len.to_string());
             w.property("mlt_image_format", "rgba");
-            filters(w);
-            w.close("producer");
+            finish(w, "producer")
         }
-    }
-    Ok(())
+    })
 }
 
-/// A `color` producer with an alpha channel: a sequence's background, or a colour clip.
-fn emit_color(w: &mut XmlWriter, attrs: &[(&str, String)], resource: &str, length: i64, body: impl FnOnce(&mut XmlWriter)) {
+/// Open a `color` producer with an alpha channel: a sequence's background, or a colour clip.
+fn open_color(w: &mut XmlWriter, attrs: &[(&str, String)], resource: &str, length: i64) {
     w.open("producer", attrs);
     w.property("mlt_service", "color");
     w.property("resource", resource);
     w.property("length", length.to_string());
     w.property("mlt_image_format", "rgba");
-    body(w);
-    w.close("producer");
 }
 
 /// What effects are emitted against: the element whose id names the filters, the frames
@@ -729,9 +730,38 @@ struct Span {
     post: i64,
 }
 
-/// A clip's filters: a sequence placement's mute, then its entry's stage, then its own.
-fn emit_filters(ctx: &Ctx, p: &Plan, w: &mut XmlWriter) {
+/// The element open for filters to go on.
+struct Host {
+    tag: &'static str,
+    id: String,
+    /// It carries a masked effect already, which is all it can take ([`mask_start`]). Never
+    /// on a sequence's own effects, which are all sound: only a clip's element is wrapped.
+    masked: bool,
+}
+
+impl Host {
+    fn new(tag: &'static str, id: &str) -> Self {
+        Host { tag, id: id.to_string(), masked: false }
+    }
+
+    /// Close this element and open a tractor over it, numbered as it is, for the filters
+    /// that follow: a tractor gives a frame of its own, with the picture, sound and alpha of
+    /// the one inside.
+    fn wrap(&mut self, w: &mut XmlWriter, id: String, out: i64) {
+        w.close(self.tag);
+        w.open("tractor", &[("id", id.clone()), ("in", "0".into()), ("out", out.to_string())]);
+        w.open("multitrack", &[]);
+        w.empty("track", &[("producer", std::mem::replace(&mut self.id, id))]);
+        w.close("multitrack");
+        self.tag = "tractor";
+    }
+}
+
+/// A clip's filters: a sequence placement's mute, then its entry's stage, then its own. They
+/// go on the clip's element, open as a `tag`; this closes it and returns the id the lane cuts.
+fn emit_filters(ctx: &Ctx, p: &Plan, tag: &'static str, w: &mut XmlWriter) -> String {
     let clip = p.clip;
+    let mut host = Host::new(tag, &p.producer_id);
     let (f_in, f_out) = p.entry();
     let span = Span { id: p.producer_id.clone(), f_in, f_out, pre: p.pre, post: p.post };
     if ctx.opts.streams.audio() && clip.muted && ctx.item(clip).is_ok_and(|i| i.is_sequence()) {
@@ -750,15 +780,17 @@ fn emit_filters(ctx: &Ctx, p: &Plan, w: &mut XmlWriter) {
     // so before its limiter — then the clip's, with the clip's volume the same way. An
     // entry with no effects and a volume of 1 has no stage.
     if let Some(item) = ctx.project.item(clip).filter(|i| !i.effects.is_empty() || i.volume != 1.0) {
-        emit_effects(ctx, w, &Span { id: format!("{}_entry", span.id), ..span.clone() }, item.effects.iter(), item.volume);
+        emit_effects(ctx, w, &mut host, &Span { id: format!("{}_entry", span.id), ..span.clone() }, item.effects.iter(), item.volume);
     }
-    emit_effects(ctx, w, &span, clip.effects.iter(), clip.volume);
+    emit_effects(ctx, w, &mut host, &span, clip.effects.iter(), clip.volume);
+    w.close(host.tag);
+    host.id
 }
 
 /// `effects` as filters over `span`, those of them this graph carries, after a static
 /// `volume` filter for `fader` — a linear gain, folded into a `volume` effect when there is
 /// one, so a clip's own volume and the effect are one filter.
-fn emit_effects<'e>(ctx: &Ctx, w: &mut XmlWriter, span: &Span, effects: impl Iterator<Item = &'e Effect> + Clone, fader: f64) {
+fn emit_effects<'e>(ctx: &Ctx, w: &mut XmlWriter, host: &mut Host, span: &Span, effects: impl Iterator<Item = &'e Effect> + Clone, fader: f64) {
     let fps = ctx.fps;
     let n = std::cell::Cell::new(0usize);
     let (f_in, f_out) = (span.f_in, span.f_out);
@@ -810,7 +842,7 @@ fn emit_effects<'e>(ctx: &Ctx, w: &mut XmlWriter, span: &Span, effects: impl Ite
                 w.close("filter");
             }
             Effect::Blur { radius, keyframes, mask } => {
-                mask_start(w, &open, &at, ctx, mask.as_ref());
+                mask_start(w, host, span, &open, &at, ctx, mask.as_ref());
                 open(w, "blur", "avfilter.gblur");
                 // σ is half the radius; the live overlay preview's CSS `blur()` says the same.
                 let sigma = |r: f64| num((r * ctx.scale / 2.0).max(0.01));
@@ -824,7 +856,7 @@ fn emit_effects<'e>(ctx: &Ctx, w: &mut XmlWriter, span: &Span, effects: impl Ite
                 mask_apply(w, &open, mask.as_ref());
             }
             Effect::Color { brightness, contrast, saturation, gamma, keyframes, mask } => {
-                mask_start(w, &open, &at, ctx, mask.as_ref());
+                mask_start(w, host, span, &open, &at, ctx, mask.as_ref());
                 open(w, "color", "avfilter.eq");
                 for (name, stat) in [("brightness", *brightness), ("contrast", *contrast), ("saturation", *saturation), ("gamma", *gamma)] {
                     w.property(&format!("av.{name}"), anim(keyframes, &at, num(stat), |k| num(k.or(name, stat))));
@@ -851,7 +883,7 @@ fn emit_effects<'e>(ctx: &Ctx, w: &mut XmlWriter, span: &Span, effects: impl Ite
                     }
                 };
                 let (rest, input) = paths.split_last().expect("a grade is one part at least");
-                mask_start(w, &open, &at, ctx, g.mask.as_ref());
+                mask_start(w, host, span, &open, &at, ctx, g.mask.as_ref());
                 for path in input {
                     lut(w, *path);
                 }
@@ -999,8 +1031,16 @@ fn crop_rect(left: f64, right: f64, top: f64, bottom: f64) -> String {
 
 /// Where a masked effect starts: `mask_start` keeps the frame as it is and cuts the shape
 /// out of a copy with `rotoscoping`, which the effect then works on. Nothing without a mask.
-fn mask_start(w: &mut XmlWriter, open: &dyn Fn(&mut XmlWriter, &str, &str), at: &dyn Fn(f64) -> i64, ctx: &Ctx, mask: Option<&Mask>) {
+///
+/// MLT (7.36) keeps the first copy it takes of a frame and never another, so a second pair
+/// on the same element would be laid over the first pair's: each masked effect after the
+/// first goes on a tractor of its own, whose frame has none yet.
+fn mask_start(w: &mut XmlWriter, host: &mut Host, span: &Span, open: &dyn Fn(&mut XmlWriter, &str, &str), at: &dyn Fn(f64) -> i64, ctx: &Ctx, mask: Option<&Mask>) {
     let Some(m) = mask else { return };
+    if host.masked {
+        host.wrap(w, format!("{}_over", host.id), span.f_out);
+    }
+    host.masked = true;
     open(w, "mask", "mask_start");
     w.property("filter", "rotoscoping");
     w.property("filter.mode", "alpha");
@@ -1009,11 +1049,12 @@ fn mask_start(w: &mut XmlWriter, open: &dyn Fn(&mut XmlWriter, &str, &str), at: 
     w.property("filter.alpha_operation", "min");
     let (width, height) = (ctx.project.width as f64, ctx.project.height as f64);
     // A moving mask is a spline per key, by frame, which `rotoscoping` moves between in
-    // straight lines — as the mask's keys say it does.
+    // straight lines — as the mask's keys say it does. The frames are the element's own, not
+    // counted from the filter's `in` as every MLT animation's are.
     let spline = if m.keyframes.is_empty() {
         mask_spline(m, width, height)
     } else {
-        let keys: Vec<String> = m.keyframes.iter().map(|k| format!("\"{}\":{}", at(k.t), mask_spline(&m.at_key(k), width, height))).collect();
+        let keys: Vec<String> = m.keyframes.iter().map(|k| format!("\"{}\":{}", span.f_in + at(k.t), mask_spline(&m.at_key(k), width, height))).collect();
         format!("{{{}}}", keys.join(","))
     };
     w.property("filter.spline", spline);

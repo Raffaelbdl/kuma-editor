@@ -648,3 +648,145 @@ fn a_grade_renders_the_colour_kuma_computes() {
         assert!(got.iter().zip(blue).any(|(g, b)| (*g as i32 - b).abs() > 10), "grade {n} left the colour as it was: {got:?}");
     }
 }
+
+/// Several masked effects on one clip each change only the inside of their own mask, on a
+/// picture with a hole that stays a hole, with an unmasked effect before, between or after
+/// them, on a sequence placement and a frozen clip as on a plain one; and three of them render
+/// the same at four frames at once as at one. MLT keeps one saved frame per frame for its
+/// masks, and with two pairs on one element everything outside the second mask was lost.
+#[test]
+fn masked_effects_on_one_clip_each_keep_to_their_mask() {
+    if !have("ffmpeg") || !have("melt") {
+        eprintln!("ffmpeg/melt not available; skipping");
+        return;
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    // Red, but for a transparent band down the right.
+    ffmpeg(&["-f", "lavfi", "-i", "color=c=0xc80000:size=280x180,format=rgba,pad=320:180:0:0:color=black@0.0", "-frames:v", "1", "-pix_fmt", "rgba", &root.join("card.png").to_string_lossy()]);
+    // Grey inside a 40 px square; the mask at x = 260 crosses the picture's edge into the hole.
+    let grey = |x: i32| serde_json::json!({ "type": "color", "saturation": 0, "mask": { "shape": "rectangle", "x": x, "y": 70, "w": 40, "h": 40 } });
+    let blur = |x: i32| serde_json::json!({ "type": "blur", "radius": 4, "mask": { "shape": "rectangle", "x": x, "y": 70, "w": 40, "h": 40 } });
+    let whole = serde_json::json!({ "type": "color", "gamma": 1.0 });
+    let soft = serde_json::json!({ "type": "blur", "radius": 1 });
+    let still = serde_json::json!({ "type": "transform", "x": 0, "y": 0, "scale": 1 });
+    let down = serde_json::json!({ "type": "transform", "x": 0, "y": 30, "scale": 1 });
+    let fade = serde_json::json!({ "type": "fade", "in": 0.1, "out": 0.1 });
+    let freeze = serde_json::json!({ "type": "freeze", "t": 0.2 });
+    // The effects, the centres of the squares they grey, and how far the picture moved down.
+    let cases = [
+        ("one", "card", vec![grey(20)], vec![40], 0),
+        ("two", "card", vec![grey(20), grey(100)], vec![40, 120], 0),
+        ("three", "card", vec![grey(20), grey(100), grey(180)], vec![40, 120, 200], 0),
+        ("blurred", "card", vec![blur(20), grey(100), blur(180)], vec![120], 0),
+        ("hole", "card", vec![grey(20), grey(260)], vec![40, 270], 0),
+        ("unmasked", "card", vec![soft, grey(20), whole, grey(100)], vec![40, 120], 0),
+        ("before", "card", vec![still, grey(20), grey(100)], vec![40, 120], 0),
+        ("after", "card", vec![grey(20), grey(100), down.clone()], vec![40, 120], 30),
+        ("between", "card", vec![grey(20), down, grey(100), fade], vec![120], 0),
+        ("nested", "part", vec![grey(20), grey(100)], vec![40, 120], 0),
+        ("frozen", "card", vec![freeze, grey(20), grey(100)], vec![40, 120], 0),
+    ];
+    for (name, bin, effects, greyed, down) in cases {
+        let mut p = small_project(serde_json::json!({
+            "green": { "source": { "color": "#00ff00" } },
+            "card": { "source": { "path": "card.png", "kind": "image" } },
+            "part": { "source": { "tracks": [ { "id": "p1", "clips": [ { "id": "p", "start": 0, "end": 1, "bin": "card" } ] } ] } },
+            "main": { "source": { "tracks": [
+                { "id": "v1", "clips": [ { "id": "a", "start": 0, "end": 1, "bin": "green" } ] },
+                { "id": "v2", "clips": [ { "id": "b", "start": 0, "end": 1, "bin": bin, "effects": effects } ] }
+            ] } }
+        }));
+        (p.width, p.height) = (320, 180);
+        let mlt = root.join(format!("{name}.mlt"));
+        std::fs::write(&mlt, compile(&p, &CompileOptions::new(root)).unwrap()).unwrap();
+        let png = root.join(format!("{name}.png"));
+        snapshot(&mlt, 15, &png).expect("snapshot");
+        for x in [10, 40, 80, 120, 160, 200, 240, 270, 290, 310] {
+            let want = if x > 280 { [0, 255, 0] } else if greyed.contains(&x) { [59, 59, 59] } else { [200, 0, 0] };
+            let got = pixel(&png, x, 90 + down);
+            assert!(got.iter().zip(want).all(|(g, w)| (*g as i32 - w).abs() <= 6), "{name}, x = {x}: {got:?}, expected ≈{want:?}");
+        }
+        if name != "three" {
+            continue;
+        }
+        let video = [("vcodec", "rawvideo"), ("pix_fmt", "rgb24"), ("an", "1")];
+        let md5s = |threads: usize| framemd5(&mlt, &root.join(format!("{name}{threads}.framemd5")), Tuning { threads: Some(threads), ..Tuning::default() }, &video);
+        assert_eq!(md5s(4), md5s(1), "{name}: four frames at once differ from one");
+    }
+}
+
+/// A moving mask is where its keys put it at the clip's own time, whatever numbers the frames
+/// under it: a source cut into, warped or reversed, a dissolve's handle, a frozen clip's or a
+/// sequence placement's wrapper, a still. `rotoscoping` reads its keys against the element's
+/// frames, not the filter's, so a clip with an `in` once had its mask at the last key early.
+#[test]
+fn a_moving_mask_keeps_the_clips_time() {
+    if !have("ffmpeg") || !have("melt") {
+        eprintln!("ffmpeg/melt not available; skipping");
+        return;
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    ffmpeg(&["-f", "lavfi", "-i", "color=c=0xc80000:size=320x180:rate=30:duration=10", "-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p",
+        &root.join("red.mp4").to_string_lossy()]);
+    // A grey band 40 px wide that crosses the picture between 0.2 s and 1.8 s of the clip.
+    let band = serde_json::json!({ "type": "color", "saturation": 0, "mask": { "shape": "rectangle", "x": 0, "y": 0, "w": 40, "h": 180,
+        "keyframes": [{ "t": 0.2 }, { "t": 1.8, "x": 240 }] } });
+    let left = |t: f64| (240.0 * (t - 0.2) / 1.6).clamp(0.0, 240.0);
+    let clip = |bin: &str, more: serde_json::Value| {
+        let mut c = serde_json::json!({ "id": "b", "start": 1, "end": 3, "bin": bin, "effects": [band] });
+        c.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+        c
+    };
+    // A masked effect between two bands, which leaves the red as it is.
+    let first = serde_json::json!({ "type": "color", "gamma": 1.0, "mask": { "shape": "rectangle", "x": 0, "y": 0, "w": 320, "h": 180 } });
+    let freeze = serde_json::json!({ "type": "freeze", "t": 0.5 });
+    let cases = [
+        ("whole", clip("red", serde_json::json!({})), false),
+        ("cut", clip("red", serde_json::json!({ "in": 2 })), false),
+        // The band twice, in one place: a stage that lost the time would draw it apart.
+        ("several", clip("red", serde_json::json!({ "in": 2, "effects": [band, first, band] })), false),
+        ("fast", clip("red", serde_json::json!({ "in": 2, "speed": 2 })), false),
+        ("slow", clip("red", serde_json::json!({ "in": 2, "speed": 0.5 })), false),
+        ("reversed", clip("red", serde_json::json!({ "in": 2, "speed": -1 })), false),
+        ("dissolved", clip("red", serde_json::json!({ "in": 2 })), true),
+        ("dissolved several", clip("red", serde_json::json!({ "in": 2, "speed": 2, "effects": [band, first, band] })), true),
+        ("dissolved still", clip("still", serde_json::json!({})), true),
+        ("frozen", clip("red", serde_json::json!({ "in": 2, "effects": [freeze, band, band] })), false),
+        ("nested", clip("part", serde_json::json!({ "in": 2, "effects": [band, band] })), false),
+        ("dissolved nested", clip("part", serde_json::json!({ "in": 2 })), true),
+    ];
+    let mut wrong = Vec::new();
+    for (name, clip, dissolved) in cases {
+        let (clips, transitions) = if dissolved {
+            (serde_json::json!([ { "id": "a", "start": 0, "end": 1, "bin": "red" }, clip ]), serde_json::json!([ { "from": "a", "to": "b", "duration": 0.6, "kind": "dissolve" } ]))
+        } else {
+            (serde_json::json!([clip]), serde_json::json!([]))
+        };
+        let mut p = small_project(serde_json::json!({
+            "red": { "source": { "path": "red.mp4", "kind": "video" }, "meta": { "duration": 10 } },
+            "still": { "source": { "color": "#c80000" } },
+            "part": { "source": { "tracks": [ { "id": "p1", "clips": [ { "id": "p", "start": 0, "end": 6, "bin": "red" } ] } ] } },
+            "main": { "source": { "tracks": [ { "id": "v1", "clips": clips, "transitions": transitions } ] } }
+        }));
+        (p.width, p.height) = (320, 180);
+        let mlt = root.join("moving.mlt");
+        std::fs::write(&mlt, compile(&p, &CompileOptions::new(root)).unwrap()).unwrap();
+        // From 0.4 s, past the dissolve's half of the clip.
+        for frame in [12, 30, 57] {
+            let png = root.join("moving.png");
+            snapshot(&mlt, 30 + frame, &png).expect("snapshot");
+            let row = Command::new("ffmpeg").args(["-v", "error", "-i"]).arg(&png)
+                .args(["-vf", "crop=320:1:0:90", "-pix_fmt", "rgb24", "-f", "rawvideo", "-"]).output().unwrap().stdout;
+            // Grey is where the channels meet, above the black of nothing drawn.
+            let grey: Vec<usize> = row.chunks(3).enumerate().filter(|(_, c)| c[0] > 20 && c.iter().all(|v| v.abs_diff(c[0]) <= 8)).map(|(x, _)| x).collect();
+            let want = left(frame as f64 / 30.0);
+            let ok = grey.first().is_some_and(|x| (*x as f64 - want).abs() <= 3.0) && grey.len().abs_diff(40) <= 3;
+            if !ok {
+                wrong.push(format!("{name}, frame {frame}: {} grey px from {:?}, expected 40 from ≈{want}", grey.len(), grey.first()));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}

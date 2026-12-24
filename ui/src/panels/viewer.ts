@@ -46,6 +46,8 @@ export class Viewer {
   private media: HTMLMediaElement | null = null;
   /** Where each entry was left, so flipping between tabs keeps your place. */
   private times = new Map<string, number>();
+  /** The entry whose place `media` is at: none until it has loaded and gone back to it. */
+  private placed: string | null = null;
   /** Everything the loaded file is a function of; when it changes, load it again. */
   private key = "";
   private raf = 0;
@@ -124,11 +126,14 @@ export class Viewer {
     m.preload = "auto";
     m.onloadedmetadata = () => {
       m.currentTime = Math.min(this.times.get(id) ?? 0, this.duration());
+      this.placed = id;
       this.scrub.max = String(this.duration());
       this.sync();
       this.drawWave();
     };
     m.onplay = () => {
+      // Events arrive late: the sequence may have started, and paused this, since.
+      if (m.paused) return;
       if (store.state.playing) store.set({ playing: false });
       this.play.replaceChildren(icon("pause"));
       this.tick();
@@ -151,6 +156,10 @@ export class Viewer {
     cancelAnimationFrame(this.raf);
     const m = this.media;
     if (m) {
+      // Where it is now, not where the last frame drawn saw it: the tab on screen is
+      // already another, so `sync` cannot say.
+      if (this.placed !== null) this.times.set(this.placed, m.currentTime);
+      this.placed = null;
       m.onloadedmetadata = m.onplay = m.onpause = m.onerror = null;
       m.pause();
       m.removeAttribute("src");

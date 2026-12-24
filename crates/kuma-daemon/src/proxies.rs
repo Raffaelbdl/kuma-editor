@@ -12,7 +12,7 @@
 //! once. Until its proxy is there a file is decoded as it is.
 
 use std::collections::{HashMap, HashSet};
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, OnceLock};
@@ -60,12 +60,19 @@ pub fn target(project: &Project) -> (u32, u32) {
 
 /// The key of `file`'s proxy for `target`: the file as it is now (its path, length and
 /// modification time — reading gigabytes to hash them is out of the question) and how the
-/// proxy is made. `None` when the file is not there.
-pub fn key(file: &Path, target: (u32, u32)) -> Option<String> {
+/// proxy is made. `None` when the file is not there. A file under `root`, the project's
+/// folder, goes by its path there, so moving the project keeps its proxies.
+pub fn key(file: &Path, root: &Path, target: (u32, u32)) -> Option<String> {
+    let inside = file.strip_prefix(root).ok().filter(|p| !p.components().any(|c| c == Component::ParentDir));
+    key_as(file, inside.unwrap_or(file), target)
+}
+
+/// [`key`], with the path `file` goes by given.
+fn key_as(file: &Path, name: &Path, target: (u32, u32)) -> Option<String> {
     let meta = std::fs::metadata(file).ok()?;
     let modified = meta.modified().ok()?.duration_since(std::time::UNIX_EPOCH).ok()?.as_nanos();
     let mut h = Sha256::new();
-    h.update(format!("{VERSION}\n{}\n{} {modified}\n{}x{}", file.display(), meta.len(), target.0, target.1).as_bytes());
+    h.update(format!("{VERSION}\n{}\n{} {modified}\n{}x{}", name.display(), meta.len(), target.0, target.1).as_bytes());
     Some(hex::encode(h.finalize())[..24].to_string())
 }
 
@@ -87,14 +94,30 @@ fn lookup(dir: &Path, key: &str) -> Cached {
     }
 }
 
+/// Rename what the cache holds under `file`'s absolute path, as keys were made before they
+/// went by the path in the project, to `key`: a proxy already made is not made again, and a
+/// prune, which looks here too, knows it. The key looked up after this is the only one.
+fn adopt(dir: &Path, file: &Path, key: &str, target: (u32, u32)) {
+    if !matches!(lookup(dir, key), Cached::Unknown) {
+        return;
+    }
+    let Some(old) = key_as(file, file, target).filter(|old| old != key) else { return };
+    for ext in ["mp4", "none"] {
+        // Not there, or another scan was first: either way there is nothing to do.
+        let _ = std::fs::rename(dir.join(format!("{old}.{ext}")), dir.join(format!("{key}.{ext}")));
+    }
+}
+
 /// A video of the bin with no proxy of its own: its entry, file and key.
 type Video = (BinId, PathBuf, String);
 
 fn videos<'p>(state: &'p AppState, project: &'p Project, target: (u32, u32)) -> impl Iterator<Item = Video> + 'p {
+    let (root, dir) = (state.config.project_root(), state.config.proxies_dir());
     project.bin.iter().filter_map(move |(id, item)| match &item.source {
         BinSource::File { path, kind: MediaKind::Video, proxy: None } => {
             let file = crate::jobs::resolve_path(state, Path::new(path));
-            let key = key(&file, target)?;
+            let key = key(&file, &root, target)?;
+            adopt(&dir, &file, &key, target);
             Some((id.clone(), file, key))
         }
         _ => None,
@@ -253,4 +276,58 @@ fn encode(file: &Path, out: &Path, probe: &Probe, target: (u32, u32), progress: 
         anyhow::bail!("ffmpeg: {}", errors.join("\n"));
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{Config, Libraries};
+
+    const TARGET: (u32, u32) = (960, 540);
+
+    fn open(root: &Path, media: &Path) -> AppState {
+        let mut project = Project::new_default("t", 1920, 1080, kuma_core::Fps::default());
+        for (id, path) in [("in", "in.mp4".to_string()), ("out", media.to_string_lossy().into_owned())] {
+            project.bin.insert(id.into(), serde_json::from_value(serde_json::json!({ "name": id, "source": { "path": path, "kind": "video" } })).unwrap());
+        }
+        let project_file = root.join("t.kuma.json");
+        std::fs::write(&project_file, kuma_core::project_text(&project).unwrap()).unwrap();
+        AppState::load(Config { project_file, repo_root: root.into(), libraries: Libraries::new(root.join("none")), bind: "127.0.0.1:0".parse().unwrap() }).unwrap()
+    }
+
+    fn ready(state: &AppState) -> Vec<BinId> {
+        let mut ids: Vec<BinId> = scan(state, &read(&state.project)).ready.into_keys().collect();
+        ids.sort();
+        ids
+    }
+
+    /// Proxies made under absolute paths are kept, through a prune and then a move of the
+    /// project; a file outside it goes by its absolute path.
+    #[test]
+    fn proxies_survive_the_new_key_a_prune_and_a_move() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (root, media) = (tmp.path().join("before"), tmp.path().join("out.mp4"));
+        std::fs::create_dir_all(root.join(".kuma/proxies")).unwrap();
+        std::fs::write(&media, "outside").unwrap();
+        let inside = root.join("in.mp4");
+        std::fs::write(&inside, "inside").unwrap();
+        for file in [&inside, &media] {
+            let old = key_as(file, file, TARGET).unwrap();
+            std::fs::write(root.join(".kuma/proxies").join(format!("{old}.mp4")), "proxy").unwrap();
+        }
+        let state = open(&root, &media);
+        // Pruned before any scan: what is still used goes by its old name until then.
+        assert_eq!(crate::cache::prune(&state, false, &|_, _| {}).unwrap().freed.proxies.entries, 0);
+        assert_eq!(ready(&state), ["in", "out"]);
+
+        let after = tmp.path().join("after");
+        std::fs::rename(&root, &after).unwrap();
+        let state = open(&after, &media);
+        assert_eq!(ready(&state), ["in", "out"], "a move made the proxies again");
+        assert_eq!(crate::cache::prune(&state, false, &|_, _| {}).unwrap().kept.proxies.entries, 2);
+
+        // `../out.mp4` is outside, whatever it is written against.
+        let up = after.join("../out.mp4");
+        assert_eq!(key(&up, &after, TARGET), key_as(&up, &up, TARGET));
+    }
 }

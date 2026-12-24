@@ -48,16 +48,28 @@ const EBUR128: &str = "ebur128=peak=true:framelog=verbose";
 /// Meter `wav` with ffmpeg.
 pub fn scan(wav: &Path) -> Result<Scan, String> {
     let log = run_ffmpeg(wav, None, EBUR128, &AtomicBool::new(false), &|_| {})?;
-    parse(&log).ok_or_else(|| unreadable(wav))
+    parse(&log).map_err(|why| unreadable(wav, &why, &log))
 }
 
-fn unreadable(file: &Path) -> String {
-    format!("ffmpeg's ebur128 printed nothing this version of kuma can read for {}", file.display())
+/// Why `file` could not be measured, with the end of ffmpeg's log: past the summary come
+/// about a dozen lines of ffmpeg closing.
+fn unreadable(file: &Path, why: &str, log: &str) -> String {
+    format!("ffmpeg's ebur128 printed nothing this version of kuma can read for {}: {why}. Its log ends:\n{}", file.display(), tail(log, 30))
+}
+
+fn tail(log: &str, n: usize) -> String {
+    let lines: Vec<&str> = log.lines().collect();
+    lines[lines.len().saturating_sub(n)..].join("\n")
 }
 
 /// The meter's log: a line per step, `t: 2.5 TARGET:-23 LUFS M: -21.7 S:-120.7 I: … FTPK:
 /// -20.4 -20.4 dBFS TPK: …`, then a summary with `I:`, `LRA:` and the true `Peak:`.
-pub fn parse(log: &str) -> Option<Scan> {
+///
+/// ffmpeg prints a step in several pieces, and another of its threads can print between two
+/// of them, which cuts the line. What is missing of a step is taken from the one before:
+/// dropping it would shift every later value of `Scan::curve`. The error says what could not
+/// be read: no summary, or most of the steps.
+pub fn parse(log: &str) -> Result<Scan, String> {
     // The number after `key`, and every number after it up to `unit`.
     fn after<'a>(line: &'a str, key: &str) -> Option<&'a str> {
         line.split_once(key).map(|(_, rest)| rest.trim_start())
@@ -74,21 +86,37 @@ pub fn parse(log: &str) -> Option<Scan> {
         None => ("", log),
     };
     let quiet = |v: f64| if v.is_nan() { f64::NEG_INFINITY } else { v };
+    let (mut cut, mut first_cut) = (0, "");
     for line in per_step.lines().filter(|l| l.contains("ebur128") && l.contains(" t: ")) {
-        let peaks = numbers(after(line, "FTPK:")?, "dBFS");
-        steps.push(Step {
-            // Printed a hair early (`2.49998`); the steps are on a 100 ms grid.
-            t: (number(after(line, " t:")?)? / STEP).round() * STEP,
-            momentary: quiet(number(after(line, " M:")?)?),
-            short_term: quiet(number(after(line, " S:")?)?),
-            true_peak: peaks.into_iter().map(quiet).fold(f64::NEG_INFINITY, f64::max),
-        });
+        let field = |key: &str| after(line, key).and_then(number);
+        // Printed a hair early (`2.49998`); the steps are on a 100 ms grid.
+        let t = field(" t:").map(|t| (t / STEP).round() * STEP);
+        let (momentary, short_term) = (field(" M:").map(quiet), field(" S:").map(quiet));
+        // Whole only up to its unit: one cut between two channels is missing the other's.
+        let true_peak = after(line, "FTPK:").filter(|p| p.contains("dBFS")).map(|p| numbers(p, "dBFS").into_iter().map(quiet).fold(f64::NEG_INFINITY, f64::max));
+        if let (Some(t), Some(momentary), Some(short_term), Some(true_peak)) = (t, momentary, short_term, true_peak) {
+            steps.push(Step { t, momentary, short_term, true_peak });
+            continue;
+        }
+        if cut == 0 {
+            first_cut = line;
+        }
+        cut += 1;
+        if let Some(&Step { t: last, momentary: m, short_term: s, true_peak: p }) = steps.last() {
+            steps.push(Step { t: t.unwrap_or(last + STEP), momentary: momentary.unwrap_or(m), short_term: short_term.unwrap_or(s), true_peak: true_peak.unwrap_or(p) });
+        }
+    }
+    // A few cut lines are ffmpeg's threads; most of them is a log of another shape.
+    if cut * 2 > steps.len() {
+        return Err(format!("{cut} of its steps are cut short, the first: `{first_cut}`"));
     }
     let field = |text: &str, key: &str| text.lines().find_map(|l| number(after(l, key)?));
-    let integrated = field(summary, "I:")?;
-    Some(Scan {
+    let (Some(integrated), Some(range)) = (field(summary, "I:"), field(summary, "LRA:")) else {
+        return Err("it has no summary".into());
+    };
+    Ok(Scan {
         integrated: (integrated > SILENT_LUFS).then_some(integrated),
-        range: field(summary, "LRA:")?,
+        range,
         true_peak: summary.split("True peak:").nth(1).and_then(|s| field(s, "Peak:")).unwrap_or(f64::NEG_INFINITY),
         steps,
     })
@@ -138,7 +166,7 @@ pub fn measure(file: &Path, range: Option<(f64, f64)>, quiet: Quiet, cancel: &At
         }
     })?;
     let from = range.map_or(0.0, |r| r.0);
-    let mut scan = parse(&log).ok_or_else(|| unreadable(file))?;
+    let mut scan = parse(&log).map_err(|why| unreadable(file, &why, &log))?;
     let end = scan.steps.last().map_or(0.0, |s| s.t);
     for s in &mut scan.steps {
         s.t += from;
@@ -164,7 +192,11 @@ fn clock(s: &str) -> Option<f64> {
 /// result: its log, every line of which `on_line` also hears as it comes.
 fn run_ffmpeg(file: &Path, range: Option<(f64, f64)>, filters: &str, cancel: &AtomicBool, on_line: &dyn Fn(&str)) -> Result<String, String> {
     let mut cmd = Command::new("ffmpeg");
-    cmd.args(["-hide_banner", "-v", "verbose"]);
+    // `-nostats`: the progress line comes from another thread and can land in the middle of
+    // one of the meter's (the last one is printed all the same, which `silences` reads).
+    // `-nostdin`: ffmpeg takes what it finds there as keys, and `-` lowers the log level
+    // until the meter is silent. Under `kuma mcp` stdin is the agent's messages.
+    cmd.args(["-hide_banner", "-nostdin", "-nostats", "-v", "verbose"]);
     // Before `-i`, so ffmpeg seeks rather than decoding up to the start, and the filters'
     // clocks start at 0 there.
     if let Some((a, b)) = range {
@@ -182,8 +214,7 @@ fn run_ffmpeg(file: &Path, range: Option<(f64, f64)>, filters: &str, cancel: &At
         e => format!("ffmpeg: {e}"),
     })?;
     if code != Some(0) {
-        let lines: Vec<&str> = log.lines().collect();
-        return Err(format!("ffmpeg could not read the sound of {}: {}", file.display(), lines[lines.len().saturating_sub(5)..].join("\n")));
+        return Err(format!("ffmpeg could not read the sound of {}: {}", file.display(), tail(&log, 5)));
     }
     Ok(log)
 }
@@ -299,9 +330,39 @@ mod tests {
         assert_eq!(s.steps[15].momentary, f64::NEG_INFINITY, "nan is silence");
         assert_eq!(s.steps[15].true_peak, f64::NEG_INFINITY);
         assert_eq!((s.integrated, s.range, s.true_peak), (Some(-21.9), 1.6, -20.4), "the true peak, not the sample peak or a stray line");
-        assert!(parse("nothing here").is_none());
+        assert!(parse("nothing here").unwrap_err().contains("no summary"));
         let silent = SUMMARY.replace("-21.9 LUFS\n    Threshold", "-70.0 LUFS\n    Threshold");
         assert_eq!(parse(&silent).unwrap().integrated, None);
+    }
+
+    /// As ffmpeg 8 printed them: a progress line landing inside a step's cuts it, before its
+    /// peaks or between two channels. The step stays, so the ones after keep their place.
+    #[test]
+    fn a_step_cut_by_another_line_costs_neither_the_measure_nor_the_later_steps_their_place() {
+        let mut log = String::new();
+        for i in 1..=20 {
+            let whole = line(i as f64 / 10.0 - 0.00002, if i > 10 { "-30.0" } else { "-20.0" }, "-22.0", "-18.0");
+            let cut_at = match i {
+                5 => whole.find("  SPK:"),
+                15 => whole.find("FTPK:").map(|at| at + "FTPK: -18.0".len()),
+                _ => None,
+            };
+            match cut_at {
+                Some(at) => log += &format!("{}size=N/A time=00:00:17.80 bitrate=N/A speed= 288x elapsed=0:00:00.06\n[Parsed_ebur128_0 @ 0x5] {}", &whole[..at], &whole[at..]),
+                None => log += &whole,
+            }
+        }
+        let s = parse(&format!("{log}{SUMMARY}")).unwrap();
+        assert_eq!(s.steps.len(), 20);
+        assert!(s.steps.iter().enumerate().all(|(i, s)| (s.t - (i + 1) as f64 / 10.0).abs() < 1e-9), "{:?}", s.steps);
+        assert_eq!((s.steps[4].momentary, s.steps[4].true_peak, s.steps[14].momentary), (-20.0, -18.0, -30.0));
+        assert_eq!(s.curve(1.0, true), [-20.0, -30.0]);
+
+        assert!(parse(&log).unwrap_err().contains("no summary"), "the summary is not optional");
+        let another_shape = log.replace("FTPK:", "PEAK:") + SUMMARY;
+        assert!(parse(&another_shape).unwrap_err().contains("PEAK:"));
+        let said = unreadable(Path::new("a.wav"), "it has no summary", "first\nlast");
+        assert!(said.contains("a.wav: it has no summary") && said.ends_with("first\nlast"), "{said}");
     }
 
     /// Gating is BS.1770's: silence never counts, and blocks 10 LU under the rest do not

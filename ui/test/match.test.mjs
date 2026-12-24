@@ -55,7 +55,9 @@ describe("matching a grade from the inspector", { skip: why ? `skipping: ${why}`
     fs.writeFileSync(projectFile, PROJECT);
     daemon = await startDaemon(projectFile);
     page = await driver(daemon.url);
-    await page.until(`!!document.querySelector('.clip[data-id="w"]') && !!document.querySelector("#preview .stage")`);
+    // The stage has its size from the first frame the browser lays out, which a cold page can
+    // reach well after its panels are built: until then there is no picture to pick on.
+    await page.until(`!!document.querySelector('.clip[data-id="w"]') && document.querySelector("#preview .stage")?.offsetWidth > 0`);
     await selectClip(page, "w");
     await page.until(`!!document.querySelector('#inspector [data-prop="match"]')`);
   });

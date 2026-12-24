@@ -325,7 +325,8 @@ styling and where it is placed, and only the words change. Leave it unticked for
 transcript beside the first, which is also what a second `kuma transcribe` does: an
 unnamed transcript is named when its words are in (`<bin>-subs`, then `<bin>-subs-2`…), so
 runs never collide and an edit made while the model works cannot cost you the
-transcription. whisper.cpp runs locally, the
+transcription. whisper.cpp runs locally, one transcription at a time — the others wait
+`queued`, and can be cancelled until they start —, the
 transcript lands in the bin as a `subtitles` overlay entry listed under its media, and a
 clip of it is placed over the one you selected, aligned: same start, end and speed, and the
 entry's `offset` set to the clip's `in`, so the cues land on the words. It goes on the
@@ -492,6 +493,10 @@ kuma mcp-config            # writes .mcp.json next to the project file (merges i
 kuma mcp-config --print
 ```
 
+The project's path in it is absolute, but the folder can be moved: when that path is gone,
+`kuma mcp` uses the project file of the same name beside the `.mcp.json` that names it, and
+says so. A path that is gone with no such file is a new project, as for `kuma serve`.
+
 Both also install the **`kuma-video` skill** into `.claude/skills/kuma-video/`: how to make
 a video through the MCP, from a screen recording to a motion-graphics explainer (footage,
 overlays, loudness, pacing, working as code, CJK type, review), with scripts that check
@@ -604,13 +609,14 @@ file, and gone when the daemon stops:
   `{"t", "label", "color", "origin"}`), and each says who left it: `origin` is the head of
   the origin of the edit that added it (`ui`, `mcp`, `cli`…), which the daemon stamps as the
   edit lands — on every marker the new document has without one, carrying over the origin of
-  the marker at the same time of the same sequence before the edit if there was one (so a
+  the marker it was before the edit, there or moved, if there was one (so a
   client writing the whole array back re-attributes nothing, and an older file's marker
   stays without), else the edit's (`ui` when it has none). A marker without an `origin` is
   read as a person's. Undo, redo and restore put documents back as they were. What is not
   the document's is whether one is answered — the daemon keeps it in
-  `.kuma/answers/<project file name>`, so it survives a restart, and drops a marker's answer
-  when the marker is deleted or moved: `GET /api/markers` lists every marker of every
+  `.kuma/answers/<project file name>`, so it survives a restart. An
+  edit that moves a marker changes its id (below) and its answer follows, recognised by its
+  sequence, label, colour and origin; a deleted marker's is dropped: `GET /api/markers` lists every marker of every
   sequence, the master's first, each in time order —
   `{"id", "sequence", "index", "t", "label", "color", "origin", "author", "waiting", "done", "done_by"}`
   with `id` `<sequence>@<t to 3 decimals>`, `index` its number in its sequence, `author`
@@ -666,8 +672,9 @@ kuma canonical plan.json                   # a project document (any version; `-
 
 When a daemon serves the project (`--bind`, `127.0.0.1:7455` by default), `render`, `bake`,
 `sample`, `measure-audio`, `measure-media` and `transcribe` run as its jobs: they show in the
-editor's job queue (the **Queue** button), stamped `cli: <command>`, wait their turn with
-its renders, and print the same result; Ctrl-C cancels the job. Without one, they run in the `kuma` process itself.
+editor's job queue (the **Queue** button), stamped `cli: <command>`, a render or a
+transcription waiting its turn behind the others of its kind, and print the same result;
+Ctrl-C cancels the job (a transcription only while it waits). Without one, they run in the `kuma` process itself.
 `export` is not a job (it takes milliseconds) but asks the daemon too when there is one, since
 it holds the latest document.
 
@@ -937,14 +944,16 @@ and the values live with the rest of the project's decisions.
   of milliseconds. Until its proxy is done a file plays as it is. Files that seek fast
   already (ProRes, DNxHR, MJPEG, anything 720p or smaller, anything with alpha) get none.
   Proxies live in `.kuma/proxies/`, about 2 GB per hour of footage for a 1080p project and
-  6.5 GB for a 4K one; renders and `sample_frames` never read them.
+  6.5 GB for a 4K one; renders and `sample_frames` never read them. Moving the project's
+  folder keeps the proxies of the footage in it.
 - **No display** (SSH, CI) — MLT's Qt module needs X11; install `xvfb` and kuma wraps
   `melt`/the engine in `xvfb-run` automatically.
 - **"Transcribe" fails with "is not runnable" or "no whisper model"** — `kuma doctor`
   shows what it looked for: `whisper-cli` on `PATH` (`KUMA_WHISPER_BIN`) and a ggml model in
   `~/.local/share/kuma/models` (`KUMA_WHISPER_MODEL`). `GET /api/health` has the same under
   `whisper`, and the models `model` can name under `whisper_models`; a `model` that is not
-  there is refused with the list.
+  there is refused with the list, unless exactly one quantised copy of it is (`large-v3-turbo`
+  takes `ggml-large-v3-turbo-q5_0.bin`).
 - **`.kuma/` keeps growing** — superseded bakes, sampled frames and the LUTs of grades
   since changed (about 1 MB each) are never deleted on their own. `kuma cache prune` (or
   the job queue's button, or `prune_cache`) removes what the project no longer uses;

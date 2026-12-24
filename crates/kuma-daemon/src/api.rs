@@ -385,10 +385,13 @@ struct TickMarker {
 
 /// Tick a marker done by hand, or untick it.
 async fn tick_marker(State(st): S, Json(req): Json<TickMarker>) -> ApiResult {
-    if !st.tick_marker(&req.id, req.done, &req.origin) {
-        return Err(ApiError::not_found(format!("no marker `{}`: `GET /api/markers` lists them", req.id)));
-    }
-    Ok(Json(json!({ "id": req.id, "done": req.done })))
+    blocking(move || {
+        if !st.tick_marker(&req.id, req.done, &req.origin) {
+            return Err(ApiError::not_found(format!("no marker `{}`: `GET /api/markers` lists them", req.id)));
+        }
+        Ok(Json(json!({ "id": req.id, "done": req.done })))
+    })
+    .await?
 }
 
 /// The document's issues, and what its overlay entries will not be drawn in (fonts that are
@@ -960,15 +963,16 @@ async fn unused_entries(State(st): S) -> Json<Value> {
     Json(crate::media::unused(&read(&st.project)))
 }
 
-/// Speech to text on a media entry, as a job: whisper takes seconds to minutes. The
-/// result names the new `subtitles` bin entry.
+/// Speech to text on a media entry, as a job: whisper takes seconds to minutes, and runs one at
+/// a time, so a job waits `queued` for the ones asked for earlier. The result names the new
+/// `subtitles` bin entry.
 async fn transcribe(State(st): S, Json(asked): Json<Asked<TranscribeRequest>>) -> Json<Value> {
     // The job's origin is its edit's too.
     let (by, origin, mut req) = asked.split_with_origin();
     req.origin = origin;
     let s2 = st.clone();
     let params = json!({ "bin": req.bin, "clip": req.clip });
-    Json(json!({ "job": jobs::spawn_with(st, "transcribe", params, by, move |progress| jobs::transcribe(&s2, &req, progress)) }))
+    Json(json!({ "job": jobs::spawn_cancellable_while_queued(st, "transcribe", params, by, move |progress, cancel| jobs::transcribe_in_turn(&s2, &req, progress, cancel)) }))
 }
 
 // ---------- jobs ----------

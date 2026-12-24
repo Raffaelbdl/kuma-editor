@@ -9,7 +9,7 @@ use std::collections::{HashMap, HashSet};
 use json_patch::jsonptr::Token;
 use serde_json::Value;
 
-use crate::model::{Marker, Project};
+use crate::model::{BinSource, Marker, Project};
 use crate::validate::{has_errors, validate, Issue, ValidationContext};
 
 #[derive(Debug, thiserror::Error)]
@@ -118,8 +118,9 @@ pub struct Diff {
 /// The JSON Patch that makes `live` the project `wanted` describes: what a script that
 /// builds a whole project sends, instead of working out the difference itself. Both are
 /// compared as kuma stores them, so a field the script left at its default, or wrote as
-/// kuma would not, is no difference. Two things a script does not know are `live`'s to
-/// keep: the revision, and the probed `meta` of an entry the script gives none for. With
+/// kuma would not, is no difference. Three things a script does not know are `live`'s to
+/// keep: the revision, the probed `meta` of an entry the script gives none for, and who left
+/// a marker (`origin`, stamped as the edit lands) where the script does not say. With
 /// `keep`, bin entries `wanted` does not have stay too (someone else's, or not yet placed);
 /// without it they are removed. Apply the patch at `live`'s revision; made again
 /// afterwards, it is empty.
@@ -128,8 +129,8 @@ pub struct Diff {
 /// the diff is three-way: it sends only what the script changed since then, so what a
 /// person changed in the editor meanwhile (a fade, a mute, a marker, a clip they added)
 /// stays. Where both changed the same value, `live`'s stays and [`Diff::kept`] says where.
-/// Clips and tracks are matched by id, markers by time, so a clip moved to another track
-/// or a marker added is one change, not an index shift.
+/// Clips and tracks are matched by id, markers by time (and label, where several share one),
+/// so a clip moved to another track or a marker added is one change, not an index shift.
 pub fn diff(live: &Project, base: Option<&str>, wanted: &str, keep: bool) -> serde_json::Result<Diff> {
     let as_live = |text: &str| -> serde_json::Result<Project> {
         let mut p = crate::parse_project(text)?;
@@ -143,23 +144,31 @@ pub fn diff(live: &Project, base: Option<&str>, wanted: &str, keep: bool) -> ser
         }
         Ok(p)
     };
-    let wanted = as_live(wanted)?;
+    let mut wanted = as_live(wanted)?;
     let theirs = serde_json::to_value(live)?;
     let mut out = Diff::default();
     let target = match base {
         None => {
+            fill_origins(&mut wanted, &[live]);
             out.next_base = serde_json::to_value(&wanted)?;
             out.lost_markers = live
                 .sequences()
                 .map(|(id, seq)| {
-                    let have: HashSet<String> = wanted.seq(id).into_iter().flat_map(|s| &s.markers).map(|m| Marker::time_key(m.t)).collect();
-                    seq.markers.iter().filter(|m| !have.contains(&Marker::time_key(m.t))).count()
+                    let mut have: Vec<String> = wanted.seq(id).into_iter().flat_map(|s| &s.markers).map(|m| Marker::time_key(m.t)).collect();
+                    // Each of the document's answers for one of `live`'s, so of two at one time one can be lost.
+                    let mut kept = |m: &Marker| have.iter().position(|k| *k == Marker::time_key(m.t)).map(|i| have.swap_remove(i)).is_some();
+                    seq.markers.iter().filter(|m| !kept(m)).count()
                 })
                 .sum();
             serde_json::to_value(&wanted)?
         }
         Some(base) => {
-            let base = serde_json::to_value(as_live(base)?)?;
+            // Both of the script's documents alike, or the stamp would read as a change. The
+            // base's own is the fallback: a marker `live` lost is still the one the base had.
+            let mut base = as_live(base)?;
+            fill_origins(&mut base, &[live]);
+            fill_origins(&mut wanted, &[live, &base]);
+            let base = serde_json::to_value(base)?;
             let mine = serde_json::to_value(&wanted)?;
             out.next_base = rebase(Some(&base), Some(&theirs), Some(&mine), "").expect("the script's document is there");
             merge(Some(&base), Some(&theirs), Some(&mine), "", &mut out.kept).expect("the script's document is there")
@@ -168,6 +177,24 @@ pub fn diff(live: &Project, base: Option<&str>, wanted: &str, keep: bool) -> ser
     out.removed = live.bin.keys().filter(|id| target["bin"].get(id.as_str()).is_none()).cloned().collect();
     out.patch = json_patch::diff(&theirs, &target);
     Ok(out)
+}
+
+/// Give each marker of `p` that does not say who left it the origin of the same one in the
+/// first of `from` that knows: at its time with its label, or else, relabelled, any at its
+/// time — asked of the last first, since that is the script's own base when there is one.
+fn fill_origins(p: &mut Project, from: &[&Project]) {
+    for (id, item) in p.bin.iter_mut() {
+        let BinSource::Sequence(s) = &mut item.source else { continue };
+        for m in s.markers.iter_mut().filter(|m| m.origin.is_none()) {
+            let key = Marker::time_key(m.t);
+            let find = |q: &Project, label: Option<&str>| {
+                let mut at_t = q.seq(id)?.markers.iter().filter(|o| Marker::time_key(o.t) == key);
+                at_t.find(|o| label.is_none_or(|l| o.label == l))?.origin.clone()
+            };
+            let origin = from.iter().find_map(|q| find(q, Some(&m.label))).or_else(|| from.iter().rev().find_map(|q| find(q, None)));
+            m.origin = origin;
+        }
+    }
 }
 
 /// The three-way merge of one value, `None` being absent: the script's change where only it
@@ -181,7 +208,7 @@ fn merge(base: Option<&Value>, live: Option<&Value>, mine: Option<&Value>, at: &
         return mine.cloned();
     }
     if let (Some(Value::Array(b)), Some(Value::Array(l)), Some(Value::Array(m))) = (base, live, mine) {
-        if let (Some(bk), Some(lk), Some(mk)) = (keys(at, b), keys(at, l), keys(at, m)) {
+        if let Some([bk, lk, mk]) = keys(at, [b, l, m]) {
             return Some(Value::Array(merge_keyed(at, (b, &bk), (l, &lk), (m, &mk), kept)));
         }
     }
@@ -207,7 +234,7 @@ fn rebase(base: Option<&Value>, live: Option<&Value>, mine: Option<&Value>, at: 
         return mine.cloned();
     }
     if let (Some(Value::Array(b)), Some(Value::Array(l)), Some(Value::Array(m))) = (base, live, mine) {
-        if let (Some(bk), Some(lk), Some(mk)) = (keys(at, b), keys(at, l), keys(at, m)) {
+        if let Some([bk, lk, mk]) = keys(at, [b, l, m]) {
             let index = |keys: &[String]| -> HashMap<String, usize> { keys.iter().cloned().enumerate().map(|(i, k)| (k, i)).collect() };
             let (bi, li) = (index(&bk), index(&lk));
             let mine_keys: HashSet<&String> = mk.iter().collect();
@@ -240,10 +267,34 @@ fn key(at: &str, v: &Value) -> Option<String> {
     v.get("id")?.as_str().map(str::to_string)
 }
 
-/// The [`key`] of every element of `a`, or `None` if one has none or two share one.
-fn keys(at: &str, a: &[Value]) -> Option<Vec<String>> {
-    let keys: Vec<String> = a.iter().map(|v| key(at, v)).collect::<Option<_>>()?;
-    (keys.iter().collect::<HashSet<_>>().len() == keys.len()).then_some(keys)
+/// The [`key`] of every element of the three documents' arrays, or `None` if one has none or
+/// two of an array share an id. Markers may share a time: where any of the three has several
+/// at one, all three tell those apart by label too, so a relabelled one is another marker.
+fn keys(at: &str, arrays: [&[Value]; 3]) -> Option<[Vec<String>; 3]> {
+    let mut all: [Vec<String>; 3] = Default::default();
+    let mut shared = HashSet::new();
+    for (keys, a) in all.iter_mut().zip(arrays) {
+        *keys = a.iter().map(|v| key(at, v)).collect::<Option<_>>()?;
+        let mut seen = HashSet::new();
+        shared.extend(keys.iter().filter(|k| !seen.insert(*k)).cloned());
+    }
+    if shared.is_empty() {
+        return Some(all);
+    }
+    if !at.ends_with("/markers") {
+        return None;
+    }
+    for (keys, a) in all.iter_mut().zip(arrays) {
+        let mut seen = HashSet::new();
+        for (k, v) in keys.iter_mut().zip(a).filter(|(k, _)| shared.contains(*k)) {
+            *k = format!("{k} {}", v["label"].as_str().unwrap_or_default());
+            // The same label twice at one time: by order.
+            while !seen.insert(k.clone()) {
+                k.push('\'');
+            }
+        }
+    }
+    Some(all)
 }
 
 /// [`merge`] of arrays whose elements have [`keys`], each given with them: element by
@@ -364,6 +415,101 @@ mod tests {
         let seq = after.seq("main").unwrap();
         assert_eq!(seq.tracks[0].clips[0].end, 1.5);
         assert_eq!(seq.markers.iter().map(|m| m.label.as_str()).collect::<Vec<_>>(), ["too loud", "agent's"], "markers are matched by time: both stay");
+    }
+
+    /// A project with nothing but markers, `(t, label, origin)`.
+    fn marked(markers: &[(f64, &str, Option<&str>)]) -> Value {
+        let markers: Vec<Value> = markers
+            .iter()
+            .map(|(t, label, origin)| match origin {
+                Some(o) => json!({ "t": t, "label": label, "origin": o }),
+                None => json!({ "t": t, "label": label }),
+            })
+            .collect();
+        json!({ "bin": { "main": { "source": { "tracks": [], "markers": markers } } } })
+    }
+
+    type Marks = Vec<(f64, String, Option<String>)>;
+
+    /// The markers after the diff is applied, with the diff.
+    fn merged(live: &Value, base: Option<&Value>, wanted: &Value) -> (Marks, Diff) {
+        let live: Project = serde_json::from_value(live.clone()).unwrap();
+        let out = diff(&live, base.map(Value::to_string).as_deref(), &wanted.to_string(), false).unwrap();
+        let after = apply_patch(&live, None, &out.patch.0, &ValidationContext::default()).unwrap().project;
+        (after.seq("main").unwrap().markers.iter().map(|m| (m.t, m.label.clone(), m.origin.clone())).collect(), out)
+    }
+
+    fn marks(want: &[(f64, &str, Option<&str>)]) -> Marks {
+        want.iter().map(|(t, l, o)| (*t, l.to_string(), o.map(str::to_string))).collect()
+    }
+
+    /// The daemon stamps who left a marker as the edit lands; the script that wrote it never
+    /// sees that, so it is no change of anyone's: the script can still relabel its marker and
+    /// remove it, and the stamp stays on it.
+    #[test]
+    fn the_stamp_on_a_scripts_marker_is_not_a_change() {
+        let base = marked(&[(1.0, "a", None), (2.0, "b", None)]);
+        let live = marked(&[(1.0, "a", Some("mcp")), (2.0, "b", Some("mcp"))]);
+        for base in [None, Some(&base)] {
+            let (_, out) = merged(&live, base, &marked(&[(1.0, "a", None), (2.0, "b", None)]));
+            assert_eq!((out.patch.0.len(), out.kept.len()), (0, 0), "nothing to send: {:?}", out.patch);
+            // One relabelled, one removed.
+            let wanted = marked(&[(1.0, "a2", None)]);
+            let (after, out) = merged(&live, base, &wanted);
+            assert_eq!((after, out.kept.len()), (marks(&[(1.0, "a2", Some("mcp"))]), 0));
+            // And the base that leaves, against the result, is settled.
+            let (_, again) = merged(&marked(&[(1.0, "a2", Some("mcp"))]), Some(&out.next_base), &wanted);
+            assert_eq!((again.patch.0.len(), again.kept.len()), (0, 0));
+        }
+        // An origin the script states is its own to change.
+        let (after, out) = merged(&live, Some(&base), &marked(&[(1.0, "a", Some("cli")), (2.0, "b", None)]));
+        assert_eq!((after, out.kept.len()), (marks(&[(1.0, "a", Some("cli")), (2.0, "b", Some("mcp"))]), 0));
+    }
+
+    /// What a person did to the markers still wins, stamps or not, also against a base that
+    /// carries the stamp (the one the diff before left).
+    #[test]
+    fn a_persons_markers_survive_the_script() {
+        for stamp in [None, Some("mcp")] {
+            let base = marked(&[(1.0, "a", stamp), (2.0, "b", stamp), (3.0, "c", stamp)]);
+            // They reworded a, deleted b and added one; the script drops a and moves nothing else.
+            let live = marked(&[(1.0, "a, louder", Some("mcp")), (3.0, "c", Some("mcp")), (4.0, "mine", Some("ui"))]);
+            let (after, out) = merged(&live, Some(&base), &marked(&[(2.0, "b", None), (3.0, "c", None)]));
+            assert_eq!(after, marks(&[(1.0, "a, louder", Some("mcp")), (3.0, "c", Some("mcp")), (4.0, "mine", Some("ui"))]));
+            assert_eq!(out.kept, ["/bin/main/source/markers/0"], "the one both changed, and b's deletion is not a conflict");
+            // Both reworded it.
+            let (after, out) = merged(&live, Some(&base), &marked(&[(1.0, "a2", None), (2.0, "b", None), (3.0, "c", None)]));
+            assert_eq!((after[0].1.as_str(), &out.kept[..]), ("a, louder", &["/bin/main/source/markers/0/label".to_string()][..]));
+        }
+    }
+
+    /// Two markers at one time used to make the whole array one value, kept whole on any
+    /// conflict. They are told apart by label.
+    #[test]
+    fn markers_sharing_a_time_merge_one_by_one() {
+        let base = marked(&[(1.0, "a", None), (2.0, "b", None)]);
+        // The person's at the script's time, whichever comes first.
+        for live in [
+            marked(&[(1.0, "a", Some("mcp")), (1.0, "mine", Some("ui")), (2.0, "b", Some("mcp"))]),
+            marked(&[(1.0, "mine", Some("ui")), (1.0, "a", Some("mcp")), (2.0, "b", Some("mcp"))]),
+        ] {
+            let labels = |wanted: &Value| {
+                let (after, out) = merged(&live, Some(&base), wanted);
+                assert!(out.kept.is_empty(), "{:?}", out.kept);
+                let mut labels: Vec<String> = after.into_iter().map(|m| m.1).collect();
+                labels.sort();
+                labels
+            };
+            assert_eq!(labels(&base), ["a", "b", "mine"]);
+            assert_eq!(labels(&marked(&[(1.0, "a2", None), (2.0, "b2", None)])), ["a2", "b2", "mine"], "relabelled");
+            assert_eq!(labels(&marked(&[(2.0, "b", None)])), ["b", "mine"], "removed");
+            assert_eq!(merged(&live, None, &base).1.lost_markers, 1, "without a base the person's goes, and is counted");
+        }
+        // The same marker twice over.
+        let twice = marked(&[(1.0, "a", None), (1.0, "a", None)]);
+        let live = marked(&[(1.0, "a", Some("mcp")), (1.0, "a", Some("mcp")), (4.0, "mine", Some("ui"))]);
+        let (after, out) = merged(&live, Some(&twice), &marked(&[(1.0, "a", None)]));
+        assert_eq!((after, out.kept.len()), (marks(&[(1.0, "a", Some("mcp")), (4.0, "mine", Some("ui"))]), 0));
     }
 
     #[test]

@@ -343,6 +343,7 @@ describe("keyframes", { skip: why ? `skipping: ${why}` : false }, () => {
   });
 
   it("drags a key to another time", async () => {
+    const before = await page.eval(KEYS);
     // The strip spans the clip, so the time a pixel is worth is the test's to compute.
     const to = await page.eval(`(() => {
       const keys = [...document.querySelectorAll(".effect .kfs-key")];
@@ -358,7 +359,8 @@ describe("keyframes", { skip: why ? `skipping: ${why}` : false }, () => {
     })()`);
     // Within float noise: the daemon stores a time as it parses it, and 59/30 can come back
     // as 1.9666666666666663 — the frame is what is being checked, not the last bit.
-    await page.until(`${KEYS}.then(s => s.split(" ").length === 4)`);
+    // The drag's edit, not the four keys there already were.
+    await page.until(`${KEYS}.then(s => s !== ${JSON.stringify(before)})`);
     const keys = (await page.eval(KEYS)).split(" ").map((k) => k.split(":").map(Number));
     assert.deepEqual(keys.map(([, v]) => v), [0, 5, 10, 140]);
     assert.ok(Math.abs(keys[1][0] - to) < 1e-9, `the key went to ${keys[1][0]}, not ${to}`);

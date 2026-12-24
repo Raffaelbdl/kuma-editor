@@ -24,7 +24,8 @@ let view: View | null = null;
 /** The grade waiting to be drawn, and whether one is on its way: the latest wins. */
 let pending: { clip: string; effect: number; grade: Grade } | null = null;
 let drawing = false;
-/** Bumped by everything that ends a preview, so a draw that lands after it does not show. */
+/** Bumped by everything that ends a preview or starts the next, so what was still on its way
+ *  for the one before — a draw, or the frame its edit waits on — does not touch this one. */
 let generation = 0;
 
 const stage = () => document.querySelector<HTMLElement>("#preview .stage");
@@ -32,6 +33,7 @@ const stage = () => document.querySelector<HTMLElement>("#preview .stage");
 /** Show `grade` as `clip`'s effect at `effect`, at the playhead, as soon as the frame and
  *  its table are here. */
 export function previewGrade(clip: string, effect: number, grade: Grade): void {
+  generation++;
   pending = { clip, effect, grade };
   void pump();
 }

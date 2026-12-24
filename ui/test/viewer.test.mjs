@@ -148,6 +148,23 @@ describe("the viewer", { skip: why ? `skipping: ${why}` : false }, () => {
     assert.ok(Math.abs(back - t) < 0.05, `back at ${t}, not ${back}`);
   });
 
+  it("leaves the sequence playing when it starts before the file has said it did", async () => {
+    // In one go, so the file's `play` event comes after the sequence has paused it.
+    const seq = `document.querySelector("#transport button[data-playing]")`;
+    await page.eval(`(async () => { const a = ${AUDIO}; const said = new Promise((r) => a.addEventListener("pause", r, { once: true }));
+      a.play().catch(() => {}); ${seq}.click(); await said; return true; })()`);
+    assert.deepEqual(await page.eval(`[${seq}.dataset.playing, ${AUDIO}.paused]`), ["true", true]);
+    await page.eval(`(${seq}.click(), true)`);
+    await page.until(`${seq}.dataset.playing !== "true"`);
+  });
+
+  it("keeps the place of a file left before a frame has shown it", async () => {
+    await page.eval(`(() => { ${AUDIO}.currentTime = 1.5; ${open("still")}; return true; })()`);
+    await page.until(`${TABS} === "Main | Still* | Tone"`);
+    await page.eval(open("tone"));
+    await page.until(`Math.abs((${AUDIO}?.currentTime ?? 0) - 1.5) < 0.05`);
+  });
+
   it("says when the browser cannot play a file, rather than showing a black box", async () => {
     await page.eval(open("broken"));
     await page.until(`${TABS} === "Main | Still | Tone | Broken*"`);

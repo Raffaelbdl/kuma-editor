@@ -55,6 +55,10 @@ PY
 
 run "Rust: model, compiler, daemon"   "$out/rust.log"  cargo test
 run "Desktop shell (app/)"            "$out/app.log"   npm --prefix app test
+# `cargo test` does not link the binary, and the editor's tests start a real daemon: without
+# this they would run whichever one was built last. If it does not build, they say so.
+step "kuma binary (the daemon the editor's tests start)"
+cargo build
 run "Editor UI (ui/)"                 "$out/ui.log"    npm --prefix ui test
 
 step "Summary"

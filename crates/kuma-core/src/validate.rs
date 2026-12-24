@@ -7,6 +7,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::model::*;
 use crate::manifest::{check_overlay_path, OverlayManifest};
+use crate::time::Fps;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -157,7 +158,7 @@ pub fn validate(p: &Project, ctx: &ValidationContext) -> Vec<Issue> {
             if e.mask().is_some() || !e.keyframes().is_empty() {
                 issues.push(Issue::error(ep.clone(), format!("an entry's {kind} is over the whole source and holds still: a mask or keys go on a clip's {kind}")));
             }
-            check_effect(&mut issues, &ep, e, kind, ("entry", item.meta.as_ref().and_then(|m| m.duration).unwrap_or(f64::INFINITY)));
+            check_effect(&mut issues, p.fps, &ep, e, kind, ("entry", item.meta.as_ref().and_then(|m| m.duration).unwrap_or(f64::INFINITY)));
             if let Effect::Grade(g) = e {
                 check_grade_luts(&mut issues, &ep, g, ctx);
             }
@@ -378,7 +379,7 @@ fn check_sequence<'a>(
                     let lacks = if e.streams().video() { "shows no picture" } else { "has no sound" };
                     issues.push(Issue::warn(ep.clone(), format!("`{kind}` does nothing here: this clip {lacks}")));
                 }
-                check_effect(issues, &ep, e, kind, ("clip", c.duration()));
+                check_effect(issues, p.fps, &ep, e, kind, ("clip", c.duration()));
                 match e {
                     Effect::Fade { fade_in, fade_out } | Effect::AudioFade { fade_in, fade_out } => {
                         if fade_in + fade_out > c.duration() + 1e-9 {
@@ -491,7 +492,7 @@ fn check_sequence<'a>(
 /// What an effect is wherever it sits, on a clip or a sequence: its keyframes (times in
 /// order, within `duration`, naming parameters the kind has) and the bounds of its kind,
 /// checked on every sample the effect will be evaluated at.
-fn check_effect(issues: &mut Vec<Issue>, ep: &str, e: &Effect, kind: &str, owner: (&str, f64)) {
+fn check_effect(issues: &mut Vec<Issue>, fps: Fps, ep: &str, e: &Effect, kind: &str, owner: (&str, f64)) {
     if let Some(m) = e.mask() {
         let mp = format!("{ep}/mask");
         // The shape, and the shape at each key.
@@ -506,7 +507,7 @@ fn check_effect(issues: &mut Vec<Issue>, ep: &str, e: &Effect, kind: &str, owner
         if m.feather < 0.0 {
             issues.push(Issue::error(format!("{mp}/feather"), "a mask's feather is pixels of soft edge, 0 or more"));
         }
-        check_keyframes(issues, &mp, owner, m.keyframes.iter().map(|k| k.t));
+        check_keyframes(issues, fps, &mp, owner, m.keyframes.iter().map(|k| k.t));
         for (ki, k) in m.keyframes.iter().enumerate() {
             shape(issues, format!("{mp}/keyframes/{ki}"), &m.at_key(k));
             if let Some(name) = k.values.keys().find(|n| !Mask::KEYED.contains(&n.as_str())) {
@@ -521,7 +522,7 @@ fn check_effect(issues: &mut Vec<Issue>, ep: &str, e: &Effect, kind: &str, owner
     // — the parameters *are* a keyframe's unknown fields — and this error can say what the
     // kind's parameters are.
     let keys = e.keyframes();
-    check_keyframes(issues, ep, owner, keys.iter().map(|k| k.t));
+    check_keyframes(issues, fps, ep, owner, keys.iter().map(|k| k.t));
     for (ki, k) in keys.iter().enumerate() {
         for name in k.values.keys() {
             if !e.animatable().contains(&name.as_str()) {
@@ -748,7 +749,7 @@ fn check_sequence_effects(issues: &mut Vec<Issue>, p: &Project, seq_id: &str, se
         if !sounds {
             issues.push(Issue::warn(ep.clone(), format!("`{kind}` does nothing here: this sequence has no sound")));
         }
-        check_effect(issues, &ep, e, kind, ("sequence", seq.duration()));
+        check_effect(issues, p.fps, &ep, e, kind, ("sequence", seq.duration()));
     }
 }
 
@@ -781,15 +782,16 @@ fn at(k: Option<&Keyframe>, name: &str, stat: f64) -> f64 {
 }
 
 /// Keyframe times must be non-negative and sorted; beyond the end of the clip (or the
-/// sequence) that carries them they are pointless. `owner` is which, and how long.
-fn check_keyframes(issues: &mut Vec<Issue>, ep: &str, (owner, duration): (&str, f64), times: impl Iterator<Item = f64>) {
+/// sequence) that carries them they are pointless. `owner` is which, and how long. Less than
+/// a frame past it is an end rounded to frames: the compiler plays that key on the last frame.
+fn check_keyframes(issues: &mut Vec<Issue>, fps: Fps, ep: &str, (owner, duration): (&str, f64), times: impl Iterator<Item = f64>) {
     let mut last = f64::NEG_INFINITY;
     for (ki, t) in times.enumerate() {
         if t < 0.0 || t < last {
             issues.push(Issue::error(format!("{ep}/keyframes/{ki}/t"), "keyframes must be >= 0 and sorted by t"));
         }
         last = t;
-        if t > duration + 1e-9 {
+        if t - duration > fps.secs(1) - 1e-6 {
             issues.push(Issue::warn(format!("{ep}/keyframes/{ki}/t"), format!("keyframe beyond {owner} end")));
         }
     }
@@ -995,6 +997,31 @@ mod tests {
         assert!(fourth.iter().any(|(_, m)| m.contains("duplicate `limiter`")) && fourth.iter().any(|(_, m)| m.contains("ceiling must be within -24..0")), "{fourth:?}");
         // A sequence with nothing to sound has nothing for its limiter to act on.
         assert!(issues.iter().any(|i| i.path == "/bin/quiet/source/effects/0" && i.severity == Severity::Warning && i.message.contains("no sound")), "{issues:?}");
+    }
+
+    /// A key at a clip's end, rounded to frames, lands a fraction of a frame past it and plays
+    /// on the last one; a whole frame past is a key nobody sees.
+    #[test]
+    fn a_keyframe_is_beyond_the_end_only_by_a_whole_frame() {
+        let warned = |fps: u32, t: f64| {
+            let keys = json!([ { "t": 0 }, { "t": t } ]);
+            let p = project(json!({
+                "fps": fps,
+                "bin": { "red": { "source": { "color": "#f00" } } },
+                "tracks": [{ "id": "v1", "clips": [ { "id": "a", "start": 0, "end": 2.75, "bin": "red", "effects": [
+                    { "type": "transform", "keyframes": keys },
+                    { "type": "blur", "radius": 2, "mask": { "x": 0, "y": 0, "w": 9, "h": 9, "keyframes": keys } }
+                ] } ] }]
+            }));
+            let issues = validate(&p, &ValidationContext::default());
+            assert!(issues.iter().all(|i| i.severity == Severity::Warning), "{issues:?}");
+            issues.iter().filter(|i| i.message == "keyframe beyond clip end").count()
+        };
+        assert_eq!(warned(30, 2.75), 0);
+        assert_eq!(warned(30, 2.766667), 0, "2.75 s is 82.5 frames, rounded to 83");
+        assert_eq!(warned(30, 2.75 + 1.0 / 30.0), 2, "the effect's key and its mask's");
+        assert_eq!(warned(30, 3.0), 2);
+        assert_eq!(warned(60, 2.77), 2, "a frame is the project's");
     }
 
     /// A clip is short of its source only by a whole frame: MLT plays a frame that starts

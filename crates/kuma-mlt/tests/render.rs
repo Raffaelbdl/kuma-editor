@@ -648,3 +648,70 @@ fn a_grade_renders_the_colour_kuma_computes() {
         assert!(got.iter().zip(blue).any(|(g, b)| (*g as i32 - b).abs() > 10), "grade {n} left the colour as it was: {got:?}");
     }
 }
+
+/// Several masked effects on one clip each change only the inside of their own mask, on a
+/// picture with a hole that stays a hole, with an unmasked effect before, between or after
+/// them, on a sequence placement and a frozen clip as on a plain one; and three of them render
+/// the same at four frames at once as at one. MLT keeps one saved frame per frame for its
+/// masks, and with two pairs on one element everything outside the second mask was lost.
+#[test]
+fn masked_effects_on_one_clip_each_keep_to_their_mask() {
+    if !have("ffmpeg") || !have("melt") {
+        eprintln!("ffmpeg/melt not available; skipping");
+        return;
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    // Red, but for a transparent band down the right.
+    ffmpeg(&["-f", "lavfi", "-i", "color=c=0xc80000:size=280x180,format=rgba,pad=320:180:0:0:color=black@0.0", "-frames:v", "1", "-pix_fmt", "rgba", &root.join("card.png").to_string_lossy()]);
+    // Grey inside a 40 px square; the mask at x = 260 crosses the picture's edge into the hole.
+    let grey = |x: i32| serde_json::json!({ "type": "color", "saturation": 0, "mask": { "shape": "rectangle", "x": x, "y": 70, "w": 40, "h": 40 } });
+    let blur = |x: i32| serde_json::json!({ "type": "blur", "radius": 4, "mask": { "shape": "rectangle", "x": x, "y": 70, "w": 40, "h": 40 } });
+    let whole = serde_json::json!({ "type": "color", "gamma": 1.0 });
+    let soft = serde_json::json!({ "type": "blur", "radius": 1 });
+    let still = serde_json::json!({ "type": "transform", "x": 0, "y": 0, "scale": 1 });
+    let down = serde_json::json!({ "type": "transform", "x": 0, "y": 30, "scale": 1 });
+    let fade = serde_json::json!({ "type": "fade", "in": 0.1, "out": 0.1 });
+    let freeze = serde_json::json!({ "type": "freeze", "t": 0.2 });
+    // The effects, the centres of the squares they grey, and how far the picture moved down.
+    let cases = [
+        ("one", "card", vec![grey(20)], vec![40], 0),
+        ("two", "card", vec![grey(20), grey(100)], vec![40, 120], 0),
+        ("three", "card", vec![grey(20), grey(100), grey(180)], vec![40, 120, 200], 0),
+        ("blurred", "card", vec![blur(20), grey(100), blur(180)], vec![120], 0),
+        ("hole", "card", vec![grey(20), grey(260)], vec![40, 270], 0),
+        ("unmasked", "card", vec![soft, grey(20), whole, grey(100)], vec![40, 120], 0),
+        ("before", "card", vec![still, grey(20), grey(100)], vec![40, 120], 0),
+        ("after", "card", vec![grey(20), grey(100), down.clone()], vec![40, 120], 30),
+        ("between", "card", vec![grey(20), down, grey(100), fade], vec![120], 0),
+        ("nested", "part", vec![grey(20), grey(100)], vec![40, 120], 0),
+        ("frozen", "card", vec![freeze, grey(20), grey(100)], vec![40, 120], 0),
+    ];
+    for (name, bin, effects, greyed, down) in cases {
+        let mut p = small_project(serde_json::json!({
+            "green": { "source": { "color": "#00ff00" } },
+            "card": { "source": { "path": "card.png", "kind": "image" } },
+            "part": { "source": { "tracks": [ { "id": "p1", "clips": [ { "id": "p", "start": 0, "end": 1, "bin": "card" } ] } ] } },
+            "main": { "source": { "tracks": [
+                { "id": "v1", "clips": [ { "id": "a", "start": 0, "end": 1, "bin": "green" } ] },
+                { "id": "v2", "clips": [ { "id": "b", "start": 0, "end": 1, "bin": bin, "effects": effects } ] }
+            ] } }
+        }));
+        (p.width, p.height) = (320, 180);
+        let mlt = root.join(format!("{name}.mlt"));
+        std::fs::write(&mlt, compile(&p, &CompileOptions::new(root)).unwrap()).unwrap();
+        let png = root.join(format!("{name}.png"));
+        snapshot(&mlt, 15, &png).expect("snapshot");
+        for x in [10, 40, 80, 120, 160, 200, 240, 270, 290, 310] {
+            let want = if x > 280 { [0, 255, 0] } else if greyed.contains(&x) { [59, 59, 59] } else { [200, 0, 0] };
+            let got = pixel(&png, x, 90 + down);
+            assert!(got.iter().zip(want).all(|(g, w)| (*g as i32 - w).abs() <= 6), "{name}, x = {x}: {got:?}, expected ≈{want:?}");
+        }
+        if name != "three" {
+            continue;
+        }
+        let video = [("vcodec", "rawvideo"), ("pix_fmt", "rgb24"), ("an", "1")];
+        let md5s = |threads: usize| framemd5(&mlt, &root.join(format!("{name}{threads}.framemd5")), Tuning { threads: Some(threads), ..Tuning::default() }, &video);
+        assert_eq!(md5s(4), md5s(1), "{name}: four frames at once differ from one");
+    }
+}

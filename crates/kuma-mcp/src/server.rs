@@ -946,7 +946,7 @@ impl KumaServer {
         self.get("/api/bin/unused").await
     }
 
-    #[tool(description = "Transcribe a media entry's audio with a local whisper.cpp model into `subtitles` overlay entries listed under it: cues in source seconds, an entry per stretch of about `split` s, cue edges on the pauses. `clip` also places them over that clip; `bin` makes the entries alone. Takes no base_revision. More in `timeline_guide`.")]
+    #[tool(description = "Transcribe a media entry's audio with a local whisper.cpp model into `subtitles` overlay entries listed under it: cues in source seconds, an entry per stretch of about `split` s, cue edges on the pauses. `clip` also places them over that clip; `bin` makes the entries alone. Takes no base_revision. One runs at a time, the rest wait `queued`. More in `timeline_guide`.")]
     async fn transcribe(&self, Parameters(p): Parameters<Transcribe>, ctx: RequestContext<RoleServer>) -> Result<CallToolResult, McpError> {
         let body = json!({
             "bin": p.bin, "clip": p.clip, "id": p.id, "replace": p.replace.unwrap_or(false), "language": p.language, "max_chars": p.max_chars,
@@ -1128,7 +1128,7 @@ impl KumaServer {
         Ok(ok_json(&resumable(j)))
     }
 
-    #[tool(description = "Cancel a render job, whether it is queued or encoding, an audio or media measurement, or a bake or a sample still baking. melt is stopped and the partial file removed; a bake's renderers are stopped and what they had not finished is dropped (finished bakes stay cached). The job ends in state `cancelled`. Refused for a job that has finished or cannot be stopped.")]
+    #[tool(description = "Cancel a render job, whether it is queued or encoding, an audio or media measurement, a bake or a sample still baking, or a transcription still queued (a running one cannot be stopped). melt is stopped and the partial file removed; a bake's renderers are stopped and what they had not finished is dropped (finished bakes stay cached). The job ends in state `cancelled`. Refused for a job that has finished or cannot be stopped.")]
     async fn cancel_job(&self, Parameters(p): Parameters<JobArg>) -> Result<CallToolResult, McpError> {
         self.post(&format!("/api/jobs/{}/cancel", p.id), &json!({})).await
     }

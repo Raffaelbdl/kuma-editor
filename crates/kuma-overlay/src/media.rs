@@ -171,7 +171,7 @@ pub fn peaks(src: &Path) -> Result<Vec<u8>, String> {
     use std::io::Read;
     const RATE: u32 = 8000;
     let mut child = Command::new("ffmpeg")
-        .args(["-v", "error", "-i"])
+        .args(["-v", "error", "-nostdin", "-i"])
         .arg(src)
         .args(["-vn", "-ac", "1", "-ar", &RATE.to_string(), "-f", "s16le", "-"])
         .stdout(std::process::Stdio::piped())

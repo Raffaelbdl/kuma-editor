@@ -59,6 +59,11 @@ impl TranscribeOptions {
     }
 }
 
+/// `-q5_0`, `-q5_1`, `-q8_0`, `-q4_k`…: what whisper.cpp adds to a quantised model's name.
+fn is_quantisation(suffix: &str) -> bool {
+    suffix.strip_prefix("-q").and_then(|q| q.split_once('_')).is_some_and(|(bits, kind)| !bits.is_empty() && bits.bytes().all(|b| b.is_ascii_digit()) && matches!(kind, "0" | "1" | "k"))
+}
+
 /// Where whisper.cpp is. Discovered once at daemon start, like the baker.
 #[derive(Debug, Clone)]
 pub struct Transcriber {
@@ -112,9 +117,9 @@ impl Transcriber {
     }
 
     /// The model `name` asks for, in the models folder: the file of that name, or
-    /// `ggml-<name>.bin`, so `large-v3` is `ggml-large-v3.bin` as whisper.cpp's downloads
-    /// name it. The default model when `None`. A name is never a path: the folder is the
-    /// one place models are found.
+    /// `ggml-<name>.bin`, so `large-v3` is `ggml-large-v3.bin` as whisper.cpp's downloads name
+    /// it, or else the one quantised copy of it (`ggml-large-v3-q5_0.bin`). The default model
+    /// when `None`. A name is never a path: the folder is the one place models are found.
     pub fn model_named(&self, name: Option<&str>) -> Result<PathBuf, String> {
         let Some(name) = name.map(str::trim).filter(|n| !n.is_empty()) else { return self.available().map(Path::to_path_buf) };
         self.runnable()?;
@@ -126,6 +131,16 @@ impl Transcriber {
             return Ok(found);
         }
         let installed = self.models();
+        // Only a quantisation apart, and only one of them: the model asked for, made smaller.
+        let stem = name.trim_end_matches(".bin");
+        let mut quantised = installed.iter().filter(|file| {
+            let file = file.trim_end_matches(".bin");
+            let rest = file.strip_prefix(stem).or_else(|| file.strip_prefix("ggml-")?.strip_prefix(stem));
+            rest.is_some_and(is_quantisation)
+        });
+        if let (Some(only), None) = (quantised.next(), quantised.next()) {
+            return Ok(self.model_dir.join(only));
+        }
         let listed = if installed.is_empty() { "none".to_string() } else { installed.join(", ") };
         Err(format!(
             "no whisper model `{name}` in {}: installed are {listed}. Download one into that folder from https://huggingface.co/ggerganov/whisper.cpp (e.g. ggml-{name}.bin), or `WHISPER_MODEL={name} npm run rebuild` with the folder empty",
@@ -443,6 +458,28 @@ mod tests {
         let missing = t.model_named(Some("medium")).unwrap_err();
         assert!(missing.contains("installed are ggml-base.bin, ggml-large-v3.bin") && missing.contains("ggml-medium.bin"), "{missing}");
         assert!(t.model_named(Some("../models/ggml-base.bin")).unwrap_err().contains("not a path"));
+    }
+
+    /// The one quantised copy of a model stands for it; two are a choice, and a longer name
+    /// is another model.
+    #[test]
+    fn a_model_asked_for_by_name_may_be_the_one_quantised_copy() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().to_path_buf();
+        let add = |f: &str| std::fs::write(dir.join(f), "").unwrap();
+        let t = Transcriber { cli: "true".into(), model: None, model_dir: dir.clone() };
+        add("ggml-large-v3-turbo-q5_0.bin");
+        for name in ["large-v3-turbo", "ggml-large-v3-turbo", "ggml-large-v3-turbo.bin"] {
+            assert_eq!(t.model_named(Some(name)).unwrap(), dir.join("ggml-large-v3-turbo-q5_0.bin"), "{name}");
+        }
+        add("ggml-large-v3-turbo.bin.part");
+        for name in ["large-v3", "large", "turbo"] {
+            assert!(t.model_named(Some(name)).unwrap_err().contains("installed are ggml-large-v3-turbo-q5_0.bin"), "{name}");
+        }
+        add("ggml-large-v3-turbo-q8_0.bin");
+        assert!(t.model_named(Some("large-v3-turbo")).is_err(), "either could be meant");
+        add("ggml-large-v3-turbo.bin");
+        assert_eq!(t.model_named(Some("large-v3-turbo")).unwrap(), dir.join("ggml-large-v3-turbo.bin"), "the exact one wins");
     }
 
     #[test]

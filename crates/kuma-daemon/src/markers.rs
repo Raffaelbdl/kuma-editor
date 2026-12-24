@@ -7,7 +7,8 @@
 //! name, who left it, and whether one has answered it. Markers have no id of their own, so
 //! the id is derived from where the marker is (`<sequence>@<t>`), and whether it is done is
 //! the daemon's, never written into the document: kept in a file beside it ([`save`],
-//! [`load`]) so a restart does not reopen what was answered.
+//! [`load`]) so a restart does not reopen what was answered. A step that moves a marker
+//! changes its id, and its answer follows ([`moves`]).
 
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -65,7 +66,7 @@ pub type Answers = BTreeMap<String, Done>;
 
 /// The answers kept in `path` for the markers `p` has: none when there is no file, or one
 /// that does not read (said, not fatal: it costs the ticks, never the project). An answer
-/// whose marker is gone — deleted, or moved, which changes its id — is dropped.
+/// whose marker is gone — deleted or moved in the file with no daemon to see it — is dropped.
 pub fn load(path: &Path, p: &Project) -> Answers {
     if !path.exists() {
         return Answers::new();
@@ -75,7 +76,7 @@ pub fn load(path: &Path, p: &Project) -> Answers {
         tracing::warn!("markers' answers not read from {}: {e:#}", path.display());
         Answers::new()
     });
-    forget_gone(&mut answers, p);
+    answers.retain(|id, _| exists(p, id));
     answers
 }
 
@@ -84,12 +85,77 @@ pub fn save(path: &Path, answers: &Answers) -> anyhow::Result<()> {
     crate::jobs::write_atomic(path, &serde_json::to_vec_pretty(answers)?)
 }
 
-/// Drop the answers whose marker `p` no longer has — deleted, or moved, which changes its
-/// id — so a marker put later at that moment starts unanswered. Whether it dropped any.
-pub fn forget_gone(answers: &mut Answers, p: &Project) -> bool {
-    let before = answers.len();
-    answers.retain(|id, _| exists(p, id));
-    answers.len() != before
+/// The marker of `before` each one of `after` was, both one sequence's: the same one left where
+/// it was, else one moved (same label, colour and origin), else the one edited in place, its
+/// label or its origin telling it from another put there. Each is matched once, in time order,
+/// so of several alike only the ones that went away pair with ones that appeared. A marker of
+/// `after` without an origin may be anyone's: a client can write markers back without them.
+fn were<'a>(before: &'a [Marker], after: &[Marker]) -> Vec<Option<&'a Marker>> {
+    fn by_time(m: &[Marker]) -> Vec<usize> {
+        let mut order: Vec<usize> = (0..m.len()).collect();
+        order.sort_by(|a, b| m[*a].t.total_cmp(&m[*b].t));
+        order
+    }
+    let there = |a: &Marker, b: &Marker| Marker::time_key(a.t) == Marker::time_key(b.t);
+    let alike = |a: &Marker, b: &Marker| a.label == b.label && a.color == b.color;
+    let same = |a: &Marker, b: &Marker| alike(a, b) && a.origin == b.origin;
+    let unsaid = |a: &Marker, b: &Marker| alike(a, b) && b.origin.is_none();
+    let passes: [&dyn Fn(&Marker, &Marker) -> bool; 7] = [
+        &|a, b| there(a, b) && same(a, b),
+        &|a, b| there(a, b) && unsaid(a, b),
+        &same,
+        &unsaid,
+        &|a, b| there(a, b) && a.label == b.label,
+        &|a, b| there(a, b) && a.origin == b.origin,
+        &there,
+    ];
+    let mut left = by_time(before);
+    let order = by_time(after);
+    let mut was = vec![None; after.len()];
+    for matches in passes {
+        for &i in &order {
+            if was[i].is_none() {
+                was[i] = left.iter().position(|&b| matches(&before[b], &after[i])).map(|at| &before[left.remove(at)]);
+            }
+        }
+    }
+    was
+}
+
+/// Where a step took the markers: each one's id before it and after.
+pub struct Moves(Vec<(String, String)>);
+
+/// The [`Moves`] from `before` to `after`, or `None` when their lists do not [`differ`].
+pub fn moves(before: &Project, after: &Project) -> Option<Moves> {
+    if !differ(before, after) {
+        return None;
+    }
+    let mut ids = Vec::new();
+    for (seq, s) in after.sequences() {
+        let old = before.seq(seq).map_or(&[][..], |w| &w.markers[..]);
+        for (m, was) in s.markers.iter().zip(were(old, &s.markers)) {
+            let id = marker_id(seq, m.t);
+            match was {
+                Some(w) => ids.push((marker_id(seq, w.t), id)),
+                // New: it has an answer only if the step itself named it.
+                None if !exists(before, &id) => ids.push((id.clone(), id)),
+                None => {}
+            }
+        }
+    }
+    Some(Moves(ids))
+}
+
+impl Moves {
+    /// Give each marker the answer it had under its old id. The answers of the ones gone
+    /// are dropped, so a marker put later at that moment starts unanswered. Whether any
+    /// changed.
+    pub fn carry(&self, answers: &mut Answers) -> bool {
+        let next: Answers = self.0.iter().filter_map(|(old, new)| Some((new.clone(), answers.get(old)?.clone()))).collect();
+        let changed = next != *answers;
+        *answers = next;
+        changed
+    }
 }
 
 /// Every marker in `p`: the master's first, then the other sequences' in bin order.
@@ -115,11 +181,11 @@ pub fn differ(a: &Project, b: &Project) -> bool {
     a.master != b.master || !marks(a).eq(marks(b))
 }
 
-/// Say who left each marker of `after` that does not say: the marker at the same time of
-/// the same sequence in `before`, if there was one — so a client that writes a whole
-/// `markers` array back without origins re-attributes nothing, and an older marker stays
-/// unattributed — or else `origin`'s head, the edit that added it (`ui` when it has none,
-/// the editor's default). A marker that says already keeps what it says.
+/// Say who left each marker of `after` that does not say: whoever left the marker it was in
+/// `before`, there or moved ([`were`]) — so a client that writes a whole `markers` array back
+/// without origins re-attributes nothing, and an older marker stays unattributed — or else
+/// `origin`'s head, the edit that added it (`ui` when it has none, the editor's default). A
+/// marker that says already keeps what it says.
 pub fn stamp(before: &Project, after: &mut Project, origin: &str) {
     let head = match history::head(origin) {
         "" => "ui",
@@ -128,13 +194,9 @@ pub fn stamp(before: &Project, after: &mut Project, origin: &str) {
     for (id, item) in after.bin.iter_mut() {
         let BinSource::Sequence(s) = &mut item.source else { continue };
         let was = before.seq(id).map_or(&[][..], |w| &w.markers[..]);
-        for m in s.markers.iter_mut().filter(|m| m.origin.is_none()) {
-            let mid = marker_id(id, m.t);
-            let mut same = was.iter().filter(|o| marker_id(id, o.t) == mid).peekable();
-            m.origin = match same.peek() {
-                None => Some(head.to_string()),
-                Some(_) => same.find_map(|o| o.origin.clone()),
-            };
+        let were = were(was, &s.markers);
+        for (m, was) in s.markers.iter_mut().zip(were).filter(|(m, _)| m.origin.is_none()) {
+            m.origin = was.map_or_else(|| Some(head.to_string()), |w| w.origin.clone());
         }
     }
 }
@@ -259,6 +321,71 @@ mod tests {
         assert_eq!(markers(&fresh, "main")[0].origin.as_deref(), Some("ui"), "the editor's default");
         stamp(&before, &mut fresh, "mcp");
         assert_eq!(markers(&fresh, "main")[0].origin.as_deref(), Some("ui"), "stamped once");
+    }
+
+    /// Answers after the markers go from `before` to `after`, the ones at `answered` done;
+    /// each is told by its revision, its time in seconds.
+    fn carried(before: serde_json::Value, answered: &[f64], after: serde_json::Value) -> Vec<(String, u64)> {
+        let mut p: Project = serde_json::from_value(json!({ "master": "main", "bin": { "main": { "source": { "tracks": [] } } } })).unwrap();
+        set_markers(&mut p, "main", before);
+        let mut q = p.clone();
+        set_markers(&mut q, "main", after);
+        let mut answers: Answers = answered.iter().map(|t| (marker_id("main", *t), Done { revision: *t as u64, by: "agent".into() })).collect();
+        if let Some(m) = moves(&p, &q) {
+            m.carry(&mut answers);
+        }
+        answers.into_iter().map(|(id, d)| (id, d.revision)).collect()
+    }
+
+    /// An answer goes where its marker went, whatever now stands where it was.
+    #[test]
+    fn an_answer_follows_its_marker() {
+        let m = |t: f64, label: &str| json!({ "t": t, "label": label, "origin": "ui" });
+        let at = |t: f64, revision: u64| (marker_id("main", t), revision);
+        // Every marker lands on the next one's old moment.
+        assert_eq!(
+            carried(json!([m(1.0, "a"), m(2.0, "b"), m(3.0, "c")]), &[1.0, 3.0], json!([m(2.0, "a"), m(3.0, "b"), m(4.0, "c")])),
+            [at(2.0, 1), at(4.0, 3)],
+            "`b`, unanswered, takes neither neighbour's"
+        );
+        // Several alike pair in time order, whatever order they are written in; one that
+        // stayed keeps its own.
+        assert_eq!(carried(json!([m(2.0, "x"), m(1.0, "x"), m(9.0, "x")]), &[1.0, 9.0], json!([m(9.0, "x"), m(6.0, "x"), m(5.0, "x")])), [at(5.0, 1), at(9.0, 9)]);
+        // Fewer than went away: the last has nowhere to go.
+        assert_eq!(carried(json!([m(1.0, "x"), m(2.0, "x")]), &[1.0, 2.0], json!([m(5.0, "x")])), [at(5.0, 1)]);
+        // Edited in place, it is the same marker; another label elsewhere is another marker.
+        assert_eq!(carried(json!([m(1.0, "a"), m(2.0, "b")]), &[1.0, 2.0], json!([m(1.0, "a!"), m(5.0, "b!")])), [at(1.0, 1)]);
+        // Another's marker with the same words is not this one.
+        assert_eq!(carried(json!([m(1.0, "a")]), &[1.0], json!([{ "t": 5.0, "label": "a", "origin": "mcp" }])), []);
+        assert_eq!(carried(json!([m(1.0, "a")]), &[1.0], json!([{ "t": 5.0, "label": "a", "color": "#f00", "origin": "ui" }])), []);
+    }
+
+    /// A new marker on an old one's moment is the edit's, though the same edit changes the
+    /// old one and the new one is written first.
+    #[test]
+    fn a_marker_put_on_another_is_not_it() {
+        let mut before: Project = serde_json::from_value(json!({ "master": "main", "bin": { "main": { "source": { "tracks": [] } } } })).unwrap();
+        set_markers(&mut before, "main", json!([{ "t": 1.0, "label": "TODO", "origin": "mcp" }]));
+        let new = json!({ "t": 1.0, "label": "too loud" });
+        for old in [json!({ "t": 1.0, "label": "TODO", "color": "#f00" }), json!({ "t": 1.0, "label": "TODO: the zone", "origin": "mcp" })] {
+            let mut after = before.clone();
+            set_markers(&mut after, "main", json!([new, old]));
+            stamp(&before, &mut after, "ui");
+            let origins: Vec<_> = markers(&after, "main").into_iter().map(|m| m.origin).collect();
+            assert_eq!(origins, [Some("ui".into()), Some("mcp".into())], "beside {old}");
+        }
+    }
+
+    /// Moving a marker is not adding one: whoever left it still did.
+    #[test]
+    fn a_moved_marker_keeps_who_left_it() {
+        let mut before: Project = serde_json::from_value(json!({ "master": "main", "bin": { "main": { "source": { "tracks": [] } } } })).unwrap();
+        set_markers(&mut before, "main", json!([{ "t": 1.0, "label": "a", "origin": "ui" }, { "t": 2.0, "label": "an older note" }]));
+        let mut after = before.clone();
+        set_markers(&mut after, "main", json!([{ "t": 2.0, "label": "a" }, { "t": 3.0, "label": "an older note" }, { "t": 4.0, "label": "new" }]));
+        stamp(&before, &mut after, "mcp: retime");
+        let origins: Vec<_> = markers(&after, "main").into_iter().map(|m| m.origin).collect();
+        assert_eq!(origins, [Some("ui".into()), None, Some("mcp".into())]);
     }
 
     /// What is saved is read back, less the answers whose marker is gone; no file, or one

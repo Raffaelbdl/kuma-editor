@@ -19,7 +19,7 @@ use crate::state::{lock, read, AppState, Event};
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum JobState {
-    /// A render waiting its turn.
+    /// A render or a transcription waiting its turn.
     #[default]
     Queued,
     Running,
@@ -40,7 +40,8 @@ pub struct Job {
     pub message: String,
     #[serde(default)]
     pub result: serde_json::Value,
-    /// Whether `POST /api/jobs/{id}/cancel` can stop it.
+    /// Whether `POST /api/jobs/{id}/cancel` can stop it now: a transcription only while it
+    /// waits its turn.
     #[serde(default)]
     pub cancellable: bool,
     /// What it was asked to do, as the queue shows it: a render's sequence, preset, output.
@@ -138,10 +139,13 @@ pub struct Jobs {
     table: Mutex<HashMap<u64, Job>>,
     /// The flags of the cancellable jobs not yet finished.
     cancels: Mutex<HashMap<u64, Arc<AtomicBool>>>,
-    lane: Lane,
+    renders: Lane,
+    /// Its own: whisper takes every core it is given, but waits for no render, nor a render
+    /// for it.
+    transcriptions: Lane,
 }
 
-/// Renders run one at a time, first come first served: the front ticket takes the lane.
+/// What runs one at a time, first come first served: the front ticket takes the lane.
 #[derive(Default)]
 struct Lane {
     state: Mutex<LaneState>,
@@ -153,6 +157,44 @@ struct LaneState {
     waiting: std::collections::VecDeque<u64>,
     busy: bool,
     next: u64,
+}
+
+impl Lane {
+    /// Run `f` once everything that joined earlier has finished, reporting the start (which
+    /// makes the job `running`). Cancelled while waiting, it gives up its place.
+    fn run<T>(&self, cancel: &AtomicBool, progress: &dyn Fn(u8, &str), f: impl FnOnce() -> anyhow::Result<T>) -> anyhow::Result<T> {
+        let mut s = lock(&self.state);
+        s.next += 1;
+        let ticket = s.next;
+        s.waiting.push_back(ticket);
+        loop {
+            if cancel.load(Ordering::SeqCst) {
+                s.waiting.retain(|t| *t != ticket);
+                self.turn.notify_all();
+                anyhow::bail!("cancelled");
+            }
+            if !s.busy && s.waiting.front() == Some(&ticket) {
+                s.waiting.pop_front();
+                s.busy = true;
+                break;
+            }
+            // A freed lane and `cancel` both notify; the timeout is a backstop.
+            s = self.turn.wait_timeout(s, std::time::Duration::from_secs(1)).unwrap_or_else(std::sync::PoisonError::into_inner).0;
+        }
+        drop(s);
+        struct Release<'a>(&'a Lane);
+        impl Drop for Release<'_> {
+            fn drop(&mut self) {
+                lock(&self.0.state).busy = false;
+                self.0.turn.notify_all();
+            }
+        }
+        let _release = Release(self);
+        progress(0, "starting");
+        // One accepted in the instant before the start.
+        anyhow::ensure!(!cancel.load(Ordering::SeqCst), "cancelled");
+        f()
+    }
 }
 
 impl Jobs {
@@ -195,20 +237,26 @@ pub enum CancelError {
     NotFound,
     #[error("job {0} has already finished")]
     Finished(u64),
-    #[error("a `{0}` job cannot be cancelled")]
+    #[error("a running `{0}` job cannot be cancelled")]
     NotCancellable(String),
 }
 
 /// Ask a job to stop: at once while queued, by killing melt while it encodes. It then
-/// reports itself `cancelled`.
+/// reports itself `cancelled`. A transcription already running is refused.
 pub fn cancel(state: &AppState, id: u64) -> Result<Job, CancelError> {
     let job = state.jobs.get(id).ok_or(CancelError::NotFound)?;
     if job.state.is_final() {
         return Err(CancelError::Finished(id));
     }
-    let flag = lock(&state.jobs.cancels).get(&id).cloned().ok_or_else(|| CancelError::NotCancellable(job.kind.clone()))?;
-    flag.store(true, Ordering::SeqCst);
-    state.jobs.lane.turn.notify_all(); // a queued render sees the flag at once
+    // Set under the lock a starting job takes to withdraw its flag, so a cancel that is
+    // accepted is always seen.
+    match lock(&state.jobs.cancels).get(&id) {
+        Some(flag) => flag.store(true, Ordering::SeqCst),
+        None => return Err(CancelError::NotCancellable(job.kind)),
+    }
+    // A queued job sees the flag at once.
+    state.jobs.renders.turn.notify_all();
+    state.jobs.transcriptions.turn.notify_all();
     Ok(job)
 }
 
@@ -226,7 +274,7 @@ pub fn spawn_with<F>(state: Arc<AppState>, kind: &str, params: serde_json::Value
 where
     F: FnOnce(&dyn Fn(u8, &str)) -> anyhow::Result<serde_json::Value> + Send + 'static,
 {
-    spawn_inner(state, kind, params, asked_by, false, move |progress, _| f(progress))
+    spawn_inner(state, kind, params, asked_by, Stop::Never, move |progress, _| f(progress))
 }
 
 /// Spawn a cancellable job: `queued` until its first progress report. `f` watches the
@@ -235,7 +283,24 @@ pub fn spawn_cancellable<F>(state: Arc<AppState>, kind: &str, params: serde_json
 where
     F: FnOnce(&dyn Fn(u8, &str), &AtomicBool) -> anyhow::Result<serde_json::Value> + Send + 'static,
 {
-    spawn_inner(state, kind, params, asked_by, true, f)
+    spawn_inner(state, kind, params, asked_by, Stop::Always, f)
+}
+
+/// [`spawn_cancellable`], for work nothing can stop once it runs: its first progress report
+/// ends its being cancellable, and the flag can no longer change.
+pub fn spawn_cancellable_while_queued<F>(state: Arc<AppState>, kind: &str, params: serde_json::Value, asked_by: Option<AskedBy>, f: F) -> u64
+where
+    F: FnOnce(&dyn Fn(u8, &str), &AtomicBool) -> anyhow::Result<serde_json::Value> + Send + 'static,
+{
+    spawn_inner(state, kind, params, asked_by, Stop::WhileQueued, f)
+}
+
+/// When a job can be cancelled.
+#[derive(Clone, Copy, PartialEq)]
+enum Stop {
+    Never,
+    WhileQueued,
+    Always,
 }
 
 /// How often progress reaches clients when only the message moves: melt reports every frame.
@@ -243,11 +308,12 @@ const PROGRESS_EVERY: std::time::Duration = std::time::Duration::from_millis(250
 
 /// Every job is created here, and ends here: so the activity record of a job the agent
 /// asked for starts and finishes here too, whichever way the job ends.
-fn spawn_inner<F>(state: Arc<AppState>, kind: &str, params: serde_json::Value, asked_by: Option<AskedBy>, cancellable: bool, f: F) -> u64
+fn spawn_inner<F>(state: Arc<AppState>, kind: &str, params: serde_json::Value, asked_by: Option<AskedBy>, stop: Stop, f: F) -> u64
 where
     F: FnOnce(&dyn Fn(u8, &str), &AtomicBool) -> anyhow::Result<serde_json::Value> + Send + 'static,
 {
     let id = state.jobs.next.fetch_add(1, Ordering::SeqCst) + 1;
+    let cancellable = stop != Stop::Never;
     // Only a cancellable job can wait for a turn; anything else starts at once.
     let (start, message) = if cancellable { (JobState::Queued, "queued") } else { (JobState::Running, "starting") };
     let job = Job { id, kind: kind.to_string(), state: start, percent: 0, message: String::new(), result: serde_json::Value::Null, cancellable, params, asked_by }.with_state(start, message);
@@ -275,6 +341,8 @@ where
         let _ = state.events.send(Event::Activity(Box::new(record)));
     }
     tokio::task::spawn_blocking(move || {
+        // As it is from its first report on.
+        let job = Job { cancellable: stop == Stop::Always, ..job };
         let publish = |job: Job| {
             lock(&state.jobs.table).insert(id, job.clone());
             let _ = state.events.send(Event::Job(job));
@@ -283,6 +351,9 @@ where
         let last = std::cell::Cell::new((std::time::Instant::now(), 0u8, job.state == JobState::Queued));
         let progress = |percent: u8, message: &str| {
             let (at, was, queued) = last.get();
+            if queued && stop == Stop::WhileQueued {
+                lock(&state.jobs.cancels).remove(&id);
+            }
             if queued || percent != was || at.elapsed() >= PROGRESS_EVERY {
                 last.set((std::time::Instant::now(), percent, false));
                 publish(Job { percent, ..job.clone() }.with_state(JobState::Running, message));
@@ -378,41 +449,10 @@ pub const SPLIT_SECONDS: f64 = 60.0;
 /// edit made meanwhile — an unrelated one threw the transcription away, and one that took
 /// the id had its entry silently overwritten.
 pub fn transcribe(state: &AppState, req: &TranscribeRequest, progress: &dyn Fn(u8, &str)) -> anyhow::Result<serde_json::Value> {
-    let project = read(&state.project).clone();
-    let (bin, clip) = match (&req.bin, &req.clip) {
-        (Some(bin), None) => (bin.clone(), None),
-        (None, Some(id)) => {
-            let (seq, _, clip) = project.find_clip(id).ok_or_else(|| anyhow::anyhow!("no clip `{id}`"))?;
-            (clip.bin.clone(), Some((seq.clone(), clip.id.clone())))
-        }
-        _ => anyhow::bail!("pass exactly one of `bin` or `clip`"),
-    };
-    let item = project.bin.get(&bin).ok_or_else(|| anyhow::anyhow!("no bin entry `{bin}`"))?;
-    let BinSource::File { path, .. } = &item.source else { anyhow::bail!("`{bin}` is not a media file") };
-    if item.meta.as_ref().is_some_and(|m| !m.has_audio) {
-        anyhow::bail!("`{bin}` has no audio");
-    }
-    let existing = subtitles_folder(state, &project);
-    if existing.is_none() {
-        state.blueprint_dir(SUBTITLES_BLUEPRINT)?;
-    }
-    // A courtesy, not the check that counts: refuse an id that is plainly taken before
-    // spending minutes on it. The one that decides runs below, against the live project.
-    if let Some(id) = req.id.as_ref().filter(|_| !req.replace) {
-        anyhow::ensure!(!project.bin.contains_key(id), "`{id}` already exists; pass `replace` to overwrite its transcript, or a different `id`");
-    }
-    let reversed = clip.as_ref().and_then(|(_, id)| project.find_clip(id)).is_some_and(|(_, _, c)| c.speed < 0.0);
-    let split = match req.split {
-        Some(s) if !(s == 0.0 || (s.is_finite() && s >= 5.0)) => anyhow::bail!("`split` is the seconds of transcript per entry, 5 or more, or 0 for one entry"),
-        Some(s) if s > 0.0 && req.replace => anyhow::bail!("`replace` overwrites the words of one entry and `split` makes several: pass `split: 0` with `replace`, or remove the old transcript and transcribe again to split it"),
-        Some(s) if s > 0.0 && reversed => anyhow::bail!("a reversed clip's transcript cannot be split: pass `split: 0`"),
-        Some(s) => s,
-        None if req.replace || reversed => 0.0,
-        None => SPLIT_SECONDS,
-    };
+    let Transcribable { bin, clip, path, folder: existing, split } = transcribable(state, req)?;
 
     progress(2, "extracting audio");
-    let media = resolve_path(state, Path::new(path));
+    let media = resolve_path(state, &path);
     // The model's own percentage, over most of the job: it is the part that takes minutes.
     let report = |p: u8| progress(5 + (p as u16 * 80 / 100) as u8, &format!("transcribing {p}%"));
     let cues = state.transcriber.transcribe(&media, &state.config.cache_dir().join("transcripts"), &req.options, &report).map_err(|e| anyhow::anyhow!(e))?;
@@ -516,6 +556,60 @@ pub fn transcribe(state: &AppState, req: &TranscribeRequest, progress: &dyn Fn(u
         out["pieces"] = outcome.iter().map(|w| serde_json::json!({ "bin": w.id, "start": secs(w.piece.start.min(last)), "end": secs(w.piece.end.min(last)), "cues": w.piece.cues.len(), "placed": w.placed })).collect();
     }
     Ok(out)
+}
+
+/// [`transcribe`], once every transcription asked for earlier has finished. A request that
+/// cannot work is refused before the wait, and checked again after it.
+pub fn transcribe_in_turn(state: &AppState, req: &TranscribeRequest, progress: &dyn Fn(u8, &str), cancel: &AtomicBool) -> anyhow::Result<serde_json::Value> {
+    transcribable(state, req)?;
+    state.jobs.transcriptions.run(cancel, progress, || transcribe(state, req, progress))
+}
+
+/// What a [`TranscribeRequest`] comes to in the project as it is.
+struct Transcribable {
+    bin: String,
+    /// Its sequence and id.
+    clip: Option<(String, String)>,
+    path: PathBuf,
+    /// The overlay folder a new transcript shares, if one is there.
+    folder: Option<String>,
+    split: f64,
+}
+
+fn transcribable(state: &AppState, req: &TranscribeRequest) -> anyhow::Result<Transcribable> {
+    let project = read(&state.project).clone();
+    let (bin, clip) = match (&req.bin, &req.clip) {
+        (Some(bin), None) => (bin.clone(), None),
+        (None, Some(id)) => {
+            let (seq, _, clip) = project.find_clip(id).ok_or_else(|| anyhow::anyhow!("no clip `{id}`"))?;
+            (clip.bin.clone(), Some((seq.clone(), clip.id.clone())))
+        }
+        _ => anyhow::bail!("pass exactly one of `bin` or `clip`"),
+    };
+    let item = project.bin.get(&bin).ok_or_else(|| anyhow::anyhow!("no bin entry `{bin}`"))?;
+    let BinSource::File { path, .. } = &item.source else { anyhow::bail!("`{bin}` is not a media file") };
+    if item.meta.as_ref().is_some_and(|m| !m.has_audio) {
+        anyhow::bail!("`{bin}` has no audio");
+    }
+    let folder = subtitles_folder(state, &project);
+    if folder.is_none() {
+        state.find_blueprint(SUBTITLES_BLUEPRINT)?;
+    }
+    // A courtesy, not the check that counts: refuse an id that is plainly taken before
+    // spending minutes on it. The one that decides runs below, against the live project.
+    if let Some(id) = req.id.as_ref().filter(|_| !req.replace) {
+        anyhow::ensure!(!project.bin.contains_key(id), "`{id}` already exists; pass `replace` to overwrite its transcript, or a different `id`");
+    }
+    let reversed = clip.as_ref().and_then(|(_, id)| project.find_clip(id)).is_some_and(|(_, _, c)| c.speed < 0.0);
+    let split = match req.split {
+        Some(s) if !(s == 0.0 || (s.is_finite() && s >= 5.0)) => anyhow::bail!("`split` is the seconds of transcript per entry, 5 or more, or 0 for one entry"),
+        Some(s) if s > 0.0 && req.replace => anyhow::bail!("`replace` overwrites the words of one entry and `split` makes several: pass `split: 0` with `replace`, or remove the old transcript and transcribe again to split it"),
+        Some(s) if s > 0.0 && reversed => anyhow::bail!("a reversed clip's transcript cannot be split: pass `split: 0`"),
+        Some(s) => s,
+        None if req.replace || reversed => 0.0,
+        None => SPLIT_SECONDS,
+    };
+    Ok(Transcribable { path: PathBuf::from(path), bin, clip, folder, split })
 }
 
 /// A transcript entry a run wrote.
@@ -1000,36 +1094,7 @@ pub fn render_target(state: &AppState, req: &RenderRequest) -> anyhow::Result<(S
 /// Run `f` once every render asked for earlier has finished, reporting the start (which
 /// makes the job `running`). Cancelled while waiting, it gives up its place.
 pub fn in_render_lane<T>(state: &AppState, cancel: &AtomicBool, progress: &dyn Fn(u8, &str), f: impl FnOnce() -> anyhow::Result<T>) -> anyhow::Result<T> {
-    let lane = &state.jobs.lane;
-    let mut s = lock(&lane.state);
-    s.next += 1;
-    let ticket = s.next;
-    s.waiting.push_back(ticket);
-    loop {
-        if cancel.load(Ordering::SeqCst) {
-            s.waiting.retain(|t| *t != ticket);
-            lane.turn.notify_all();
-            anyhow::bail!("cancelled");
-        }
-        if !s.busy && s.waiting.front() == Some(&ticket) {
-            s.waiting.pop_front();
-            s.busy = true;
-            break;
-        }
-        // A freed lane and `cancel` both notify; the timeout is a backstop.
-        s = lane.turn.wait_timeout(s, std::time::Duration::from_secs(1)).unwrap_or_else(std::sync::PoisonError::into_inner).0;
-    }
-    drop(s);
-    struct Release<'a>(&'a Lane);
-    impl Drop for Release<'_> {
-        fn drop(&mut self) {
-            lock(&self.0.state).busy = false;
-            self.0.turn.notify_all();
-        }
-    }
-    let _release = Release(lane);
-    progress(0, "starting");
-    f()
+    state.jobs.renders.run(cancel, progress, f)
 }
 
 /// Render, once the lane is ours.

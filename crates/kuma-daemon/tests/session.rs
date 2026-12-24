@@ -475,6 +475,32 @@ async fn a_deleted_marker_takes_its_answer_with_it() {
     assert!(again.marker_list().iter().all(|m| m.done.is_none()), "and the file forgot it too");
 }
 
+/// An edit that retimes the sequence moves its markers, and their answers go with them,
+/// through undo, redo and a restart. The file's markers have no origin, as an older one's.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_moved_marker_keeps_its_answer() {
+    let (state, addr, _dir) = daemon().await;
+    let done = |st: &AppState| st.marker_list().into_iter().filter(|m| m.done.is_some()).map(|m| m.id).collect::<Vec<_>>();
+    post(&addr, "/api/markers/done", json!({ "id": "main@1.000", "done": true }));
+
+    // Two seconds later, "too dark" lands where the empty marker was. The edit also answers
+    // the HUD's, by the id it had.
+    let shift: Vec<Value> = [10.6, 3.0, 5.0].iter().enumerate().map(|(i, t)| json!({ "op": "replace", "path": format!("/bin/main/source/markers/{i}/t"), "value": t })).collect();
+    post(&addr, "/api/project/patch", json!({ "patch": shift, "origin": "mcp: retime", "answers": ["main@8.600"] }));
+    assert_eq!(done(&state), ["main@3.000", "main@10.600"]);
+    assert!(state.marker_list().iter().all(|m| m.author == "user"), "moved, not left, by the agent");
+    assert_eq!(done(&AppState::load(state.config.clone()).unwrap()), ["main@3.000", "main@10.600"], "in the file too");
+
+    post(&addr, "/api/project/undo", json!({ "origin": "ui" }));
+    assert_eq!(done(&state), ["main@1.000", "main@8.600"]);
+    post(&addr, "/api/project/redo", json!({ "origin": "ui" }));
+    assert_eq!(done(&state), ["main@3.000", "main@10.600"]);
+
+    // Where it was before the move, a new marker is a new one.
+    post(&addr, "/api/project/patch", json!({ "patch": [{ "op": "add", "path": "/bin/main/source/markers/-", "value": { "t": 1.0, "label": "too dark" } }] }));
+    assert_eq!(done(&state), ["main@3.000", "main@10.600"]);
+}
+
 /// The markers are sent when an edit, an undo or a redo changes one, and not for an edit
 /// that leaves them alone.
 #[tokio::test(flavor = "multi_thread")]
@@ -534,6 +560,18 @@ async fn a_marker_says_who_left_it() {
     let kept = state.history.lock().unwrap().snapshot(revision(&state)).unwrap();
     let kept = kuma_daemon::history::parse(&kept).unwrap();
     assert_eq!(kept.seq("main").unwrap().markers[4].origin.as_deref(), Some("mcp"), "the document the history kept is the stamped one");
+}
+
+/// A person's marker put on the very moment of one of the agent's is theirs, and waits: only
+/// the same marker inherits who left it.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_marker_put_on_the_agents_is_its_authors() {
+    let (state, addr, _dir) = daemon().await;
+    let add = |value: Value, origin: &str| post(&addr, "/api/project/patch", json!({ "patch": [{ "op": "add", "path": "/bin/main/source/markers/-", "value": value }], "origin": origin }));
+    add(json!({ "t": 6.0, "label": "TODO: the zone starts here" }), "mcp: mark the zone");
+    add(json!({ "t": 6.0, "label": "too loud" }), "ui: marker at 0:06");
+    let there: Vec<_> = state.marker_list().into_iter().filter(|m| m.t == 6.0).map(|m| (m.label, m.author, m.waiting)).collect();
+    assert_eq!(there, [("TODO: the zone starts here".into(), "agent".into(), false), ("too loud".into(), "user".into(), true)]);
 }
 
 /// Every event sent so far, as JSON.

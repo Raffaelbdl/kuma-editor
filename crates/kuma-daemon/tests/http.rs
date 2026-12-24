@@ -258,6 +258,12 @@ async fn a_blueprint_is_copied_into_the_project_not_referenced() {
     let id = added["id"].as_str().unwrap().to_string();
     assert!(matches!(&state.project.read().unwrap().bin[&id].source, kuma_core::BinSource::Overlay { overlay, .. } if overlay == "overlays/probe-2"));
 
+    // One added since the libraries were read is found without asking for a rescan.
+    let library = dir.path().join("library/blueprints");
+    kuma_daemon::state::copy_tree(&library.join("probe"), &library.join("late")).unwrap();
+    let (status, late) = post(&addr, "/api/blueprints/late/copy", "{}");
+    assert!(status.contains("200"), "{status}: {late}");
+
     // The blueprint changing afterwards does not reach the project.
     std::fs::write(dir.path().join("library/blueprints/probe/index.html"), "changed").unwrap();
     assert_ne!(std::fs::read_to_string(dir.path().join("overlays/probe-2/index.html")).unwrap(), "changed");

@@ -1007,7 +1007,8 @@ resolution did not help: MLT decodes at the file's size and scales after.
   is sent to one of the two (`PreviewHandle::set_scale`), so no client can ask for a
   size proxies were not made for.
 - **Cache, not document**, like a bake: `.kuma/proxies/<key>.mp4`, the key a hash of the
-  file's path, length and modification time (not its bytes: gigabytes), the size it is
+  file's path (within the project when it is there, so moving the project keeps its
+  proxies), length and modification time (not its bytes: gigabytes), the size it is
   made for and a version. A replaced file, or a project resized, makes new ones; a prune
   drops the old. Written under a `.tmp-` name and renamed, so a crash leaves nothing a
   later compile would read — Kdenlive writes the final name directly and reuses any
@@ -3343,8 +3344,8 @@ Done-ness stays session state. A marker's id is `<sequence>@<t to the millisecon
 format has no marker ids; it is done when an edit names it in `answers` or you tick it — kept
 by the daemon for the session, and the latest of an answer, a tick and an untick wins. Writing
 "done" into the marker (its colour, say) was rejected: it would make answering a comment an
-edit of the note, and an agent's undo would reopen it. The costs are known: moving a marker
-changes its id, and a restart forgets which were answered.
+edit of the note, and an agent's undo would reopen it. The costs were known: moving a marker
+changes its id, and a restart forgot which were answered. Both have been dealt with since.
 
 **The answers outlive the daemon** — adopted, revising the last cost above: a person ticked
 markers, restarted, and found them waiting again. The answers are now kept in a file beside
@@ -3353,9 +3354,9 @@ folder), written atomically on every answer, tick and untick, and read when the 
 starts. It is in `.kuma/` but is not cache: no prune touches it, since nothing makes it
 again. Asked again whether `done` should go into the marker itself, the answer was the same
 as before, for the same reason (a tick would be an undoable edit, and an agent's undo would
-reopen what it answered). An answer goes with its marker: when an edit, undo or redo leaves
-a marker id with no marker (deleted, or moved), its answer is dropped and the file
-rewritten, so a marker put later at the same moment starts unanswered instead of inheriting
+reopen what it answered). An answer goes with its marker: it follows one that is moved (see
+*Masks, markers, transcriptions and moved projects*), and when an edit, undo or redo deletes the marker its
+answer is dropped and the file rewritten, so a marker put later at the same moment starts unanswered instead of inheriting
 a stale tick, and an answer a file kept for a marker gone since is dropped as it is read.
 The cost: undoing a deletion brings the marker back unanswered.
 
@@ -3633,20 +3634,17 @@ Read and left as they are:
 
 ## Field report: the edit loop agents built around MCP
 
-Raised as "MCP is a bad tool for kuma: the agent has to chain several tools". Eleven Claude
-Code transcripts were read call by call: a 78-second release trailer made in one 24-minute turn
-(91 tool calls), and the Tetsumusu video and its Shorts (about 1,200). What they show is
-narrower than the complaint. kuma's MCP calls were a minority (31 of 91 in the trailer, about
-430 of 1,200 in Tetsumusu, against about 510 Bash calls), and chains of small kuma verbs were
-rare. Three things were the cost:
+Raised as "MCP is a bad tool for kuma: the agent has to chain several tools". How
+agents used it, on a short trailer and on a long video with its Shorts, is narrower than the
+complaint. kuma's MCP calls were a minority of their tool calls (about a third), and chains of
+small kuma verbs were rare. Three things were the cost:
 
 1. **Editing went around the MCP, through the CLI** — **built: `apply_plan`**. Past the first
-   blueprint neither session wrote a patch by hand. Both kept the video in a script writing the
-   whole document, ran `kuma diff` from the shell (28 times in Tetsumusu) and sent the result
-   with `apply_edits`' `patch_path` (39 of 62 edits), carrying the revision between the two by
-   hand. `get_project` was never called: the agents read the file off disk. Each change was a
-   `str.replace` on the script, a build, a diff and an apply: two surfaces for one edit, joined
-   by a file and a revision.
+   blueprint neither agent wrote a patch by hand. Both kept the video in a script writing the
+   whole document, ran `kuma diff` from the shell and sent the result with `apply_edits`'
+   `patch_path`, carrying the revision between the two by hand. `get_project` was never called:
+   the agents read the file off disk. Each change was a `str.replace` on the script, a build, a
+   diff and an apply: two surfaces for one edit, joined by a file and a revision.
 
    `plans::apply` is that loop as one call (`apply_plan`, `kuma apply`, `POST
    /api/project/plan`). It diffs under the edit lock, so an edit landing between read and write
@@ -3696,8 +3694,7 @@ Smaller things:
   were contact sheets the agent made with ffmpeg from raw b-roll and 1.5 MB `sample_frames`. A
   contact sheet of an unplaced media entry is open.
 
-**The tool list, pruned.** Across every Claude Code session on the machine (1,789 kuma calls in
-8 projects) seven tools were never called and several overlapped, and every tool's schema and
+**The tool list, pruned.** Seven tools were never called and several overlapped, and every tool's schema and
 description costs context in every session, used or not. `bake_overlay` left the MCP
 (`sample_frames` and `render` bake what they show; `kuma bake` stays); `list_presets` became
 `list_export_presets`, being confused with `list_effect_presets`; `list_design_systems` folded
@@ -3713,13 +3710,62 @@ a parameter an agent must get right.
 
 Weighed and not done:
 
-- **Dropping the MCP for the CLI and the skill.** The transcripts argue for the shell where a
+- **Dropping the MCP for the CLI and the skill.** What agents did argues for the shell where a
   call outlives the client's patience, and for a plan rather than patches, not for dropping MCP:
   it returns pictures inline, it is what clients other than Claude Code speak, and it is how the
   editor knows what the agent did. Both surfaces share one implementation per verb.
 - **A script runtime in the daemon** ("code mode"). The agents already write the program, in
   Python, beside the project; what they lacked was one place to hand its result to.
   `apply_plan` is that place, without a sandbox, an interpreter or an API to keep stable.
+
+## Masks, markers, transcriptions and moved projects
+
+- **Two masked effects on a clip kept only the second's area** — fixed. MLT 7.36's
+  `mask_start` saves one copy of a frame and never replaces it, and after the first
+  `mask_apply` that copy shares the frame's buffer: a second pair on the same element cut the
+  saved picture too, and everything outside its mask was lost. Each masked effect after a
+  clip's first now goes on a one-track tractor over what came before (`Host::wrap`): a new
+  frame, numbered the same, so ranges and keys do not move, and a clip with one masked effect
+  compiles as it did. `masked_effects_on_one_clip_each_keep_to_their_mask`. Found with it and
+  open: a mask's keys are read against the source's frames, not the clip's, so a *moving*
+  mask is early on a clip with an `in`.
+- **A marker's stamp is not a change** — fixed. The daemon stamps `origin` on a marker a plan
+  leaves, the script does not state one, and `diff` took the difference for the editor's
+  change: `apply_plan` listed the plan's own markers as `kept`, and the script could neither
+  relabel nor remove them. `diff` now fills an unstated `origin` from
+  the project, or from the script's base, as it already did for `meta`. Markers sharing a
+  millisecond are told apart by label instead of making the whole array one value.
+  `a_plan_can_change_the_markers_it_left`, `markers_sharing_a_time_merge_one_by_one`.
+- **An answer follows the marker it is on** — fixed. Markers have no id of their own, so
+  `markers::were` recognises one across a step by content (label, colour, origin), one to one
+  and in time order. Pairing the ids that went with the ids that appeared was rejected: a
+  retime puts markers on each other's old moments, and each would take its neighbour's
+  answer. `stamp` matches the same way, so a person's marker put on the moment of an agent's
+  is no longer credited to the agent, which hid the request. Two markers at one millisecond
+  still share an id, and so an answer: that needs ids in the format.
+- **Transcriptions run one at a time** — fixed. Several asked for together each took every
+  core. They queue in a lane of their own, beside the renders' (`jobs::Lane`); neither waits
+  for the other. One can be cancelled only while it waits: stopping a running whisper needs a
+  cancel flag in `Transcriber::transcribe`, and is open.
+- **A project folder can be moved** — fixed. `.mcp.json` names the project by absolute path,
+  and once the folder moved `kuma mcp` made an empty project at the old one. It now opens the
+  file of the same name beside the `.mcp.json` that names the missing path, and says so;
+  anything looser would guess which project was meant. A relative path was rejected: it
+  depends on the client's working directory. Proxies made under the old absolute key are
+  renamed when looked up, not remade.
+- **`measure_audio` failed now and then** with a log it could not read. Two ways to get
+  exactly that were found, and which one was met is not known. ffmpeg's progress line comes
+  from another thread and can cut a step's line in two; and ffmpeg takes what is on stdin as
+  keys, where a `-` silences its log — under `kuma mcp`, stdin is the agent's messages. The
+  meter runs with `-nostats -nostdin`; a step still cut borrows the values of the one before,
+  since curves are read by position; and the error carries the end of the log.
+- **A keyframe is beyond the end from a whole frame past it** — fixed. An end rounded to
+  frames lands a fraction over, which the compiler clamps to the last frame anyway. The
+  source-length warning stays exact: MLT rounds a file to its nearest frame, so a clip rounded
+  up really does show one blank frame.
+- **Names that nearly match**: a blueprint added since the libraries were last read is looked
+  for again before it is refused, and a whisper model's name takes its one quantised copy
+  (`large-v3-turbo` for `ggml-large-v3-turbo-q5_0.bin`); two copies are still a choice.
 
 ## Still open
 

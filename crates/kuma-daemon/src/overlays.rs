@@ -69,7 +69,7 @@ fn free_folder(dir: &Path, base: &str) -> String {
 /// Copy a blueprint into `overlays/<name>` (the blueprint id by default, suffixed when
 /// taken) and return that folder.
 pub fn copy_blueprint(state: &AppState, blueprint: &str, name: Option<&str>) -> anyhow::Result<String> {
-    let src = state.blueprint_dir(blueprint)?;
+    let src = state.find_blueprint(blueprint)?;
     let base = name.unwrap_or(blueprint);
     anyhow::ensure!(kuma_core::is_valid_id(base), "`{base}` must match [A-Za-z_][A-Za-z0-9_-]*");
     let overlays = state.config.overlays_dir();
@@ -190,7 +190,7 @@ pub fn lint_overlay(state: &AppState, path: &str) -> anyhow::Result<kuma_overlay
 }
 
 pub fn lint_blueprint(state: &AppState, id: &str) -> anyhow::Result<kuma_overlay::LintReport> {
-    lint(state, &state.blueprint_dir(id)?)
+    lint(state, &state.find_blueprint(id)?)
 }
 
 #[cfg(test)]

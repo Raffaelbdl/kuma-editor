@@ -514,13 +514,29 @@ async fn follow(c: &kuma_mcp::client::Client, id: u64) -> anyhow::Result<serde_j
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
-    let cli = Cli::parse();
+    let mut cli = Cli::parse();
     let filter = tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| "info,hyper=warn,tower_http=warn".into());
     let builder = tracing_subscriber::fmt().with_env_filter(filter).with_target(false);
     if matches!(cli.cmd, Cmd::Mcp { .. }) {
         builder.with_writer(std::io::stderr).init();
     } else {
         builder.init();
+    }
+
+    // The `.mcp.json` of a project folder that has moved names where it was. Opening anything
+    // but the file named is said, to the agent as well.
+    let mut opened = None;
+    if matches!(cli.cmd, Cmd::Mcp { daemon: None } | Cmd::Doctor) {
+        if let Some(found) = moved_project(&cli.project, &std::env::current_dir()?) {
+            let note = format!("{} does not exist; using {}, beside the .mcp.json that names it: the folder was moved. `kuma mcp-config` there updates it.", cli.project.display(), found.display());
+            eprintln!("kuma: {note}");
+            opened = Some(note);
+            cli.project = found;
+        } else if matches!(cli.cmd, Cmd::Mcp { .. }) && matches!(cli.project.try_exists(), Ok(false)) {
+            let note = format!("{} did not exist: this is a new, empty project created there.", absolute(&cli.project)?.display());
+            eprintln!("kuma: {note}");
+            opened = Some(note);
+        }
     }
 
     match &cli.cmd {
@@ -548,7 +564,7 @@ async fn main() -> anyhow::Result<()> {
             let (url, note) = match daemon {
                 Some(u) => (u.clone(), None),
                 None => match resolve_daemon(&cli).await {
-                    Ok(r) => r,
+                    Ok((url, note)) => (url, opened.into_iter().chain(note).reduce(|a, b| format!("{a} {b}"))),
                     Err(e) => {
                         // Never die silently: Claude Code only shows "Connection closed".
                         eprintln!("kuma mcp: {e:#}\nRun `kuma doctor --project <file>` for details.");
@@ -1131,7 +1147,8 @@ fn install_library(src: &Path, dst: &Path, force: bool) -> anyhow::Result<usize>
 }
 
 /// A project-scoped Claude Code MCP entry. Absolute paths, so it works even when `kuma`
-/// is not on PATH and regardless of where `claude` resolves relative paths.
+/// is not on PATH and regardless of where `claude` resolves relative paths; `moved_project`
+/// finds the project once its folder has moved.
 fn mcp_config_json(project_file: &Path, repo_root: &Path) -> anyhow::Result<String> {
     let exe = std::env::current_exe()?.canonicalize()?;
     let repo = repo_root.canonicalize().unwrap_or_else(|_| repo_root.to_path_buf());
@@ -1139,6 +1156,22 @@ fn mcp_config_json(project_file: &Path, repo_root: &Path) -> anyhow::Result<Stri
         "mcpServers": { "kuma": { "command": exe, "args": ["mcp", "--project", project_file], "env": { "KUMA_REPO": repo } } }
     });
     Ok(serde_json::to_string_pretty(&v)?)
+}
+
+/// Where a project whose folder was moved is now: `project` does not exist, the `.mcp.json`
+/// of `cwd` or a folder above it gives that very path to the `kuma` server, and a file of the
+/// same name sits beside it. Anything looser would be a guess at which project was meant.
+fn moved_project(project: &Path, cwd: &Path) -> Option<PathBuf> {
+    // A path that cannot be looked at is not one that is gone.
+    if !matches!(project.try_exists(), Ok(false)) {
+        return None;
+    }
+    let name = project.file_name()?;
+    let names_it = |dir: &Path| {
+        let config: Option<serde_json::Value> = std::fs::read_to_string(dir.join(".mcp.json")).ok().and_then(|t| serde_json::from_str(&t).ok());
+        config.as_ref().and_then(|c| c["mcpServers"]["kuma"]["args"].as_array()).is_some_and(|args| args.iter().filter_map(|a| a.as_str()).any(|a| Path::new(a.strip_prefix("--project=").unwrap_or(a)) == project))
+    };
+    cwd.ancestors().find(|dir| dir.join(name).is_file() && names_it(dir)).map(|dir| dir.join(name))
 }
 
 /// Write `.mcp.json`, merging into an existing file's `mcpServers` if there is one. A file
@@ -1365,6 +1398,28 @@ mod tests {
         std::env::remove_var("KUMA_DAEMONS_DIR");
         assert_eq!(noted, 2, "no daemon was started besides the app's and the one on --bind");
         assert!(std::net::TcpStream::connect(free).is_err(), "nothing took the free --bind");
+    }
+
+    /// A moved folder's `.mcp.json` names where the project was: the project beside it is the
+    /// one meant, from any folder under it — and nothing less certain is ever opened.
+    #[test]
+    fn a_moved_project_is_found_beside_the_config_that_names_it() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (old, new) = (tmp.path().join("old"), tmp.path().join("new"));
+        std::fs::create_dir_all(old.join("media")).unwrap();
+        let was = old.join("trip.kuma.json");
+        std::fs::write(&was, "{}").unwrap();
+        write_mcp_config(&old.join(".mcp.json"), &mcp_config_json(&was, tmp.path()).unwrap()).unwrap();
+        assert_eq!(moved_project(&was, &old), None, "it is where it was");
+
+        std::fs::rename(&old, &new).unwrap();
+        let is = new.join("trip.kuma.json");
+        assert_eq!(moved_project(&was, &new), Some(is.clone()));
+        assert_eq!(moved_project(&was, &new.join("media")), Some(is.clone()));
+        assert_eq!(moved_project(&was, tmp.path()), None, "no config here");
+        assert_eq!(moved_project(&tmp.path().join("other/trip.kuma.json"), &new), None, "the config names another path");
+        std::fs::rename(&is, new.join("renamed.kuma.json")).unwrap();
+        assert_eq!(moved_project(&was, &new), None, "no file of that name");
     }
 
     #[test]

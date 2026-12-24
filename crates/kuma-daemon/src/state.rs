@@ -484,6 +484,15 @@ impl AppState {
         read(&self.blueprints).loaded.get(id).map(|(dir, _)| dir.clone()).ok_or_else(|| anyhow::anyhow!("no blueprint `{id}` in the library; `kuma library` installs the starter set"))
     }
 
+    /// [`blueprint_dir`](Self::blueprint_dir), reading the libraries again when `id` is not
+    /// among the blueprints: its folder may be newer than the last scan. Blocking.
+    pub fn find_blueprint(&self, id: &str) -> anyhow::Result<PathBuf> {
+        self.blueprint_dir(id).or_else(|_| {
+            self.reload_blueprints();
+            self.blueprint_dir(id)
+        })
+    }
+
     pub fn blueprint_infos(&self) -> Vec<BlueprintInfo> {
         read(&self.blueprints)
             .loaded
@@ -579,14 +588,14 @@ impl AppState {
         if kind == Kind::Edit {
             crate::markers::stamp(&current, &mut outcome.project, origin);
         }
-        let markers_differ = crate::markers::differ(&current, &outcome.project);
+        let moves = crate::markers::moves(&current, &outcome.project);
         drop(current);
         let rev = outcome.project.revision;
         let next = history::snapshot(&outcome.project).map_err(|e| EditError::Patch(e.to_string()))?;
         let prev = self.commit(outcome.project, origin).map_err(|e| EditError::Patch(e.to_string()))?;
         let prev = self.kept(&prev);
         let entry = history::Entry { ops, base_revision: step.base_revision, changes, answers: step.answers.to_vec(), ..history::Entry::new(kind, origin, Some(rev), &targets) };
-        self.landed(rev, next, entry, markers_differ, |u| {
+        self.landed(rev, next, entry, moves, |u| {
             u.past.push((prev, origin.to_string()));
             if u.past.len() > 200 {
                 u.past.remove(0);
@@ -604,24 +613,24 @@ impl AppState {
         kept.unwrap_or_else(|| history::snapshot(p).expect("a committed document serialises"))
     }
 
-    /// What every step does once committed at `revision`, the history's entry and whether
-    /// the markers changed worked out from the two documents before: `push` onto the undo
-    /// stack, record `entry`, send the markers if they can have changed, keep `next` (the
-    /// committed document) to restore.
-    fn landed(&self, revision: u64, next: Snapshot, entry: history::Entry, markers_differ: bool, push: impl FnOnce(&mut UndoStack)) {
+    /// What every step does once committed at `revision`, the history's entry and where the
+    /// markers went worked out from the two documents before: `push` onto the undo stack,
+    /// record `entry`, send the markers if they can have changed, keep `next` (the committed
+    /// document) to restore.
+    fn landed(&self, revision: u64, next: Snapshot, entry: history::Entry, moves: Option<crate::markers::Moves>, push: impl FnOnce(&mut UndoStack)) {
         push(&mut lock(&self.undo));
         let (answered, by) = (entry.answers.clone(), entry.author.clone());
         self.record(entry);
-        if !answered.is_empty() || markers_differ {
-            // An entry naming markers answers them; a marker the step took away takes its
-            // answer with it, so one put back at that moment starts unanswered.
-            self.change_answers(|answers, p| {
+        if !answered.is_empty() || moves.is_some() {
+            // An entry naming markers answers them, by the ids they had before it; then an
+            // answer follows the marker the step moved, and goes with one it took away.
+            self.change_answers(|answers, _| {
                 let answering = !answered.is_empty();
                 for id in answered {
                     answers.insert(id, crate::markers::Done { revision, by: by.clone() });
                 }
-                let forgot = markers_differ && crate::markers::forget_gone(answers, p);
-                answering || forgot
+                let moved = moves.is_some_and(|m| m.carry(answers));
+                answering || moved
             });
         }
         lock(&self.history).keep(revision, next);
@@ -706,6 +715,8 @@ impl AppState {
     /// Tick a marker done, or untick it. `origin` says who (`ui`, `cli: …`), read as an
     /// edit's author is, so a tick from anywhere but the editor is not taken for a person's.
     pub fn tick_marker(&self, id: &str, done: bool, origin: &str) -> bool {
+        // Not between an edit's landing and its carrying the answers over.
+        let _guard = lock(&self.edit);
         if !crate::markers::exists(&read(&self.project), id) {
             return false;
         }
@@ -765,11 +776,11 @@ impl AppState {
             let mut restored = history::parse(&snap)?;
             restored.revision = current.revision + 1;
             let (targets, changes) = history::diff(&current, &restored);
-            let markers_differ = crate::markers::differ(&current, &restored);
+            let moves = crate::markers::moves(&current, &restored);
             drop(current);
-            anyhow::Ok((history::snapshot(&restored)?, restored, targets, changes, markers_differ))
+            anyhow::Ok((history::snapshot(&restored)?, restored, targets, changes, moves))
         })();
-        let (next, restored, targets, changes, markers_differ) = match ready {
+        let (next, restored, targets, changes, moves) = match ready {
             Ok(r) => r,
             Err(e) => return Err(self.unpop(redo, snap, origin, e)),
         };
@@ -785,7 +796,7 @@ impl AppState {
             changes,
             ..history::Entry::new(if redo { Kind::Redo } else { Kind::Undo }, &label, Some(rev), &targets)
         };
-        self.landed(rev, next, entry, markers_differ, |u| if redo { &mut u.past } else { &mut u.future }.push((now, origin)));
+        self.landed(rev, next, entry, moves, |u| if redo { &mut u.past } else { &mut u.future }.push((now, origin)));
         Ok(Some(rev))
     }
 

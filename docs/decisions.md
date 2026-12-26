@@ -1043,6 +1043,21 @@ a clip you are looking at gets shown by a stray update before its scripts run.
 layout and skips the paint, which is the half that matters. The wrappers are absolutely
 positioned, so laying them all out moves nothing.
 
+**The preview mixes in float too** — fixed. The engine asked MLT for 16-bit sound, and the
+format asked for reaches the master's own filters, between a gain and the limiter after it:
+whatever the gain took over full scale was cut off before the limiter saw it, so a hot
+master sounded distorted. It asks for `f32le` now, and `AudioOut::push` makes the 16 bits
+SDL plays, held at full scale. Measured on a tone taken to twice full scale into a −6 dB
+limiter: the old engine played, sample for sample, what melt renders with
+`mlt_audio_format=s16` (third harmonic at −12.9 dB, up to 8,211 steps of 16-bit sound from
+the float render); the new one plays what melt renders with `f32le` (−117.6 dB, 0 steps).
+`a_hot_master_previews_as_it_renders` compares the two through SDL's `disk` audio driver,
+which writes down what the device is handed.
+
+The SDL device stays 16-bit rather than float: a mix over full scale has to be held there
+before it leaves, or a system volume below 100% would play it clean where the exported file
+clips.
+
 ## Editor tabs and the overlay workbench
 
 **The centre of the window is tabbed** — adopted. One tab is the sequence being edited

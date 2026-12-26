@@ -75,6 +75,7 @@ fn a_cut_is_rendered_watched_and_written_down() {
     assert_eq!(edges["clips"], serde_json::json!(["b"]));
 
     let report = std::fs::read_to_string(out["report"].as_str().unwrap()).unwrap();
+    assert!(report.contains("\n## Shot by shot"), "`kuma-mcp` cuts a long report there: {report}");
     assert!(report.contains("**0:01.8** stray_frames") && report.contains("| 0:04.0 | 1.0 | 1 | Reel @2.5 |"), "{report}");
     let sheets = out["sheets"].as_array().unwrap();
     assert_eq!(sheets.len(), 1);

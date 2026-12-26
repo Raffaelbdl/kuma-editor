@@ -5,7 +5,9 @@
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, Ordering};
+
+use crate::media::side_by_side;
 
 /// The size every frame is reduced to before it is looked at, whatever its shape.
 const W: usize = 160;
@@ -63,7 +65,7 @@ impl Look {
     }
 
     /// How different two frames are laid out, in luma levels.
-    pub fn differs(&self, other: &Look) -> f64 {
+    fn differs(&self, other: &Look) -> f64 {
         self.signature.iter().zip(&other.signature).map(|(a, b)| f64::from(a.abs_diff(*b))).sum::<f64>() / CELLS as f64
     }
 }
@@ -148,25 +150,10 @@ impl Grid {
 pub fn sheets(file: &Path, fps: f64, picks: &[usize], offset: f64, grid: Grid, dir: &Path, cancel: &AtomicBool) -> Result<Vec<PathBuf>, String> {
     let parts: Vec<&[usize]> = picks.chunks(grid.holds()).collect();
     let out: Vec<PathBuf> = (0..parts.len()).map(|i| dir.join(format!("sheet-{:02}.jpg", i + 1))).collect();
-    let next = AtomicUsize::new(0);
-    // Each sheet is an ffmpeg that seeks to its own stretch, so a few side by side.
-    std::thread::scope(|s| {
-        let workers: Vec<_> = (0..4.min(parts.len()))
-            .map(|_| {
-                s.spawn(|| -> Result<(), String> {
-                    loop {
-                        let i = next.fetch_add(1, Ordering::SeqCst);
-                        let Some(part) = parts.get(i) else { return Ok(()) };
-                        if cancel.load(Ordering::SeqCst) {
-                            return Err("cancelled".into());
-                        }
-                        sheet(file, fps, part, offset, grid, &out[i])?;
-                    }
-                })
-            })
-            .collect();
-        workers.into_iter().try_for_each(|w| w.join().expect("a sheet's thread"))
-    })?;
+    let jobs: Vec<_> = parts.into_iter().zip(&out).collect();
+    // Each sheet is an ffmpeg that seeks to its own stretch.
+    let made = side_by_side(&jobs, cancel, |(part, out)| sheet(file, fps, part, offset, grid, out)).ok_or("cancelled")?;
+    made.into_iter().collect::<Result<Vec<()>, String>>()?;
     Ok(out)
 }
 
@@ -192,25 +179,25 @@ fn sheet(file: &Path, fps: f64, picks: &[usize], offset: f64, grid: Grid, out: &
 }
 
 /// Where a baked overlay draws, `[left, top, right, bottom]` as fractions of the frame, on
-/// one of its frames; `None` where it draws nothing.
-pub fn drawn(frame: &Path) -> Result<Option<[f64; 4]>, String> {
+/// one of its frames; `None` where it draws nothing, or the frame cannot be read.
+pub fn drawn(frame: &Path) -> Option<[f64; 4]> {
     let out = Command::new("ffmpeg")
         .args(["-v", "error", "-nostdin", "-i"])
         .arg(frame)
         .args(["-frames:v", "1", "-vf", &format!("format=rgba,alphaextract,scale={W}:{H}:flags=area,format=gray"), "-f", "rawvideo", "-"])
         .output()
-        .map_err(|e| format!("ffmpeg: {e}"))?;
+        .ok()?;
     if out.stdout.len() < W * H {
-        return Err(String::from_utf8_lossy(&out.stderr).trim().to_string());
+        return None;
     }
     // A faint shadow or glow is not the thing drawn.
     let solid = |i: &usize| out.stdout[*i] > 60;
     let at: Vec<usize> = (0..W * H).filter(solid).collect();
     let (x, y) = (|i: &usize| i % W, |i: &usize| i / W);
-    let Some(top) = at.first().map(y) else { return Ok(None) };
+    let top = at.first().map(y)?;
     let (left, right) = (at.iter().map(x).min().unwrap_or(0), at.iter().map(x).max().unwrap_or(0));
     let bottom = at.last().map_or(top, y);
-    Ok(Some([left as f64 / W as f64, top as f64 / H as f64, (right + 1) as f64 / W as f64, (bottom + 1) as f64 / H as f64]))
+    Some([left as f64 / W as f64, top as f64 / H as f64, (right + 1) as f64 / W as f64, (bottom + 1) as f64 / H as f64])
 }
 
 #[cfg(test)]

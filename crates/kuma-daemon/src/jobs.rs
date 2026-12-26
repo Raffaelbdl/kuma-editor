@@ -644,18 +644,29 @@ fn transcript_pieces<'a>(pieces: &'a [kuma_overlay::Piece], cues: &[kuma_overlay
     })
 }
 
+/// What a recording's transcripts are named after, unless an `id` is asked for.
+fn transcript_base(bin: &str) -> String {
+    format!("{bin}-subs")
+}
+
+/// Whether [`transcript_ids`] names a transcript of `bin` so: `<bin>-subs`, `<bin>-subs-2`,
+/// or a piece of one, `<bin>-subs-2-1`.
+pub(crate) fn is_transcript_of(id: &str, bin: &str) -> bool {
+    id.strip_prefix(&transcript_base(bin)).is_some_and(|rest| rest.is_empty() || rest.strip_prefix('-').is_some_and(|n| n.split('-').all(|n| n.parse::<u32>().is_ok())))
+}
+
 /// The entries `n` pieces go in, each with whether it is there to be replaced: the entry
 /// named, else the one `replace` means, else a free name minted with the words in hand.
 /// Several pieces are `<id>-1`, `<id>-2`…, all of them free.
 fn transcript_ids(p: &Project, req: &TranscribeRequest, bin: &str, n: usize) -> anyhow::Result<Vec<(String, bool)>> {
     if n > 1 {
-        let ids = p.free_bin_ids(req.id.as_deref().unwrap_or(&format!("{bin}-subs")), n);
+        let ids = p.free_bin_ids(req.id.as_deref().unwrap_or(&transcript_base(bin)), n);
         if let Some(id) = &req.id {
             anyhow::ensure!(ids[0] == format!("{id}-1"), "`{id}-1` to `{id}-{n}` must all be free to split the transcript under `{id}`; pass a different `id`");
         }
         return Ok(ids.into_iter().map(|id| (id, false)).collect());
     }
-    let target = req.id.clone().or_else(|| req.replace.then(|| format!("{bin}-subs")));
+    let target = req.id.clone().or_else(|| req.replace.then(|| transcript_base(bin)));
     Ok(vec![match target {
         Some(id) => match p.bin.get(&id) {
             Some(existing) => {
@@ -666,7 +677,7 @@ fn transcript_ids(p: &Project, req: &TranscribeRequest, bin: &str, n: usize) -> 
             // Named, or asked to replace, something that is not there: make it.
             None => (id, false),
         },
-        None => (p.free_bin_id(&format!("{bin}-subs")), false),
+        None => (p.free_bin_id(&transcript_base(bin)), false),
     }])
 }
 
@@ -1768,12 +1779,14 @@ fn sample_times(req: &SampleRequest) -> anyhow::Result<Vec<f64>> {
 }
 
 /// Produce `target` in `dir` through `f(tmp)` and publish it with a rename, unless it is
-/// there already: a reader never sees a half-written file, and scratch is named `.tmp-…`.
-fn publish(dir: &Path, target: &Path, f: &dyn Fn(&Path) -> anyhow::Result<()>) -> anyhow::Result<()> {
+/// there already: a reader never sees a half-written file, and scratch is named `.tmp-…`,
+/// with `target`'s extension.
+pub(crate) fn publish(dir: &Path, target: &Path, f: &dyn Fn(&Path) -> anyhow::Result<()>) -> anyhow::Result<()> {
     if target.is_file() {
         return Ok(());
     }
-    let tmp = tempfile::Builder::new().prefix(".tmp-").suffix(".png").tempfile_in(dir)?;
+    let suffix = target.extension().map_or(String::new(), |e| format!(".{}", e.to_string_lossy()));
+    let tmp = tempfile::Builder::new().prefix(".tmp-").suffix(&suffix).tempfile_in(dir)?;
     f(tmp.path())?;
     tmp.persist(target)?;
     Ok(())

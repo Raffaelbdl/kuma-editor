@@ -176,11 +176,26 @@ impl Placement<'_> {
         &self.clip.bin
     }
 
-    /// `[a, b)` of overlay time in root time, cut to what this placement shows.
+    /// `[a, b)` of the entry's time in root time, cut to what this placement shows.
     pub fn map(&self, a: f64, b: f64) -> Option<(f64, f64)> {
         let (x, y) = (self.scale * a + self.shift, self.scale * b + self.shift);
         let (lo, hi) = (x.min(y).max(self.from), x.max(y).min(self.to));
         (hi > lo).then_some((lo, hi))
+    }
+
+    /// The second of its file a media clip plays at `t` of the root; `None` for a reversed
+    /// one, whose `shift` means nothing.
+    pub fn source_at(&self, t: f64) -> Option<f64> {
+        (self.clip.speed > 0.0).then(|| (t - self.shift) / self.scale)
+    }
+
+    /// How far into an overlay clip `t` of the root is, in the clip's own seconds: from its
+    /// start in its sequence, which a clip placing that sequence may cut off.
+    pub fn clip_time(&self, t: f64) -> f64 {
+        let rate = (self.scale * self.clip.speed).abs();
+        // `shift` is where the overlay's time 0 falls: the end of a clip played backwards.
+        let start = if self.clip.speed > 0.0 { self.shift } else { self.shift - rate * self.clip.duration() };
+        (t - start) / rate
     }
 }
 

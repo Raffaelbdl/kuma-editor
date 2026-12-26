@@ -113,15 +113,9 @@ pub fn try_preset(preset: &ExportPreset) -> Result<(), String> {
     args.push(format!("avformat:{}", out.to_string_lossy()));
     args.extend(preset.properties.iter().map(|(k, v)| format!("{k}={v}")));
     args.push("an=1".into());
-    let mut stderr = Vec::new();
-    let make = || {
-        let mut cmd = melt_command();
-        cmd.args(&args);
-        cmd
-    };
-    let run = run_melt(make, &out, &AtomicBool::new(false), |line| stderr.push(line.to_string()));
+    let run = run_args(&args, &out);
     let _ = std::fs::remove_file(&out);
-    let code = run.map_err(|e| format!("melt could not run: {e}"))?;
+    let (code, stderr) = run.map_err(|e| format!("melt could not run: {e}"))?;
     if code == Some(0) {
         return Ok(());
     }
@@ -182,14 +176,11 @@ fn run_melt(make: impl Fn() -> Command, output: &Path, cancel: &AtomicBool, mut 
         if empty().is_some() {
             std::fs::remove_file(std::fs::canonicalize(output)?)?;
         }
-        let (rendering, lost) = (AtomicBool::new(false), AtomicBool::new(false));
+        let rendering = AtomicBool::new(false);
         let mut looks = 0;
         let abandoned = |pid: u32| {
             let left = !rendering.load(Ordering::SeqCst) && empty().is_some_and(|file| holds_open(pid, &file) == Some(false));
             looks = if left { looks + 1 } else { 0 };
-            if looks >= ABANDONED_LOOKS {
-                lost.store(true, Ordering::SeqCst);
-            }
             looks >= ABANDONED_LOOKS
         };
         let code = run_watched(make(), Stdio::null(), cancel, abandoned, |line| {
@@ -199,11 +190,24 @@ fn run_melt(make: impl Fn() -> Command, output: &Path, cancel: &AtomicBool, mut 
             on_line(line);
         })?;
         let wrote_nothing = code == Some(0) && !rendering.load(Ordering::SeqCst) && empty().is_some();
-        if !lost.load(Ordering::SeqCst) && !wrote_nothing {
+        if looks < ABANDONED_LOOKS && !wrote_nothing {
             return Ok(code);
         }
     }
     Err(MeltError::NeverStarted)
+}
+
+/// [`run_melt`] with these arguments, for a melt too short to cancel or to follow: its exit
+/// code and the lines it wrote to stderr.
+fn run_args(args: &[String], output: &Path) -> Result<(Option<i32>, Vec<String>), MeltError> {
+    let make = || {
+        let mut cmd = melt_command();
+        cmd.args(args);
+        cmd
+    };
+    let mut stderr = Vec::new();
+    let code = run_melt(make, output, &AtomicBool::new(false), |line| stderr.push(line.to_string()))?;
+    Ok((code, stderr))
 }
 
 /// Whether `pid` or a process under it (melt may run under `xvfb-run`) has `file` open, or
@@ -248,18 +252,20 @@ fn run_watched(mut cmd: Command, stdout: Stdio, cancel: &AtomicBool, mut give_up
     let finished = AtomicBool::new(false);
     // Set however the reading ends, a panic in `on_line` included: the watcher waits for it,
     // and the scope for the watcher, so a callback that panicked used to hang the caller.
-    struct Finished<'a>(&'a AtomicBool);
+    // It is woken rather than left to sleep its tick out: a sampled frame is a short run.
+    struct Finished<'a>(&'a AtomicBool, std::thread::Thread);
     impl Drop for Finished<'_> {
         fn drop(&mut self) {
             self.0.store(true, Ordering::SeqCst);
+            self.1.unpark();
         }
     }
     std::thread::scope(|scope| -> Result<(), MeltError> {
         // The reader blocks on stderr, so the flag is watched beside it. Killing the child
         // closes the pipe, which ends the read.
-        scope.spawn(|| {
+        let watcher = scope.spawn(|| {
             let done = || finished.load(Ordering::SeqCst);
-            let tick = || std::thread::sleep(TICK);
+            let tick = || std::thread::park_timeout(TICK);
             while !done() && !cancel.load(Ordering::SeqCst) && !give_up(pid) {
                 tick();
             }
@@ -276,7 +282,7 @@ fn run_watched(mut cmd: Command, stdout: Stdio, cancel: &AtomicBool, mut give_up
             kill_tree(pid, "KILL");
         });
         // melt writes progress as "Current Frame: N, percentage: P" on stderr, using \r.
-        let _finished = Finished(&finished);
+        let _finished = Finished(&finished, watcher.thread().clone());
         for chunk in BufReader::new(stderr).split(b'\r') {
             for line in chunk?.split(|b| *b == b'\n') {
                 let line = String::from_utf8_lossy(line);
@@ -336,13 +342,7 @@ pub fn snapshot(mlt_file: &Path, frame: i64, out_png: &Path) -> Result<(), MeltE
         "vcodec=png".into(),
         "an=1".into(),
     ];
-    let make = || {
-        let mut cmd = melt_command();
-        cmd.args(&args);
-        cmd
-    };
-    let mut stderr = Vec::new();
-    let code = run_melt(make, out_png, &AtomicBool::new(false), |line| stderr.push(line.to_string()))?;
+    let (code, stderr) = run_args(&args, out_png)?;
     if code != Some(0) || !out_png.is_file() {
         return Err(MeltError::Failed { code, stderr: stderr.join("\n") });
     }

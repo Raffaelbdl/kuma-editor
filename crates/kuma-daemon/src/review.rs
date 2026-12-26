@@ -12,17 +12,18 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::AtomicBool;
 
-use kuma_core::{BinSource, Effect, MediaKind, Project, TrackKind, VarType};
+use kuma_core::{BinSource, Effect, MediaKind, Project, TrackKind};
 use kuma_mlt::{RenderJob, UnbakedPolicy};
+use kuma_overlay::media::side_by_side;
 use kuma_overlay::watch::{self, Grid, Look};
 use kuma_overlay::PEAK_RATE;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
-use crate::export::{captions_by_entry, placements, subtitles_on, Captions, Placement};
-use crate::jobs::{bake_for, Bakes, cached_bakes, compile_options, compile_xml, db, hash_str, in_render_lane, resolve_path, secs, OverlayScope};
+use crate::export::{captions_by_entry, overlay_placements, placements, subtitles_on, Captions, Placement};
+use crate::jobs::{bake_for, Bakes, cached_bakes, compile_options, compile_xml, db, hash_str, in_render_lane, is_transcript_of, publish, resolve_path, secs, OverlayScope};
 use crate::state::{read, AppState};
 
 /// Findings of one kind printed before the rest are only counted: past this many, a kind is
@@ -74,17 +75,17 @@ fn clock(t: f64) -> String {
 
 /// A word (or a caption) as it is heard, in the sequence's seconds.
 #[derive(Debug, Clone, PartialEq)]
-struct Word<'p> {
+struct Word {
     start: f64,
     end: f64,
     text: String,
     /// The entry that says it, and how loud its placement is.
-    bin: &'p str,
+    bin: String,
     gain: f64,
 }
 
-/// An overlay with text on it, and that text.
-struct Written<'p> {
+/// An overlay that shows, and the text on it, if any.
+struct Overlay<'p> {
     place: Placement<'p>,
     text: String,
 }
@@ -97,43 +98,37 @@ struct Cut<'p> {
     /// Media files that sound.
     sounds: Vec<Placement<'p>>,
     /// Overlays that show, captions left out.
-    overlays: Vec<Placement<'p>>,
-    written: Vec<Written<'p>>,
+    overlays: Vec<Overlay<'p>>,
     captions: BTreeMap<String, Captions>,
 }
 
 impl<'p> Cut<'p> {
-    fn of(state: &AppState, project: &'p Project, root: &str, range: (f64, f64)) -> Cut<'p> {
-        let (captions, _) = captions_by_entry(state, project);
-        let (mut pictures, mut sounds, mut overlays, mut written) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
-        let mut specs: HashMap<&str, Option<kuma_core::OverlayManifest>> = HashMap::new();
+    /// `text` reads what an overlay clip has written on it.
+    fn of(project: &'p Project, root: &str, range: (f64, f64), captions: BTreeMap<String, Captions>, text: &mut dyn FnMut(&Placement) -> String) -> Cut<'p> {
+        let (mut pictures, mut sounds, mut overlays) = (Vec::new(), Vec::new(), Vec::new());
         for p in placements(project, root) {
-            let Some(item) = project.item(p.clip) else { continue };
+            let (Some(item), Some(streams)) = (project.item(p.clip), project.clip_streams(p.track, p.clip)) else { continue };
             if p.to <= range.0 || p.from >= range.1 {
                 continue;
             }
-            match &item.source {
-                BinSource::File { kind, .. } => {
-                    if p.gain > 0.0 && item.sounds() {
-                        sounds.push(p.clone());
-                    }
-                    if *kind != MediaKind::Audio && p.track.kind != TrackKind::Audio && !p.hidden {
-                        pictures.push(p);
-                    }
-                }
-                BinSource::Color { .. } if !p.hidden => pictures.push(p),
-                BinSource::Overlay { overlay, vars } if !p.hidden && !captions.contains_key(&p.clip.bin) => {
-                    let manifest = specs.entry(overlay).or_insert_with(|| crate::overlays::resolve(state, overlay).map(|r| r.manifest).ok());
-                    let text = manifest.as_ref().map(|m| shown_text(m, vars)).unwrap_or_default();
-                    if !text.is_empty() {
-                        written.push(Written { place: p.clone(), text });
-                    }
-                    overlays.push(p);
-                }
-                _ => {}
+            if streams.audio() && p.gain > 0.0 {
+                sounds.push(p.clone());
+            }
+            if !streams.video() || p.hidden || captions.contains_key(&p.clip.bin) {
+                continue;
+            }
+            if item.is_overlay() {
+                overlays.push(Overlay { text: text(&p), place: p });
+            } else {
+                pictures.push(p);
             }
         }
-        Cut { project, pictures, sounds, overlays, written, captions }
+        Cut { project, pictures, sounds, overlays, captions }
+    }
+
+    /// The overlays with text on them.
+    fn written(&self) -> impl Iterator<Item = &Overlay<'p>> {
+        self.overlays.iter().filter(|o| !o.text.is_empty())
     }
 
     fn name(&self, p: &Placement<'p>) -> String {
@@ -168,49 +163,36 @@ impl<'p> Cut<'p> {
 
     /// What is said, when: the words of each transcript, wherever the recording it was made
     /// from sounds; and when no transcript says anything, the captions on the timeline.
-    fn words(&self, all: &[Placement<'p>]) -> Vec<Word<'p>> {
+    fn words(&self, root: &str) -> Vec<Word> {
         let mut out: Vec<Word> = Vec::new();
         let mut heard: BTreeMap<&str, Vec<kuma_overlay::Cue>> = BTreeMap::new();
-        for p in &self.sounds {
+        for p in self.sounds.iter().filter(|p| p.clip.speed > 0.0) {
             let bin = p.clip.bin.as_str();
             let cues = heard.entry(bin).or_insert_with(|| transcript(&self.captions, bin));
-            if p.clip.speed < 0.0 {
-                continue;
-            }
             out.extend(cues.iter().filter_map(|c| {
                 let (start, end) = p.map(c.start, c.end)?;
                 // A sliver of a word at an edge is not that word said.
-                (end - start > 0.4 * (c.end - c.start) * p.scale).then(|| Word { start, end, text: c.text.trim().to_string(), bin, gain: p.gain })
+                (end - start > 0.4 * (c.end - c.start) * p.scale).then(|| Word { start, end, text: c.text.trim().to_string(), bin: bin.to_string(), gain: p.gain })
             }));
         }
         if out.is_empty() {
-            let shown: Vec<Placement> = all.iter().filter(|p| self.captions.contains_key(p.entry())).cloned().collect();
-            for s in subtitles_on(&shown, &self.captions, Some(1)) {
-                let bin = shown.iter().find(|p| p.clip.id == s.clip).map_or("", |p| p.clip.bin.as_str());
-                out.push(Word { start: s.start, end: s.end, text: s.text, bin, gain: 1.0 });
-            }
+            let shown = subtitles_on(&overlay_placements(self.project, root), &self.captions, Some(1));
+            out.extend(shown.into_iter().map(|s| Word { start: s.start, end: s.end, text: s.text, bin: s.entry, gain: 1.0 }));
         }
         out.sort_by(|a, b| a.start.total_cmp(&b.start));
         out
     }
 }
 
-/// The source second a placement plays at `t` of the root.
-fn source_at(p: &Placement, t: f64) -> f64 {
-    (t - p.shift) / p.scale
-}
-
 /// Whether `b` goes on, at `t`, with the source `a` was playing.
 fn plays_on(a: &Placement, b: &Placement, t: f64) -> bool {
-    a.clip.bin == b.clip.bin && a.clip.speed > 0.0 && b.clip.speed > 0.0 && (source_at(a, t) - source_at(b, t)).abs() < 0.08
+    a.clip.bin == b.clip.bin && a.source_at(t).zip(b.source_at(t)).is_some_and(|(x, y)| (x - y).abs() < 0.08)
 }
 
-/// The cues transcribed from `bin`, in its own seconds: `transcribe` names their entries
-/// `<bin>-subs`, `<bin>-subs-2`… Two transcripts of one recording do not say it twice.
+/// The cues transcribed from `bin`, in its own seconds. Two transcripts of one recording do
+/// not say it twice.
 fn transcript(captions: &BTreeMap<String, Captions>, bin: &str) -> Vec<kuma_overlay::Cue> {
-    let base = format!("{bin}-subs");
-    let ours = |id: &str| id.strip_prefix(&base).is_some_and(|rest| rest.is_empty() || rest.strip_prefix('-').is_some_and(|n| n.parse::<u32>().is_ok()));
-    let mut cues: Vec<kuma_overlay::Cue> = captions.iter().filter(|(id, _)| ours(id)).flat_map(|(_, c)| c.cues.iter().cloned()).collect();
+    let mut cues: Vec<kuma_overlay::Cue> = captions.iter().filter(|(id, _)| is_transcript_of(id, bin)).flat_map(|(_, c)| c.cues.iter().cloned()).collect();
     cues.sort_by(|a, b| a.start.total_cmp(&b.start));
     let mut out: Vec<kuma_overlay::Cue> = Vec::new();
     for c in cues {
@@ -222,14 +204,13 @@ fn transcript(captions: &BTreeMap<String, Captions>, bin: &str) -> Vec<kuma_over
 }
 
 /// The words an overlay shows: its text vars, less those that name a file or a font.
-fn shown_text(m: &kuma_core::OverlayManifest, vars: &serde_json::Map<String, Value>) -> String {
-    let vars = m.resolve_vars(vars);
-    let said = m.vars.iter().filter(|(_, v)| matches!(v.ty, VarType::String | VarType::Text)).filter_map(|(k, _)| vars.get(k)?.as_str());
-    said.map(str::trim).filter(|s| s.chars().any(char::is_alphanumeric) && !names_a_file(s)).collect::<Vec<_>>().join(" / ").replace('\n', " ")
+fn overlay_text(m: &kuma_core::OverlayManifest, vars: &serde_json::Map<String, Value>) -> String {
+    let shown = kuma_overlay::lint::shown_text(m, &m.resolve_vars(vars));
+    shown.iter().map(|(_, s)| s.trim()).filter(|s| s.chars().any(char::is_alphanumeric) && !names_a_file(s)).collect::<Vec<_>>().join(" / ").replace('\n', " ")
 }
 
 fn names_a_file(s: &str) -> bool {
-    !s.contains(' ') && (s.contains("://") || s.contains('/') || Path::new(s).extension().is_some_and(|e| (2..=4).contains(&e.len()) && e.to_string_lossy().chars().all(|c| c.is_ascii_alphanumeric())) || s.starts_with('#'))
+    !s.contains(' ') && (s.contains('/') || Path::new(s).extension().is_some_and(|e| (2..=4).contains(&e.len()) && e.to_string_lossy().chars().all(|c| c.is_ascii_alphanumeric())) || s.starts_with('#'))
 }
 
 /// Shots of a few frames where the clip beside them was cut a little too long or too short,
@@ -244,10 +225,10 @@ fn stray_frames(cut: &Cut, shots: &[(f64, f64)], edits: &[f64]) -> Vec<Finding> 
         .filter(|(_, (a, b))| edit(*a) != edit(*b))
         .filter_map(|(_, &(a, b))| {
             let p = cut.on_top((a + b) / 2.0)?;
-            let at = if edit(a) { "start" } else { "end" };
+            let (at, cut_at) = if edit(a) { ("start", b) } else { ("end", a) };
             let n = ((b - a) / f).round();
             let weight = if n < 5.5 { Weight::Problem } else { Weight::Look };
-            Some(finding(a, weight, "stray_frames", format!("{n} frame{} of another shot at the {at} of `{}`: its source cuts at {:.2} s", if n == 1.0 { "" } else { "s" }, cut.name(p), source_at(p, if at == "start" { b } else { a })), &[p]))
+            Some(finding(a, weight, "stray_frames", format!("{n} frame{} of another shot at the {at} of `{}`{}", if n == 1.0 { "" } else { "s" }, cut.name(p), p.source_at(cut_at).map_or(String::new(), |s| format!(": its source cuts at {s:.2} s"))), &[p]))
         })
         .collect()
 }
@@ -310,13 +291,13 @@ fn held(cut: &Cut, looks: &[Look], shots: &[(usize, usize)], time: &dyn Fn(usize
 /// Overlays that run a little past the shot they belong to, or start a little before it.
 fn spills(cut: &Cut, edits: &[f64]) -> Vec<Finding> {
     let mut out = Vec::new();
-    for p in &cut.overlays {
+    for p in cut.overlays.iter().map(|o| &o.place) {
         let long = p.to - p.from;
         let slight = |d: f64| d > 2.5 * cut.frame() && d < 1.0 && d < 0.35 * long;
-        if let Some(e) = edits.iter().rev().find(|&&e| e < p.to - cut.frame() / 2.0).filter(|&&e| slight(p.to - e) && e > p.from) {
+        if let Some(e) = edits.iter().rev().find(|&&e| e < p.to - cut.frame() / 2.0).filter(|&&e| slight(p.to - e)) {
             out.push(finding(*e, Weight::Look, "overlay_past_cut", format!("`{}` stays {:.2} s into the next shot", cut.name(p), p.to - e), &[p]));
         }
-        if let Some(e) = edits.iter().find(|&&e| e > p.from + cut.frame() / 2.0).filter(|&&e| slight(e - p.from) && e < p.to) {
+        if let Some(e) = edits.iter().find(|&&e| e > p.from + cut.frame() / 2.0).filter(|&&e| slight(e - p.from)) {
             out.push(finding(p.from, Weight::Look, "overlay_before_cut", format!("`{}` appears {:.2} s before its shot", cut.name(p), e - p.from), &[p]));
         }
     }
@@ -331,33 +312,31 @@ fn reading_time(text: &str) -> f64 {
 }
 
 fn unreadable(cut: &Cut) -> Vec<Finding> {
-    // Half of it read is a glance that got the main line; less is a flash.
-    let late = |w: &Written| 0.6 * reading_time(&w.text) - (w.place.to - w.place.from);
-    cut.written
-        .iter()
-        .filter(|w| late(w) > 0.0)
+    cut.written()
+        // Half of it read is a glance that got the main line; less is a flash.
+        .filter(|w| w.place.to - w.place.from < 0.6 * reading_time(&w.text))
         .map(|w| finding(w.place.from, Weight::Look, "short_text", format!("“{}” is up {:.1} s and takes about {:.1} s to read", clip_text(&w.text, 70), w.place.to - w.place.from, reading_time(&w.text)), &[&w.place]))
         .collect()
 }
 
-/// Two texts drawn over each other: `boxes` says where each overlay clip draws at a time.
-fn stacked(cut: &Cut, drawn: &dyn Fn(&Placement, f64) -> Option<[f64; 4]>) -> Vec<Finding> {
+/// Two texts drawn over each other. `drawn` says where overlay clips draw, each at a time,
+/// all asked at once since each answer is an image to read.
+fn stacked(cut: &Cut, drawn: &dyn Fn(&[(&Placement, f64)]) -> Vec<Option<[f64; 4]>>) -> Vec<Finding> {
+    let written: Vec<&Overlay> = cut.written().collect();
+    let span = |a: &Overlay, b: &Overlay| (a.place.from.max(b.place.from), a.place.to.min(b.place.to));
+    let pairs = written.iter().enumerate().flat_map(|(i, a)| written[i + 1..].iter().map(move |b| (*a, *b)));
+    let together: Vec<(&Overlay, &Overlay)> = pairs.filter(|(a, b)| span(a, b).1 - span(a, b).0 >= 0.3).collect();
+    let asked: Vec<(&Placement, f64)> = together.iter().flat_map(|(a, b)| [a, b].map(|o| (&o.place, (span(a, b).0 + span(a, b).1) / 2.0))).collect();
     let mut out = Vec::new();
-    for (i, a) in cut.written.iter().enumerate() {
-        for b in &cut.written[i + 1..] {
-            let (from, to) = (a.place.from.max(b.place.from), a.place.to.min(b.place.to));
-            if to - from < 0.3 {
-                continue;
-            }
-            let t = (from + to) / 2.0;
-            let (Some(x), Some(y)) = (drawn(&a.place, t), drawn(&b.place, t)) else { continue };
-            let area = |r: [f64; 4]| (r[2] - r[0]).max(0.0) * (r[3] - r[1]).max(0.0);
-            let both = [x[0].max(y[0]), x[1].max(y[1]), x[2].min(y[2]), x[3].min(y[3])];
-            // One that fills the frame is a backdrop to the other.
-            let small = area(x).min(area(y));
-            if small > 0.0 && area(x).max(area(y)) < 0.6 && both[2] > both[0] && both[3] > both[1] && area(both) > 0.15 * small {
-                out.push(finding(from, Weight::Problem, "text_over_text", format!("“{}” and “{}” are drawn over each other for {:.1} s", clip_text(&a.text, 40), clip_text(&b.text, 40), to - from), &[&a.place, &b.place]));
-            }
+    for ((a, b), boxes) in together.iter().zip(drawn(&asked).chunks(2)) {
+        let &[Some(x), Some(y)] = boxes else { continue };
+        let area = |r: [f64; 4]| (r[2] - r[0]).max(0.0) * (r[3] - r[1]).max(0.0);
+        let both = [x[0].max(y[0]), x[1].max(y[1]), x[2].min(y[2]), x[3].min(y[3])];
+        // One that fills the frame is a backdrop to the other.
+        let small = area(x).min(area(y));
+        if small > 0.0 && area(x).max(area(y)) < 0.6 && both[2] > both[0] && both[3] > both[1] && area(both) > 0.15 * small {
+            let (from, to) = span(a, b);
+            out.push(finding(from, Weight::Problem, "text_over_text", format!("“{}” and “{}” are drawn over each other for {:.1} s", clip_text(&a.text, 40), clip_text(&b.text, 40), to - from), &[&a.place, &b.place]));
         }
     }
     out
@@ -366,23 +345,23 @@ fn stacked(cut: &Cut, drawn: &dyn Fn(&Placement, f64) -> Option<[f64; 4]>) -> Ve
 /// The same stretch of the same file shown twice: one finding a clip, naming every time it
 /// was seen before.
 fn repeats(cut: &Cut) -> Vec<Finding> {
-    let mut films: Vec<&Placement> = cut.pictures.iter().filter(|p| p.clip.speed > 0.0 && cut.project.item(p.clip).is_some_and(|i| matches!(i.source, BinSource::File { kind: MediaKind::Video, .. }))).collect();
-    films.sort_by(|a, b| a.from.total_cmp(&b.from));
-    let span = |p: &Placement| (source_at(p, p.from), source_at(p, p.to));
+    // Each with the stretch of its file it shows.
+    let span = |p: &Placement| p.source_at(p.from).zip(p.source_at(p.to));
+    let mut films: Vec<(&Placement, (f64, f64))> = cut.pictures.iter().filter(|p| cut.project.item(p.clip).is_some_and(|i| matches!(i.source, BinSource::File { kind: MediaKind::Video, .. }))).filter_map(|p| Some((p, span(p)?))).collect();
+    films.sort_by(|a, b| a.0.from.total_cmp(&b.0.from));
     let mut out = Vec::new();
-    for (i, again) in films.iter().enumerate() {
-        let y = span(again);
+    for (i, &(again, y)) in films.iter().enumerate() {
         let before: Vec<(&Placement, f64)> = films[..i]
             .iter()
             // Shown at once is a picture over its own blurred copy, not a repeat.
-            .filter(|a| a.clip.bin == again.clip.bin && a.to <= again.from + cut.frame() / 2.0)
-            .map(|a| (*a, span(a).1.min(y.1) - span(a).0.max(y.0)))
+            .filter(|(a, _)| a.clip.bin == again.clip.bin && a.to <= again.from + cut.frame() / 2.0)
+            .map(|&(a, x)| (a, x.1.min(y.1) - x.0.max(y.0)))
             .filter(|(_, same)| *same > 0.4)
             .collect();
         let most = before.iter().map(|b| b.1).fold(0.0, f64::max);
         if most > 0.0 {
             let at: Vec<String> = before.iter().map(|(a, _)| clock(a.from)).collect();
-            let clips: Vec<&Placement> = std::iter::once(*again).chain(before.iter().map(|b| b.0)).collect();
+            let clips: Vec<&Placement> = std::iter::once(again).chain(before.iter().map(|b| b.0)).collect();
             out.push(finding(again.from, Weight::Problem, "repeated_shot", format!("{most:.1} s of `{}` already shown at {}", cut.name(again), at.join(", ")), &clips));
         }
     }
@@ -409,9 +388,8 @@ fn eased(p: &Placement, end: bool) -> bool {
 /// Edges that fall inside a word, and sounds stopped while they still ring.
 fn cut_sound(cut: &Cut, peaks: &BTreeMap<&str, Peaks>) -> Vec<Finding> {
     let mut out = Vec::new();
-    for p in cut.sounds.iter().filter(|p| p.clip.speed > 0.0) {
-        let Some(wave) = peaks.get(p.clip.bin.as_str()) else { continue };
-        let (first, last) = (source_at(p, p.from), source_at(p, p.to));
+    for p in &cut.sounds {
+        let (Some(wave), Some(first), Some(last)) = (peaks.get(p.clip.bin.as_str()), p.source_at(p.from), p.source_at(p.to)) else { continue };
         let top = loudest(wave, first, last);
         if top * p.gain < 0.02 {
             continue;
@@ -429,7 +407,7 @@ fn cut_sound(cut: &Cut, peaks: &BTreeMap<&str, Peaks>) -> Vec<Finding> {
             } else if end && cues.is_empty() && p.track.kind == TrackKind::Audio {
                 // An effect or a cue stopped dead: loud up to the cut, and loud after it.
                 let left = wave.len() as f64 / f64::from(PEAK_RATE) - s;
-                if left > 0.15 && loud(s - 0.06, s) && loudest(wave, s, s + 0.1) >= 0.2 * top {
+                if left > 0.15 && loud(s - 0.06, s) && loud(s, s + 0.1) {
                     out.push(finding(t, Weight::Look, "cut_sound", format!("`{}` stops dead with {left:.1} s of it left and no fade", cut.name(p)), &[p]));
                 }
             }
@@ -446,7 +424,7 @@ fn late_sounds(cut: &Cut, peaks: &BTreeMap<&str, Peaks>) -> Vec<Finding> {
         .iter()
         .filter_map(|p| {
             let wave = peaks.get(p.clip.bin.as_str())?;
-            let (first, last) = (source_at(p, p.from), source_at(p, p.to));
+            let (first, last) = (p.source_at(p.from)?, p.source_at(p.to)?);
             let top = loudest(wave, first, last);
             let hit = (0..((last - first) * f64::from(PEAK_RATE)) as usize).map(|i| first + i as f64 / f64::from(PEAK_RATE)).find(|&s| loudest(wave, s, s + 0.01) >= 0.5 * top)?;
             let wait = (hit - first) * p.scale;
@@ -467,14 +445,14 @@ impl<'p> Cut<'p> {
 /// sound is a choice made once for a video.
 fn silent_overlays(cut: &Cut) -> Vec<Finding> {
     let effects = cut.effects();
-    let mute: Vec<&Placement> = cut.overlays.iter().filter(|o| !effects.iter().any(|s| s.from > o.from - 0.4 && s.from < o.from + 1.0)).collect();
+    let mute: Vec<&Placement> = cut.overlays.iter().map(|o| &o.place).filter(|o| !effects.iter().any(|s| s.from > o.from - 0.4 && s.from < o.from + 1.0)).collect();
     // None has one: the video does without.
     if mute.is_empty() || mute.len() == cut.overlays.len() {
         return Vec::new();
     }
     let at: Vec<String> = mute.iter().map(|p| format!("{} `{}`", clock(p.from), cut.name(p))).collect();
     let what = format!("{} of {} overlays appear with no sound effect: {}{}", mute.len(), cut.overlays.len(), at.iter().take(40).cloned().collect::<Vec<_>>().join(", "), if at.len() > 40 { "…" } else { "" });
-    vec![Finding { t: secs(mute[0].from), weight: Weight::Look, kind: "silent_overlays", what, clips: Vec::new() }]
+    vec![finding(mute[0].from, Weight::Look, "silent_overlays", what, &[])]
 }
 
 /// Two recordings speaking at once, neither of them low enough to be a background.
@@ -485,7 +463,7 @@ fn two_voices(words: &[Word]) -> Vec<Finding> {
         let over = words[i + 1..].iter().take_while(|b| b.start < a.end).find(|b| b.bin != a.bin && a.end.min(b.end) - b.start > 0.12 && a.gain.min(b.gain) > 0.4 * a.gain.max(b.gain));
         if let Some(b) = over {
             if b.start - last > 3.0 {
-                out.push(Finding { t: secs(b.start), weight: Weight::Problem, kind: "two_voices", what: format!("`{}` (“{}”) and `{}` (“{}”) speak at once", a.bin, a.text, b.bin, b.text), clips: Vec::new() });
+                out.push(finding(b.start, Weight::Problem, "two_voices", format!("`{}` (“{}”) and `{}` (“{}”) speak at once", a.bin, a.text, b.bin, b.text), &[]));
             }
             last = b.start;
         }
@@ -515,7 +493,8 @@ fn picks(a: usize, b: usize, fps: f64) -> Vec<usize> {
     (0..=n).map(|i| first + (last - first) * i / n).collect()
 }
 
-/// The cut's video: `req.video`, or rendered at half size into `dir` unless it is there.
+/// The cut rendered at half size, unless its folder holds that video already: the folder,
+/// the video and the bakes it was made with.
 fn render(state: &AppState, project: &Project, sequence: &str, frames: (i64, i64), progress: &dyn Fn(u8, &str), cancel: &AtomicBool) -> anyhow::Result<(PathBuf, PathBuf, Bakes)> {
     let within: Vec<f64> = (frames.0..=frames.1).map(|f| project.fps.secs(f)).collect();
     let (bakes, _) = bake_for(state, project, sequence, OverlayScope::All, Some(&within), &|p, m| progress((u16::from(p) * 2 / 5) as u8, m), Some(cancel))?;
@@ -523,30 +502,27 @@ fn render(state: &AppState, project: &Project, sequence: &str, frames: (i64, i64
     opts.bakes = bakes.clone();
     opts.unbaked = UnbakedPolicy::Skip;
     opts.sequence = Some(sequence.to_string());
-    let half = |v: u32| (v / 2).next_multiple_of(2).max(2);
-    opts.size = Some((half(project.width), half(project.height)));
+    opts.size = Some(crate::proxies::target(project));
     let xml = compile_xml(project, &opts)?;
     let dir = state.config.reviews_dir().join(hash_str(&format!("{xml}{frames:?}")));
     std::fs::create_dir_all(&dir)?;
     let video = dir.join("cut.mp4");
-    if !video.is_file() {
+    publish(&dir, &video, &|part| {
         in_render_lane(state, cancel, progress, || {
             let mlt = tempfile::Builder::new().prefix(".tmp-").suffix(".mlt").tempfile_in(&dir)?;
             std::fs::write(mlt.path(), &xml)?;
-            let part = tempfile::Builder::new().prefix(".tmp-").suffix(".mp4").tempfile_in(&dir)?;
             let job = RenderJob {
                 mlt_file: mlt.path().to_path_buf(),
-                output: part.path().to_path_buf(),
+                output: part.to_path_buf(),
                 preset: kuma_mlt::presets::find("draft").ok_or_else(|| anyhow::anyhow!("no `draft` preset"))?,
                 range: Some(frames),
                 tuning: Default::default(),
                 extra: vec![("ar".to_string(), project.sample_rate.to_string())],
             };
             kuma_mlt::render(&job, cancel, |p| progress((40 + u16::from(p.percent) * 2 / 5) as u8, &format!("rendering the cut: frame {}", p.frame)))?;
-            part.persist(&video)?;
             Ok(())
-        })?;
-    }
+        })
+    })?;
     Ok((dir, video, bakes))
 }
 
@@ -580,21 +556,29 @@ pub fn review(state: &AppState, req: &ReviewRequest, progress: &dyn Fn(u8, &str)
 
     progress(80, "watching the cut");
     let all = frames.len().max(1) as usize;
-    let looks = watch::watch(&video, cancel, &|n| progress((80 + 8 * n.min(all) / all) as u8, &format!("watching the cut: frame {n}"))).map_err(|e| anyhow::anyhow!(e))?;
+    let (looks, sound) = std::thread::scope(|s| {
+        let sound = s.spawn(|| kuma_overlay::loudness::measure(&video, None, kuma_overlay::loudness::Quiet { db: -45.0, min: 0.6 }, cancel, &|_| {}));
+        let looks = watch::watch(&video, cancel, &|n| progress((80 + 8 * n.min(all) / all) as u8, &format!("watching the cut: frame {n}")));
+        (looks, sound.join().expect("the sound's thread"))
+    });
+    let looks = looks.map_err(|e| anyhow::anyhow!(e))?;
     let time = |i: usize| offset + i as f64 / rate;
     let starts = watch::shots(&looks);
     let shots: Vec<(usize, usize)> = starts.iter().enumerate().map(|(i, &a)| (a, starts.get(i + 1).copied().unwrap_or(looks.len()))).collect();
     let spans: Vec<(f64, f64)> = shots.iter().map(|&(a, b)| (time(a), time(b))).collect();
 
     progress(88, "listening to the sources");
-    let placed = placements(&project, &root);
-    let cut = Cut::of(state, &project, &root, (from, to));
+    let mut manifests: HashMap<&str, Option<kuma_core::OverlayManifest>> = HashMap::new();
+    let mut text = |p: &Placement| match project.bin.get(&p.clip.bin).map(|i| &i.source) {
+        Some(BinSource::Overlay { overlay, vars }) => manifests.entry(overlay).or_insert_with(|| crate::overlays::resolve(state, overlay).map(|r| r.manifest).ok()).as_ref().map(|m| overlay_text(m, vars)).unwrap_or_default(),
+        _ => String::new(),
+    };
+    let cut = Cut::of(&project, &root, (from, to), captions_by_entry(state, &project).0, &mut text);
     let peaks = waveforms(state, &cut, cancel, &mut warnings)?;
-    let words = cut.words(&placed);
+    let words = cut.words(&root);
     if words.is_empty() {
         warnings.push("nothing says what is spoken: `transcribe` the voice and review again to have the words beside the shots, and cuts inside words found".into());
     }
-    let sound = kuma_overlay::loudness::measure(&video, None, kuma_overlay::loudness::Quiet { db: -45.0, min: 0.6 }, cancel, &|_| {}).map_err(|e| anyhow::anyhow!(e));
 
     progress(92, "checking");
     let edits = cut.edits();
@@ -603,16 +587,23 @@ pub fn review(state: &AppState, req: &ReviewRequest, progress: &dyn Fn(u8, &str)
     findings.extend(held(&cut, &looks, &shots, &time));
     findings.extend(spills(&cut, &edits));
     findings.extend(unreadable(&cut));
-    findings.extend(stacked(&cut, &|p, t| drawn_at(&project, &bakes, p, t)));
+    findings.extend(stacked(&cut, &|asked| drawn_at(&project, &bakes, asked, cancel)));
     findings.extend(repeats(&cut));
     findings.extend(cut_sound(&cut, &peaks));
     findings.extend(late_sounds(&cut, &peaks));
     findings.extend(silent_overlays(&cut));
     findings.extend(two_voices(&words));
-    if let Ok(m) = &sound {
-        let last = time(looks.len());
-        findings.extend(m.silences.iter().map(|&(a, b)| (a + offset, b + offset)).filter(|&(a, b)| a > from + 0.1 && b < last - 0.1).map(|(a, b)| Finding { t: secs(a), weight: Weight::Look, kind: "silence", what: format!("no sound for {:.1} s", b - a), clips: Vec::new() }));
-    }
+    let loud = match &sound {
+        Ok(m) => {
+            let last = time(looks.len());
+            findings.extend(m.silences.iter().map(|&(a, b)| (a + offset, b + offset)).filter(|&(a, b)| a > from + 0.1 && b < last - 0.1).map(|(a, b)| finding(a, Weight::Look, "silence", format!("no sound for {:.1} s", b - a), &[])));
+            Some((m.scan.integrated.and_then(db), db(m.scan.true_peak)))
+        }
+        Err(e) => {
+            warnings.push(format!("the sound was not measured: {e}"));
+            None
+        }
+    };
     findings.retain(|f| f.t >= from - 0.05 && f.t < to);
     findings.sort_by(|a, b| a.weight.cmp(&b.weight).then(a.t.total_cmp(&b.t)).then(a.kind.cmp(b.kind)));
 
@@ -627,10 +618,6 @@ pub fn review(state: &AppState, req: &ReviewRequest, progress: &dyn Fn(u8, &str)
 
     let sheet_of = |i: usize| picked.partition_point(|&p| p < i) / grid.holds() + 1;
     let rows: Vec<Row> = shots.iter().zip(&spans).map(|(&(a, _), &(t, end))| Row { sheet: sheet_of(a).min(sheets.len()), t, end }).collect();
-    let loud = sound.as_ref().ok().map(|m| (m.scan.integrated.and_then(db), db(m.scan.true_peak)));
-    if let Err(e) = &sound {
-        warnings.push(format!("the sound was not measured: {e:#}"));
-    }
     let report = dir.join("report.md");
     let text = Report { cut: &cut, root: &root, from, to, rows: &rows, words: &words, findings: &findings, sheets: &sheets, loud, warnings: &warnings }.write();
     crate::jobs::write_atomic(&report, text.as_bytes())?;
@@ -653,48 +640,30 @@ pub fn review(state: &AppState, req: &ReviewRequest, progress: &dyn Fn(u8, &str)
     }))
 }
 
-/// How far into an overlay clip `t` of the root is, in the clip's own seconds: from its
-/// start in its sequence, which a clip placing that sequence may cut off.
-fn clip_second(p: &Placement, t: f64) -> f64 {
-    let rate = (p.scale * p.clip.speed).abs();
-    // `shift` is where the overlay's time 0 falls: the end of a clip played backwards.
-    let start = if p.clip.speed > 0.0 { p.shift } else { p.shift - rate * p.clip.duration() };
-    (t - start) / rate
-}
-
-/// Where an overlay clip draws at `t` of the root, read off its bake.
-fn drawn_at(project: &Project, bakes: &Bakes, p: &Placement, t: f64) -> Option<[f64; 4]> {
-    let bake = bakes.get(&p.clip.id)?;
-    let name = bake.resource.to_string_lossy();
+/// Where overlay clips draw at times of the root, read off their bakes: each frame once,
+/// though a title that stays up is asked about beside every other.
+fn drawn_at(project: &Project, bakes: &Bakes, asked: &[(&Placement, f64)], cancel: &AtomicBool) -> Vec<Option<[f64; 4]>> {
     // A bake has the clip's speed in it: its frames are the clip's, one for one.
-    let frame = (project.fps.frame(clip_second(p, t)) + 1).clamp(1, project.fps.length(p.clip.duration()));
-    watch::drawn(Path::new(&name.replace("%06d", &format!("{frame:06}")))).ok().flatten()
+    let file = |(p, t): &(&Placement, f64)| Some(bakes.get(&p.clip.id)?.frame(project.fps.frame(p.clip_time(*t)).clamp(0, project.fps.clip_frames(p.clip.start, p.clip.end).len() - 1)));
+    let files: Vec<Option<PathBuf>> = asked.iter().map(file).collect();
+    let each: Vec<&PathBuf> = files.iter().flatten().collect::<BTreeSet<_>>().into_iter().collect();
+    // Nothing when cancelled: the review stops at its next step.
+    let boxes = side_by_side(&each, cancel, |f| watch::drawn(f)).unwrap_or_default();
+    let drawn: HashMap<&PathBuf, Option<[f64; 4]>> = each.into_iter().zip(boxes).collect();
+    files.iter().map(|f| *drawn.get(f.as_ref()?)?).collect()
 }
 
-/// The waveform of every file that sounds, a few read at once. One that will not read is a
-/// warning, and its cuts go unchecked.
+/// The waveform of every file that sounds. One that will not read is a warning, and its cuts
+/// go unchecked.
 fn waveforms<'p>(state: &AppState, cut: &Cut<'p>, cancel: &AtomicBool, warnings: &mut Vec<String>) -> anyhow::Result<BTreeMap<&'p str, Peaks>> {
-    let bins: Vec<&str> = cut.sounds.iter().map(|p| p.clip.bin.as_str()).collect::<BTreeSet<_>>().into_iter().collect();
-    let next = AtomicUsize::new(0);
-    let read = std::thread::scope(|s| {
-        let workers: Vec<_> = (0..4.min(bins.len()))
-            .map(|_| {
-                s.spawn(|| {
-                    let mut got = Vec::new();
-                    while let Some(&bin) = bins.get(next.fetch_add(1, Ordering::SeqCst)).filter(|_| !cancel.load(Ordering::SeqCst)) {
-                        if let Some(BinSource::File { path, .. }) = cut.project.bin.get(bin).map(|i| &i.source) {
-                            got.push((bin, kuma_overlay::peaks(&resolve_path(state, Path::new(path)))));
-                        }
-                    }
-                    got
-                })
-            })
-            .collect();
-        workers.into_iter().flat_map(|w| w.join().expect("a waveform's thread")).collect::<Vec<_>>()
-    });
-    anyhow::ensure!(!cancel.load(Ordering::SeqCst), "cancelled");
+    let file = |p: &Placement<'p>| match &cut.project.item(p.clip)?.source {
+        BinSource::File { path, .. } => Some((p.clip.bin.as_str(), resolve_path(state, Path::new(path)))),
+        _ => None,
+    };
+    let files: Vec<(&str, PathBuf)> = cut.sounds.iter().filter_map(file).collect::<BTreeMap<_, _>>().into_iter().collect();
+    let read = side_by_side(&files, cancel, |(_, file)| kuma_overlay::peaks(file)).ok_or_else(|| anyhow::anyhow!("cancelled"))?;
     let mut out = BTreeMap::new();
-    for (bin, peaks) in read {
+    for ((bin, _), peaks) in files.into_iter().zip(read) {
         match peaks {
             Ok(p) => {
                 out.insert(bin, p.into_iter().map(|v| f64::from(v) / 255.0).collect());
@@ -735,7 +704,7 @@ struct Report<'a, 'p> {
     from: f64,
     to: f64,
     rows: &'a [Row],
-    words: &'a [Word<'p>],
+    words: &'a [Word],
     findings: &'a [Finding],
     sheets: &'a [PathBuf],
     /// Integrated loudness and true peak.
@@ -781,30 +750,28 @@ impl Report<'_, '_> {
             let _ = writeln!(s, "\nAlso {}: all in `findings.json`.", more.join(", "));
         }
 
+        // `kuma-mcp` finds the table by this heading, to leave a long one in the file.
         let _ = writeln!(s, "\n## Shot by shot\n\nA text in brackets was already up. Two shots of one source with seconds that follow on are cuts inside it.\n\n| At | Length | Sheet | Picture (source second) | On screen | Said |\n|---|---|---|---|---|---|");
+        let mut used: BTreeMap<String, (usize, f64)> = BTreeMap::new();
         for r in self.rows {
             let mid = (r.t + r.end) / 2.0;
             let picture = self.cut.on_top(mid).map_or("—".to_string(), |p| {
                 let name = self.cut.name(p);
-                if p.clip.speed > 0.0 && self.cut.project.item(p.clip).is_some_and(|i| i.is_timed_media()) { format!("{name} @{:.1}", source_at(p, r.t.max(p.from))) } else { name }
+                let u = used.entry(name.clone()).or_default();
+                *u = (u.0 + 1, u.1 + r.end - r.t);
+                let second = p.source_at(r.t.max(p.from)).filter(|_| self.cut.project.item(p.clip).is_some_and(|i| i.is_timed_media()));
+                second.map_or(name.clone(), |s| format!("{name} @{s:.1}"))
             });
             // Whatever starts in this shot, or is up through its middle.
             let up = |p: &Placement| p.from < r.end - 1e-6 && p.to > r.t + 1e-6 && (p.from >= r.t - 1e-6 || (p.from <= mid && mid < p.to));
             // Said in full where it appears, and by its first words while it stays.
-            let here = |w: &Written| if w.place.from >= r.t - 1e-6 { clip_text(&w.text, 90) } else { format!("({})", clip_text(&w.text, 18)) };
-            let mut screen: Vec<String> = self.cut.written.iter().filter(|w| up(&w.place)).map(here).collect();
-            screen.extend(self.cut.overlays.iter().filter(|p| up(p) && !self.cut.written.iter().any(|w| w.place.clip.id == p.clip.id)).map(|p| format!("[{}]", self.cut.name(p))));
+            let here = |w: &Overlay| if w.place.from >= r.t - 1e-6 { clip_text(&w.text, 90) } else { format!("({})", clip_text(&w.text, 18)) };
+            let mut screen: Vec<String> = self.cut.written().filter(|w| up(&w.place)).map(here).collect();
+            screen.extend(self.cut.overlays.iter().filter(|o| o.text.is_empty() && up(&o.place)).map(|o| format!("[{}]", self.cut.name(&o.place))));
             let said: Vec<&str> = self.words.iter().filter(|w| (r.t..r.end).contains(&((w.start + w.end) / 2.0))).map(|w| w.text.as_str()).collect();
             let _ = writeln!(s, "| {} | {:.1} | {} | {} | {} | {} |", clock(r.t), r.end - r.t, r.sheet, cell(&picture), cell(&screen.join(" + ")), cell(&said.join(" ")));
         }
 
-        let mut used: BTreeMap<String, (usize, f64)> = BTreeMap::new();
-        for r in self.rows {
-            if let Some(p) = self.cut.on_top((r.t + r.end) / 2.0) {
-                let u = used.entry(self.cut.name(p)).or_default();
-                *u = (u.0 + 1, u.1 + r.end - r.t);
-            }
-        }
         let mut used: Vec<_> = used.into_iter().filter(|(_, (n, _))| *n >= 4).collect();
         used.sort_by_key(|(_, (n, _))| std::cmp::Reverse(*n));
         if !used.is_empty() {

@@ -382,7 +382,7 @@ fn rendered(root: &Path, graph: &Path, from: usize) -> Vec<i16> {
         preset: &presets::AUDIO_ONLY,
         range: None,
         tuning: Tuning { threads: Some(1), ..Tuning::default() },
-        extra: vec![("mlt_audio_format".into(), "f32le".into())],
+        extra: vec![],
     };
     kuma_mlt::render(&job, &std::sync::atomic::AtomicBool::new(false), |_| {}).expect("melt render");
     let raw = Command::new("ffmpeg").args(["-v", "error", "-i"]).arg(&wav).args(["-f", "f32le", "-"]).output().unwrap().stdout;

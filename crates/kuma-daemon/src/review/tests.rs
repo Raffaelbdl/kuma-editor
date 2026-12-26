@@ -1,6 +1,6 @@
 use super::*;
 
-/// A project of 30 fps whose clips are `(track kind, clip id, bin, start, end, in)`.
+/// A project of 30 fps: `main` plays `tracks`, beside the entries of `bin`.
 fn project(tracks: Value, bin: Value) -> Project {
     let mut entries = json!({ "main": { "name": "Main", "source": { "tracks": tracks, "markers": [] } } });
     entries.as_object_mut().unwrap().extend(bin.as_object().unwrap().clone());
@@ -23,26 +23,9 @@ fn clip(id: &str, bin: &str, start: f64, end: f64, from: f64) -> Value {
     json!({ "id": id, "bin": bin, "start": start, "end": end, "in": from })
 }
 
-/// The cut without the daemon: no overlay manifest to read, so `written` is given.
+/// The whole of `main`, the overlay clips named in `texts` having that text on them.
 fn cut<'p>(p: &'p Project, texts: &[(&str, &str)]) -> Cut<'p> {
-    let (mut pictures, mut sounds, mut overlays, mut written) = (vec![], vec![], vec![], vec![]);
-    for pl in placements(p, "main") {
-        let item = p.item(pl.clip).unwrap();
-        if item.is_overlay() {
-            if let Some((_, text)) = texts.iter().find(|(id, _)| *id == pl.clip.id) {
-                written.push(Written { place: pl.clone(), text: text.to_string() });
-            }
-            overlays.push(pl);
-            continue;
-        }
-        if item.sounds() && pl.gain > 0.0 {
-            sounds.push(pl.clone());
-        }
-        if pl.track.kind != TrackKind::Audio {
-            pictures.push(pl);
-        }
-    }
-    Cut { project: p, pictures, sounds, overlays, written, captions: BTreeMap::new() }
+    Cut::of(p, "main", (0.0, f64::INFINITY), BTreeMap::new(), &mut |pl| texts.iter().find(|(id, _)| *id == pl.clip.id).map_or(String::new(), |(_, text)| text.to_string()))
 }
 
 fn cues(words: &[(f64, f64, &str)]) -> Captions {
@@ -121,10 +104,31 @@ fn text_is_timed_against_reading_it_once() {
 fn texts_over_each_other_are_found_by_where_they_draw() {
     let p = project(json!([track("video", json!([clip("a", "one", 0.0, 9.0, 5.0)])), track("overlay", json!([clip("x", "title", 0.0, 4.0, 0.0), clip("y", "title", 2.0, 6.0, 0.0)]))]), json!({ "one": film("one", 20.0), "title": overlay() }));
     let cut = cut(&p, &[("x", "one"), ("y", "two")]);
-    let at = |y: [f64; 4]| stacked(&cut, &move |p, _| Some(if p.clip.id == "x" { [0.1, 0.1, 0.5, 0.3] } else { y }));
+    let at = |y: [f64; 4]| stacked(&cut, &move |asked| asked.iter().map(|(p, _)| Some(if p.clip.id == "x" { [0.1, 0.1, 0.5, 0.3] } else { y })).collect());
     assert_eq!(kinds(&at([0.2, 0.15, 0.6, 0.35])), [("text_over_text", 2.0)]);
     assert!(at([0.1, 0.7, 0.5, 0.9]).is_empty(), "apart");
     assert!(at([0.0, 0.0, 1.0, 1.0]).is_empty(), "a backdrop");
+}
+
+/// A bake's files are its clip's frames, the first numbered 1: blank here, then a box.
+#[test]
+fn where_a_title_draws_is_read_off_its_bake() {
+    if !kuma_overlay::media::ffprobe_available() {
+        eprintln!("ffmpeg not available; skipping");
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    for (n, filter) in [(1, "null"), (2, "drawbox=x=32:y=18:w=64:h=36:color=white@1:t=fill:replace=1")] {
+        let args = ["-f", "lavfi", "-i", &format!("color=black@0:size=320x180,format=rgba,{filter}"), "-frames:v", "1", &dir.path().join(format!("frame_{n:06}.png")).to_string_lossy()].map(String::from);
+        kuma_overlay::media::ffmpeg(&args).unwrap();
+    }
+    let p = project(json!([track("overlay", json!([clip("x", "title", 1.0, 1.0 + 2.0 / 30.0, 0.0), clip("unbaked", "title", 2.0, 3.0, 0.0)]))]), json!({ "title": overlay() }));
+    let bakes = Bakes::from([("x".to_string(), kuma_mlt::OverlayBake { resource: dir.path().join("frame_%06d.png"), is_still: false })]);
+    let places = placements(&p, "main");
+    let ask = |t: f64| (&places[0], t);
+    let second = 1.0 + 1.0 / 30.0;
+    let found = drawn_at(&p, &bakes, &[ask(second), ask(1.0), (&places[1], 2.5), ask(second)], &AtomicBool::new(false));
+    assert_eq!(found, [Some([0.1, 0.1, 0.3, 0.3]), None, None, Some([0.1, 0.1, 0.3, 0.3])]);
 }
 
 /// A nested sequence whose `in` starts it a second into its titles shows them from there,
@@ -138,7 +142,7 @@ fn a_title_cut_at_its_start_is_looked_at_where_it_plays() {
     assert_eq!(found.iter().map(|p| (p.clip.id.as_str(), p.from, p.to)).collect::<Vec<_>>(), [("plain", 10.0, 12.0), ("quick", 10.0, 12.0), ("back", 10.0, 12.0)]);
     for p in &found {
         for (t, second) in [(10.0, 1.0), (11.0, 3.0), (12.0, 5.0)] {
-            assert!((clip_second(p, t) - second).abs() < 1e-9, "`{}` at {t}: {}", p.clip.id, clip_second(p, t));
+            assert!((p.clip_time(t) - second).abs() < 1e-9, "`{}` at {t}: {}", p.clip.id, p.clip_time(t));
         }
     }
 }
@@ -173,22 +177,23 @@ fn a_sound_effect_is_checked_for_its_attack_and_its_tail() {
 
 #[test]
 fn two_recordings_speaking_at_once_are_one_finding_a_stretch() {
-    let w = |start: f64, bin: &'static str, gain: f64| Word { start, end: start + 0.4, text: "mot".into(), bin, gain };
+    let w = |start: f64, bin: &str, gain: f64| Word { start, end: start + 0.4, text: "mot".into(), bin: bin.into(), gain };
     assert_eq!(kinds(&two_voices(&[w(1.0, "mic", 1.0), w(1.1, "cam", 1.0), w(1.6, "mic", 1.0), w(1.7, "cam", 1.0)])), [("two_voices", 1.1)]);
     assert!(two_voices(&[w(1.0, "mic", 1.0), w(1.1, "extract", 0.2)]).is_empty(), "a bed under the voice");
 }
 
-/// Two transcripts of one recording (`voice-subs`, `voice-subs-2`) are its words once, and
+/// Two transcripts of one recording (`voice-subs`, `voice-subs-2`) are its words once, a
+/// piece of a split one (`voice-subs-3-1`) is among them, and
 /// another recording's whose id starts the same are not its words.
 #[test]
 fn a_recording_is_transcribed_by_its_own_entries() {
-    let words = |w: &[(f64, f64, &str)]| cues(w);
     let all = BTreeMap::from([
-        ("voice-subs".to_string(), words(&[(0.0, 0.5, "un"), (0.6, 1.0, "deux")])),
-        ("voice-subs-2".to_string(), words(&[(0.0, 0.5, "un"), (0.6, 1.0, "deux"), (1.1, 1.5, "trois")])),
-        ("voice2-subs".to_string(), words(&[(0.0, 9.0, "autre")])),
+        ("voice-subs".to_string(), cues(&[(0.0, 0.5, "un"), (0.6, 1.0, "deux")])),
+        ("voice-subs-2".to_string(), cues(&[(0.0, 0.5, "un"), (0.6, 1.0, "deux"), (1.1, 1.5, "trois")])),
+        ("voice-subs-3-1".to_string(), cues(&[(2.0, 2.5, "quatre")])),
+        ("voice2-subs".to_string(), cues(&[(0.0, 9.0, "autre")])),
     ]);
-    assert_eq!(transcript(&all, "voice").iter().map(|c| c.text.as_str()).collect::<Vec<_>>(), ["un", "deux", "trois"]);
+    assert_eq!(transcript(&all, "voice").iter().map(|c| c.text.as_str()).collect::<Vec<_>>(), ["un", "deux", "trois", "quatre"]);
 }
 
 #[test]

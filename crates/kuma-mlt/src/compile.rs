@@ -58,6 +58,14 @@ pub struct OverlayBake {
     pub is_still: bool,
 }
 
+impl OverlayBake {
+    /// The file of the clip's frame `n`, counted from 0; a still has the one. Files are
+    /// numbered from 1, as `begin` tells MLT.
+    pub fn frame(&self, n: i64) -> PathBuf {
+        PathBuf::from(self.resource.to_string_lossy().replace("%06d", &format!("{:06}", n + 1)))
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum UnbakedPolicy {
     /// Leave the overlay out (preview: it's live DOM instead).

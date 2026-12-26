@@ -127,6 +127,22 @@ fn texts_over_each_other_are_found_by_where_they_draw() {
     assert!(at([0.0, 0.0, 1.0, 1.0]).is_empty(), "a backdrop");
 }
 
+/// A nested sequence whose `in` starts it a second into its titles shows them from there,
+/// whatever its speed and theirs, and played backwards too.
+#[test]
+fn a_title_cut_at_its_start_is_looked_at_where_it_plays() {
+    let title = |id: &str, speed: f64| json!({ "id": id, "bin": "title", "start": 0.0, "end": 6.0, "speed": speed });
+    let part = json!({ "name": "Part", "source": { "tracks": [track("overlay", json!([title("plain", 1.0)])), { "id": "t2", "kind": "overlay", "clips": [title("quick", 2.0)] }, { "id": "t3", "kind": "overlay", "clips": [title("back", -2.0)] }] } });
+    let p = project(json!([track("video", json!([{ "id": "n", "bin": "part", "start": 10.0, "end": 12.0, "in": 1.0, "speed": 2.0 }]))]), json!({ "part": part, "title": overlay() }));
+    let found = placements(&p, "main");
+    assert_eq!(found.iter().map(|p| (p.clip.id.as_str(), p.from, p.to)).collect::<Vec<_>>(), [("plain", 10.0, 12.0), ("quick", 10.0, 12.0), ("back", 10.0, 12.0)]);
+    for p in &found {
+        for (t, second) in [(10.0, 1.0), (11.0, 3.0), (12.0, 5.0)] {
+            assert!((clip_second(p, t) - second).abs() < 1e-9, "`{}` at {t}: {}", p.clip.id, clip_second(p, t));
+        }
+    }
+}
+
 /// An edge inside a word that sounds on both sides of it; not one in the pause beside it,
 /// nor one the next clip carries on from.
 #[test]

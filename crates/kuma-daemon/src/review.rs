@@ -653,13 +653,21 @@ pub fn review(state: &AppState, req: &ReviewRequest, progress: &dyn Fn(u8, &str)
     }))
 }
 
+/// How far into an overlay clip `t` of the root is, in the clip's own seconds: from its
+/// start in its sequence, which a clip placing that sequence may cut off.
+fn clip_second(p: &Placement, t: f64) -> f64 {
+    let rate = (p.scale * p.clip.speed).abs();
+    // `shift` is where the overlay's time 0 falls: the end of a clip played backwards.
+    let start = if p.clip.speed > 0.0 { p.shift } else { p.shift - rate * p.clip.duration() };
+    (t - start) / rate
+}
+
 /// Where an overlay clip draws at `t` of the root, read off its bake.
 fn drawn_at(project: &Project, bakes: &Bakes, p: &Placement, t: f64) -> Option<[f64; 4]> {
     let bake = bakes.get(&p.clip.id)?;
     let name = bake.resource.to_string_lossy();
     // A bake has the clip's speed in it: its frames are the clip's, one for one.
-    let into = (t - p.from) / p.scale.abs() / p.clip.speed.abs();
-    let frame = (project.fps.frame(into) + 1).clamp(1, project.fps.length(p.clip.duration()));
+    let frame = (project.fps.frame(clip_second(p, t)) + 1).clamp(1, project.fps.length(p.clip.duration()));
     watch::drawn(Path::new(&name.replace("%06d", &format!("{frame:06}")))).ok().flatten()
 }
 

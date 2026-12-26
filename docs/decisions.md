@@ -3858,9 +3858,6 @@ Neither cause was in the test, and neither was threads meeting in a filter.
   onto another, equally valid, for some 25 ms. In float they agree to 3e-11, so the test now
   allows 1e-6, on the seed that was furthest out.
 
-  Open: the preview engine still asks for 16-bit sound (`kuma-preview.cpp`, `get_audio`), so
-  a master driven over full scale into its limiter previews clipped and renders clean.
-
 ## Still open
 
 Nested sequences are done and the editor is an application now, so this list is the whole

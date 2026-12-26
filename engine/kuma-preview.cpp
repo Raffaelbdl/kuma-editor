@@ -26,6 +26,7 @@
 #include <cstring>
 #include <deque>
 #include <iostream>
+#include <iterator>
 #include <memory>
 #include <mutex>
 #include <string>
@@ -76,12 +77,13 @@ public:
     // Samples (per channel) handed to the device since the last reset: the clock.
     long long consumed() const { return consumed_; }
 
-    // Dropped unless `gen` is the one the ring was last reset for, so sound pulled for a
-    // playback that has since stopped never reaches the next one.
-    void push(const int16_t *data, int samples, unsigned gen) {
+    // Queue `samples` (per channel) of the float mix as the device's 16 bits. Dropped unless
+    // `gen` is the one the ring was last reset for, so sound pulled for a playback that has
+    // since stopped never reaches the next one.
+    void push(const float *data, int samples, unsigned gen) {
         std::lock_guard<std::mutex> l(m_);
         if (gen != gen_) return;
-        ring_.insert(ring_.end(), data, data + (size_t)samples * channels);
+        std::transform(data, data + (size_t)samples * channels, std::back_inserter(ring_), to_s16);
     }
     void push_silence(int samples, unsigned gen) {
         std::lock_guard<std::mutex> l(m_);
@@ -103,6 +105,9 @@ public:
     }
 
 private:
+    // A mix may be over full scale: held there, as a render's encoder holds it, never wrapped.
+    static int16_t to_s16(float x) { return (int16_t)std::lrint(std::clamp(x * 32768.0f, -32768.0f, 32767.0f)); }
+
     static void cb(void *ud, Uint8 *stream, int len) { static_cast<AudioOut *>(ud)->fill(stream, len); }
 
     void fill(Uint8 *stream, int len) {
@@ -447,10 +452,12 @@ private:
         sound_.g->producer->seek(frame_index);
         std::unique_ptr<Mlt::Frame> frame(sound_.g->producer->get_frame());
         if (!frame || !frame->is_valid()) return false;
-        mlt_audio_format afmt = mlt_audio_s16;
+        // Float (interleaved), as a render asks for: MLT hands the format asked for to the
+        // master's filters too, and 16 bits would clip a gain before the limiter after it.
+        mlt_audio_format afmt = mlt_audio_f32le;
         int freq = rate_, channels = audio_.channels;
-        int16_t *pcm = static_cast<int16_t *>(frame->get_audio(afmt, freq, channels, samples));
-        if (!pcm || samples <= 0 || channels != audio_.channels || freq != rate_) return false;
+        auto *pcm = static_cast<const float *>(frame->get_audio(afmt, freq, channels, samples));
+        if (!pcm || samples <= 0 || afmt != mlt_audio_f32le || channels != audio_.channels || freq != rate_) return false;
         audio_.push(pcm, samples, epoch);
         return true;
     }

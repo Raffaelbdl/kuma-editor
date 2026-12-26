@@ -3802,6 +3802,50 @@ picture, or a title fading off, is still taken for a cut now and then.
 Open: nothing listens (a noise in a take, a missing effect, the music); and the reviewer's
 points reach the person as text, not on the timeline.
 
+## melt's start-up race, and a mix handed over in 16 bits
+
+`a_limiter_holds_its_ceiling_on_the_master_and_on_each_placement` failed now and then, in
+three ways: a melt that never ended, an empty file, and two placements that did not add up.
+Neither cause was in the test, and neither was threads meeting in a filter.
+
+- **melt could hang, or succeed with an empty file** — worked around. MLT's avformat consumer
+  (7.22 and 7.36.1 both) creates its thread and only then sets `running`, which the thread
+  reads before its first frame. When melt's main thread loses the processor in between, the
+  thread sees "stopped", closes the file it just created and ends; melt then waits for it
+  forever, or, if `running` lands during the thread's cleanup, exits 0. The project has no
+  part in it: a file with one clip and no limiter did it as well. Six of 563 sound-only melts
+  hung at twice as many processes as cores. Sound alone is the likely victim, since its
+  thread has the least to do first: holding the main thread for 1.5 ms is enough, where an
+  H.264 render took between 5 and 50 ms. Any render, sample or preset trial could meet it.
+
+  Both endings leave what nothing else does: an empty output that no process holds open, and
+  no frame counted. `melt::run_melt` looks for that and starts melt again, up to five times,
+  then fails with `NeverStarted`; a render that is only slow holds its file open and is left
+  alone. Every melt that encodes goes through it. Snapshots use the `image2pipe` muxer for
+  that reason: `image2` writes the same bytes but opens no file at the start. The hang is
+  told through `/proc`, so only on Linux; the empty file, anywhere.
+  `a_melt_that_lost_its_start_is_started_again`, `a_melt_that_is_only_slow_is_not_started_again`.
+
+  Rejected: a time limit on the first frame, which a project on a sleeping disk would meet;
+  and holding the consumer's thread on a FIFO (its `fpre` file) until melt's main loop spoke,
+  which prevents the race today and deadlocks once `start` waits for the thread, as MLT's
+  `master` now does. With that fix released, the check simply never fires.
+- **A gain was clipped before the limiter after it** — fixed. MLT mixes in float, but its
+  consumer asks for 16-bit sound unless `mlt_audio_format` says otherwise, and on a master
+  that request reaches between the gain and the limiter: whatever the gain took over full
+  scale was cut off first, and the limiter held what was left. Nor could `measure_audio` see
+  a peak over 0 dBFS, float file or not. Renders now ask for `f32le`; a 24-bit export still
+  clamps at full scale. A finished video whose mix went over sounds different, and better,
+  when it is rendered again.
+
+  The same rounding is why two placements did not add up for some noise, 5 seeds in 199, by
+  up to 0.015: `alimiter` picks its way down by comparing slopes, and one 16-bit step tips it
+  onto another, equally valid, for some 25 ms. In float they agree to 3e-11, so the test now
+  allows 1e-6, on the seed that was furthest out.
+
+  Open: the preview engine still asks for 16-bit sound (`kuma-preview.cpp`, `get_audio`), so
+  a master driven over full scale into its limiter previews clipped and renders clean.
+
 ## Still open
 
 Nested sequences are done and the editor is an application now, so this list is the whole

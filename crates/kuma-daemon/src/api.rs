@@ -77,6 +77,7 @@ pub fn router(state: Arc<AppState>) -> Router {
         .route("/api/samples/{*file}", get(sample_file))
         .route("/api/audio/measure", post(measure_audio))
         .route("/api/audio/sync", post(sync_audio))
+        .route("/api/review", post(review))
         .route("/api/audio/normalize", post(normalize_audio))
         .route("/api/color/measure", post(measure_color))
         .route("/api/grade/table", post(grade_table))
@@ -1072,6 +1073,19 @@ async fn measure_audio(State(st): S, Json(asked): Json<Asked<MeasureRequest>>) -
     let s2 = st.clone();
     let params = json!({ "sequence": req.sequence, "mute": req.mute, "solo": req.solo });
     Json(json!({ "job": jobs::spawn_cancellable(st, "measure", params, by, move |progress, cancel| jobs::measure_audio(&s2, &req, progress, cancel)) }))
+}
+
+/// A cut laid out to be judged (`review.rs`), as a cancellable job: it bakes and renders
+/// unless it is given a video. The render waits its turn; the rest does not.
+async fn review(State(st): S, Json(asked): Json<Asked<crate::review::ReviewRequest>>) -> Json<Value> {
+    let (by, req) = asked.split();
+    let s2 = st.clone();
+    let params = json!({ "sequence": req.sequence, "range": req.range, "video": req.video });
+    let id = jobs::spawn_cancellable(st, "review", params, by, move |progress, cancel| {
+        progress(0, "starting");
+        crate::review::review(&s2, &req, progress, cancel)
+    });
+    Json(json!({ "job": id }))
 }
 
 /// Line mic recordings up with their camera clips, as a cancellable job: it decodes both

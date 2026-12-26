@@ -44,6 +44,7 @@
 
 Before the final render:
 ```
+review_cut                                        # and what it found, judged and fixed → review.md
 validate_project                                  # no issues, no font warnings
 apply_plan path=build/project.json               # 0 ops, if you work as code
 measure_audio                                     # ≈ -14…-16 LUFS, peak ≤ -1.5 dBTP, only the silences you meant

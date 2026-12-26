@@ -115,6 +115,20 @@ enum Cmd {
         #[arg(long, conflicts_with = "overlay")]
         no_overlays: bool,
     },
+    /// Review a cut before showing it: renders it small, watches every frame, and writes a
+    /// report (likely problems, every shot with what is said and written over it) and sheets
+    /// of frames around every cut to `.kuma/reviews/`. Prints the findings and the paths.
+    Review {
+        /// Sequence (bin id) to use instead of the project's master.
+        #[arg(long)]
+        sequence: Option<String>,
+        /// Only `start,end` seconds of it, e.g. the opening: `0,30`.
+        #[arg(long, value_delimiter = ',', num_args = 2)]
+        range: Option<Vec<f64>>,
+        /// Watch this render of the cut as it is now, rather than rendering it again.
+        #[arg(long)]
+        video: Option<PathBuf>,
+    },
     /// Measure how loud a sequence is (EBU R128): overall, per chapter, its loudest moments
     /// and its silences. Renders the sound only, so no overlay is baked.
     MeasureAudio {
@@ -680,6 +694,19 @@ async fn main() -> anyhow::Result<()> {
             };
             // The list of frames, as it always printed; with a sheet, the sheet beside it.
             let out = if *tile { out } else { out["samples"].clone() };
+            println!("{}", serde_json::to_string_pretty(&out)?);
+        }
+        Cmd::Review { sequence, range, video } => {
+            // A path given on the command line is the shell's, not the project's.
+            let video = video.as_deref().map(absolute).transpose()?;
+            let req = kuma_daemon::review::ReviewRequest { sequence: sequence.clone(), range: range.as_deref().map(|r| (r[0], r[1])), video };
+            let out = match on_daemon(&cli, "/api/review", "review", serde_json::to_value(&req)?).await? {
+                Some(out) => out,
+                None => {
+                    let state = open(&cli)?;
+                    tokio::task::spawn_blocking(move || kuma_daemon::review::review(&state, &req, &|p, m| eprintln!("[{p:3}%] {m}"), &Default::default())).await??
+                }
+            };
             println!("{}", serde_json::to_string_pretty(&out)?);
         }
         Cmd::MeasureAudio { sequence, range, mute, solo } => {

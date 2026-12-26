@@ -599,6 +599,37 @@ pub struct MeasureAudio {
     pub wait_seconds: Option<u64>,
 }
 
+/// The most sheets of frames a review returns as images rather than as paths.
+const REVIEW_SHEETS: usize = 3;
+/// The longest review report returned whole, in bytes: a long video's table of shots is read
+/// from its file, by whoever judges it.
+const REVIEW_REPORT: usize = 16_000;
+
+/// A review's report as its tool returns it: whole, or without the table of shots.
+fn report_shown(report: String) -> String {
+    match report.find("\n## Shot by shot") {
+        Some(at) if report.len() > REVIEW_REPORT => format!("{}\n(Every shot, with what is said and written over it, is in the file at `report`.)\n", &report[..at]),
+        _ => report,
+    }
+}
+
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
+pub struct ReviewCut {
+    /// Bin id of the sequence to review. The project's `master` when omitted.
+    #[serde(default)]
+    pub sequence: Option<String>,
+    /// Only `[start, end]` seconds of it: `[0, 30]` for the opening.
+    #[serde(default)]
+    pub range: Option<(f64, f64)>,
+    /// A render of the cut as it is now (of `range` alone, when given) to watch instead of
+    /// rendering one, relative to the project or absolute.
+    #[serde(default)]
+    pub video: Option<String>,
+    /// Seconds to wait before returning the job id instead (default 600).
+    #[serde(default)]
+    pub wait_seconds: Option<u64>,
+}
+
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
 pub struct MeasureColor {
     /// Bin id of the sequence to measure. The master when omitted; with `match`, the
@@ -1080,6 +1111,32 @@ impl KumaServer {
         self.post("/api/export/chapters", &body).await
     }
 
+    #[tool(description = "Review a cut before anyone sees it: renders it small, watches every frame and returns a report — likely problems (stray frames, words cut, repeated shots, text over text, two voices…), then every shot with what is said and written over it — and sheets of frames around every cut. Run it on each finished cut and fix what it shows before handing over. Nothing in the project changes. How to judge with it: the kuma-video skill's `references/review.md`.")]
+    async fn review_cut(&self, Parameters(p): Parameters<ReviewCut>, ctx: RequestContext<RoleServer>) -> Result<CallToolResult, McpError> {
+        let id = self.start_job("/api/review", json!({ "sequence": p.sequence, "range": p.range, "video": p.video }), &ctx).await?;
+        let j = self.wait(id, Duration::from_secs(p.wait_seconds.unwrap_or(600)), &ctx).await.map_err(err)?;
+        if let Some(e) = client::failure(id, &j) {
+            return Err(err(e));
+        }
+        if j["state"] != "done" {
+            return Ok(ok_json(&resumable(j)));
+        }
+        let mut out = j["result"].clone();
+        let report = out["report"].as_str().and_then(|path| std::fs::read_to_string(path).ok());
+        let sheets: Vec<String> = out["sheets"].as_array().into_iter().flatten().filter_map(|s| Some(s.as_str()?.to_string())).collect();
+        if let (Some(_), Some(o)) = (&report, out.as_object_mut()) {
+            // The report has them, with their times as the sheets caption them.
+            o.remove("findings");
+        }
+        let mut content = vec![ContentBlock::text(serde_json::to_string_pretty(&out).unwrap_or_default())];
+        content.extend(report.map(|r| ContentBlock::text(report_shown(r))));
+        // A short stretch comes with its frames; a whole video's are read from their files.
+        if sheets.len() <= REVIEW_SHEETS {
+            content.extend(sheets.iter().filter_map(|s| std::fs::read(s).ok()).map(|b| ContentBlock::image(base64::engine::general_purpose::STANDARD.encode(b), "image/jpeg")));
+        }
+        Ok(CallToolResult::success(content))
+    }
+
     #[tool(description = "Meter a sequence's sound (the master by default) to EBU R128, through the real graph and after its own effects, no bakes: integrated loudness, loudness range and true peak, overall and per chapter, the loudest moments and the silences. `solo` and `mute` tracks for this measurement only. Check it before a final render. More in `timeline_guide`.")]
     async fn measure_audio(&self, Parameters(p): Parameters<MeasureAudio>, ctx: RequestContext<RoleServer>) -> Result<CallToolResult, McpError> {
         let body = json!({ "sequence": p.sequence, "range": p.range, "sections": p.sections, "mute": p.mute.unwrap_or_default(), "solo": p.solo.unwrap_or_default() });
@@ -1183,6 +1240,15 @@ impl ServerHandler for KumaServer {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A long video's review comes back without its table of shots, and says where that is.
+    #[test]
+    fn a_long_report_is_returned_without_its_shots() {
+        let report = |shots: usize| format!("# Review\n\n- **0:01.0** black\n\n## Shot by shot\n\n{}", "| 0:00.0 | 1.0 |\n".repeat(shots));
+        assert_eq!(report_shown(report(10)), report(10));
+        let long = report_shown(report(2000));
+        assert!(long.contains("0:01.0") && !long.contains("| 0:00.0") && long.contains("`report`"), "{long}");
+    }
 
     /// Claude Code keeps the first 2048 characters of a server's instructions. Measured on
     /// what the client receives, with a note as long as the longest the CLI writes (the

@@ -54,6 +54,7 @@ cmake -S engine -B engine/build && cmake --build engine/build -j
 npm install && (cd ui && npm install && npm run build)
 kuma library                              # install library/ into ~/.local/share/kuma once
 kuma serve -p myvideo.kuma.json           # http://127.0.0.1:7455 (--bind / KUMA_BIND)
+kuma review -p myvideo.kuma.json          # report and frame sheets of the cut, in .kuma/reviews/
 kuma mcp -p myvideo.kuma.json             # stdio MCP; starts the daemon in-process if none is running
 npm run app                               # the desktop app: launcher, then a window per project
 npm run app:install                       # Linux: kuma in the app grid (~/.local/bin/kuma-app + .desktop)

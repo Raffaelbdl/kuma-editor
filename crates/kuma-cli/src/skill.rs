@@ -24,6 +24,7 @@ pub const FILES: &[(&str, &str)] = skill_files![
     "references/footage.md",
     "references/narration.md",
     "references/render-and-review.md",
+    "references/review.md",
     "scripts/subset_jp_fonts.py",
     "scripts/reading_audit.py",
     "scripts/contact_sheet.py",

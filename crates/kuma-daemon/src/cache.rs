@@ -14,7 +14,7 @@ use serde::{Deserialize, Serialize};
 use crate::overlays::Resolved;
 use crate::state::{read, AppState};
 
-/// A sampled frame younger than this survives a prune: a caller may not have read it yet.
+/// A sampled frame, or a review, younger than this survives a prune: a caller may not have read it yet.
 pub const SAMPLE_GRACE: Duration = Duration::from_secs(60);
 
 /// Entries (a bake is one directory) and their bytes.
@@ -40,12 +40,15 @@ pub struct Usage {
     pub luts: Part,
     /// The preview's proxies of heavy footage, and the markers of files that need none.
     pub proxies: Part,
+    /// Reviews of the cut (`review.rs`): its video and sheets, a folder each.
+    #[serde(default)]
+    pub reviews: Part,
     pub bytes: u64,
 }
 
 impl Usage {
-    fn of(bakes: Part, samples: Part, thumbs: Part, luts: Part, proxies: Part) -> Self {
-        Usage { bakes, samples, thumbs, luts, proxies, bytes: bakes.bytes + samples.bytes + thumbs.bytes + luts.bytes + proxies.bytes }
+    fn of(bakes: Part, samples: Part, thumbs: Part, luts: Part, proxies: Part, reviews: Part) -> Self {
+        Usage { bakes, samples, thumbs, luts, proxies, reviews, bytes: bakes.bytes + samples.bytes + thumbs.bytes + luts.bytes + proxies.bytes + reviews.bytes }
     }
 }
 
@@ -57,7 +60,7 @@ pub struct Pruned {
 
 pub fn usage(state: &AppState) -> std::io::Result<Usage> {
     let c = &state.config;
-    Ok(Usage::of(tally(&c.bakes_dir())?, tally(&c.samples_dir())?, tally(&c.thumbs_dir())?, tally(&c.luts_dir())?, tally(&c.proxies_dir())?))
+    Ok(Usage::of(tally(&c.bakes_dir())?, tally(&c.samples_dir())?, tally(&c.thumbs_dir())?, tally(&c.luts_dir())?, tally(&c.proxies_dir())?, tally(&c.reviews_dir())?))
 }
 
 /// Names of the LUT files the project's grades compile to. A grade whose own LUT will not
@@ -109,7 +112,8 @@ fn overlay<'f, 'i>(folders: &'f Folders, item: &'i BinItem) -> Option<(&'f (Reso
     }
 }
 
-/// Delete bakes whose key is not live, sampled frames older than [`SAMPLE_GRACE`],
+/// Delete bakes whose key is not live, sampled frames and reviews older than
+/// [`SAMPLE_GRACE`],
 /// thumbnails of entries gone from the bin, LUTs no grade compiles to and proxies of files
 /// the bin no longer has as they are (`proxies::live`). `all` deletes every bake, frame and
 /// proxy too, but keeps the bin's thumbnails, which nothing regenerates
@@ -132,6 +136,8 @@ pub fn prune(state: &AppState, all: bool, progress: &dyn Fn(u8, &str)) -> anyhow
             sweep(&c.thumbs_dir(), |name, _| !project.bin.contains_key(crate::Config::thumb_owner(name)))?,
             sweep(&c.luts_dir(), |name, _| !luts.contains(name))?,
             sweep(&c.proxies_dir(), |name, _| !proxies.contains(name.split('.').next().unwrap_or_default()))?,
+            // Like a sampled frame: made again when asked for, and someone may be reading it.
+            sweep(&c.reviews_dir(), |_, meta| all || old(meta))?,
         )
     };
     Ok(Pruned { freed, kept: usage(state)? })

@@ -105,6 +105,10 @@ Keep the video in a script that builds the project, and let kuma apply the diffe
 
 ## Review loop
 
+- **Review your own cut before anyone sees it**: `review_cut`, then a fresh agent that did not
+  make it judges the report and the sheets, then you fix what holds up. The opening first.
+  `references/review.md` has the pass and the brief to give that agent. Do it before saying a
+  cut is ready, every time.
 - **Feedback arrives as markers.** A person reviewing in the editor presses P and types a
   comment: a marker with a label, which `list_markers` lists with an id (and "see the
   markers" means the same thing); the ones still `waiting` are what is asked of you. Sample
@@ -122,7 +126,7 @@ Keep the video in a script that builds the project, and let kuma apply the diffe
   bakes only the changed overlays its frames show,
   nested sequences included, and `tile` returns them as one contact sheet; `cancel_job`
   stops a sample or a bake that turns out larger than you meant.
-- **Before the final render**: `validate_project` (no font warnings), `apply_plan` at 0 ops if
+- **Before the final render**: a review with nothing left in it, `validate_project` (no font warnings), `apply_plan` at 0 ops if
   you work as code, `measure_audio` (loudness overall and per part, true peak, the loudest
   moments, silences), `sample_frames` with `times` at every cut ±0.3 s and `tile`, and
   `scripts/reading_audit.py` if the video shows text to read.
@@ -176,4 +180,5 @@ a venv: `python3 -m venv .venv && .venv/bin/pip install numpy pillow fonttools`.
 - `references/pacing.md`: readable text, hooks, beats, punch-ins, trimming
 - `references/storyboard-as-code.md`: a video as a script, stable ids, cuts, applying a plan
 - `references/japanese-type.md`: CJK fonts, fallback, glyph forms, glossing words
+- `references/review.md`: judging a finished cut before showing it, with a fresh agent
 - `references/render-and-review.md`: costs, presets, versions, the checklist with commands

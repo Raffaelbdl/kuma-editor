@@ -48,6 +48,10 @@ impl Config {
     pub fn answers_file(&self) -> PathBuf {
         self.cache_dir().join("answers").join(self.project_file.file_name().unwrap_or_default())
     }
+    /// What `review.rs` made of a cut: its video, sheets and report, a folder each.
+    pub fn reviews_dir(&self) -> PathBuf {
+        self.cache_dir().join("reviews")
+    }
     /// The preview's proxies of heavy footage (`proxies.rs`).
     pub fn proxies_dir(&self) -> PathBuf {
         self.cache_dir().join("proxies")

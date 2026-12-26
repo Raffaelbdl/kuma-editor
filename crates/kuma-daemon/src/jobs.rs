@@ -2014,7 +2014,7 @@ pub fn overlay_project(state: &AppState, doc: &Project, id: &str, req: &SampleRe
     Ok((out, seq_id))
 }
 
-fn hash_str(s: &str) -> String {
+pub(crate) fn hash_str(s: &str) -> String {
     use std::hash::{Hash, Hasher};
     let mut h = std::collections::hash_map::DefaultHasher::new();
     s.hash(&mut h);

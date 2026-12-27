@@ -1,8 +1,10 @@
 //! Loudness of a mix, read by ffmpeg's EBU R128 meter (`ebur128`).
 
 use std::path::Path;
-use std::process::Command;
+use std::process::{Command, Stdio};
 use std::sync::atomic::AtomicBool;
+
+use crate::media::{run_sound, tail};
 
 /// One 100 ms step of the meter, ending at `t` seconds into the file.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -47,11 +49,6 @@ pub fn scan(wav: &Path) -> Result<Scan, String> {
 /// Why `file` could not be measured, with the end of ffmpeg's log.
 fn unreadable(file: &Path, why: &str, log: &str) -> String {
     format!("ffmpeg's ebur128 printed nothing this version of kuma can read for {}: {why}. Its log ends:\n{}", file.display(), tail(log, 30))
-}
-
-fn tail(log: &str, n: usize) -> String {
-    let lines: Vec<&str> = log.lines().collect();
-    lines[lines.len().saturating_sub(n)..].join("\n")
 }
 
 /// The meter's log: a line per step, `t: 2.5 TARGET:-23 LUFS M: -21.7 S:-120.7 I: … FTPK: -20.4
@@ -181,20 +178,7 @@ fn run_ffmpeg(file: &Path, range: Option<(f64, f64)>, filters: &str, cancel: &At
         cmd.args(["-ss", &a.to_string(), "-t", &(b - a).to_string()]);
     }
     cmd.arg("-i").arg(file).args(["-vn", "-af", filters, "-f", "null", "-"]);
-    let mut log = String::new();
-    let code = kuma_mlt::melt::run_cancellable(cmd, cancel, |line| {
-        on_line(line);
-        log.push_str(line);
-        log.push('\n');
-    })
-    .map_err(|e| match e {
-        kuma_mlt::MeltError::Cancelled => "cancelled".to_string(),
-        e => format!("ffmpeg: {e}"),
-    })?;
-    if code != Some(0) {
-        return Err(format!("ffmpeg could not read the sound of {}: {}", file.display(), tail(&log, 5)));
-    }
-    Ok(log)
+    run_sound(cmd, Stdio::null(), file, cancel, on_line)
 }
 
 /// `silencedetect`'s log: `silence_start: 1.2` then `silence_end: 1.6 | silence_duration: 0.4`.

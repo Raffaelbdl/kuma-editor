@@ -79,7 +79,6 @@ pub struct PreviewHandle {
 /// ones to one background job at a time (`preview-bake`).
 #[derive(Default)]
 struct Behind {
-    running: bool,
     revision: u64,
     tried: std::collections::HashSet<String>,
 }
@@ -376,26 +375,22 @@ async fn compile_and_load(state: &Arc<AppState>) -> anyhow::Result<(usize, Vec<S
 /// Bake the nested overlays a compile found missing, in one background job at a time.
 fn bake_behind(state: &Arc<AppState>, missing: &[String]) {
     let revision = read(&state.project).revision;
-    let todo: Vec<String> = {
-        let mut b = lock(&state.preview.behind);
-        if b.revision != revision {
-            b.revision = revision;
-            b.tried.clear();
-        }
-        let todo: Vec<String> = missing.iter().filter(|id| !b.tried.contains(*id)).cloned().collect();
-        // One job at a time; the reload its end causes finds whatever it did not cover.
-        if todo.is_empty() || b.running {
-            return;
-        }
-        b.running = true;
-        b.tried.extend(todo.iter().cloned());
-        todo
-    };
+    // Held until the job is in the table, which says whether one runs.
+    let mut b = lock(&state.preview.behind);
+    if b.revision != revision {
+        b.revision = revision;
+        b.tried.clear();
+    }
+    let todo: Vec<String> = missing.iter().filter(|id| !b.tried.contains(*id)).cloned().collect();
+    // One job at a time; the reload its end causes finds whatever it did not cover.
+    if todo.is_empty() || state.jobs.list(Some("preview-bake")).iter().any(|j| !j.state.is_final()) {
+        return;
+    }
+    b.tried.extend(todo.iter().cloned());
     let st = state.clone();
     crate::jobs::spawn(state.clone(), "preview-bake", move |progress| {
         let project = read(&st.project).clone();
         let (out, errs) = crate::jobs::bake_ids(&st, &project, &todo, progress);
-        lock(&st.preview.behind).running = false;
         errs.iter().for_each(|e| tracing::warn!("preview: {e:#}"));
         match errs.is_empty() {
             true => Ok(serde_json::json!({ "baked": out.len() })),
@@ -408,4 +403,37 @@ fn stamp(xml: &str) -> u64 {
     let mut h = std::collections::hash_map::DefaultHasher::new();
     xml.hash(&mut h);
     h.finish()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{Config, Libraries};
+
+    /// A bake that panicked is over: the next compile bakes again.
+    #[tokio::test]
+    async fn a_background_bake_that_panics_does_not_stop_the_next() {
+        let tmp = tempfile::tempdir().unwrap();
+        let config = Config { project_file: tmp.path().join("t.kuma.json"), repo_root: tmp.path().into(), libraries: Libraries::new(tmp.path().join("none")), bind: "127.0.0.1:0".parse().unwrap() };
+        let state = Arc::new(AppState::load(config).unwrap());
+        kuma_overlay::new_overlay(&tmp.path().join("overlays"), "tag", "", "").unwrap();
+        // More frames than there are numbers for, which nothing validates here.
+        let clip = serde_json::json!({ "id": "c1", "bin": "tag", "start": -1e300, "end": 1e300 });
+        *crate::state::write(&state.project) = serde_json::from_value(serde_json::json!({ "bin": {
+            "tag": { "source": { "overlay": "overlays/tag" } },
+            "main": { "source": { "tracks": [{ "id": "o1", "kind": "overlay", "clips": [clip] }] } }
+        } }))
+        .unwrap();
+        for ran in 1..=2 {
+            bake_behind(&state, &["c1".to_string()]);
+            let jobs = state.jobs.list(Some("preview-bake"));
+            assert_eq!(jobs.len(), ran);
+            while !state.jobs.get(jobs[ran - 1].id).unwrap().state.is_final() {
+                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+            }
+            assert_eq!(state.jobs.get(jobs[ran - 1].id).unwrap().message, "the job panicked");
+            // An edit, after which every bake is tried again.
+            crate::state::write(&state.project).revision += 1;
+        }
+    }
 }

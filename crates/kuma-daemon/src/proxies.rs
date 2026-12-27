@@ -29,7 +29,8 @@ const INTRA: &[&str] = &[
 /// Which proxy jobs run and which files are not to be tried again this session.
 #[derive(Default)]
 pub struct Making {
-    running: bool,
+    /// The last one started. The job table says whether it still runs, however it ended.
+    job: Option<u64>,
     /// Keys whose proxy failed or was cancelled. A forced reload clears it.
     skip: HashSet<String>,
 }
@@ -158,23 +159,19 @@ pub fn start(state: &Arc<AppState>, scan: Scan) {
     if *lock(&state.preview.scale) >= 1.0 || !tools() {
         return;
     }
-    let (id, file, key) = {
-        let mut making = lock(&state.preview.making);
-        if making.running {
-            return;
-        }
-        let Some(next) = scan.missing.into_iter().find(|(.., key)| !making.skip.contains(key)) else { return };
-        making.running = true;
-        next
-    };
+    let mut making = lock(&state.preview.making);
+    if making.job.and_then(|id| state.jobs.get(id)).is_some_and(|j| !j.state.is_final()) {
+        return;
+    }
+    let Some((id, file, key)) = scan.missing.into_iter().find(|(.., key)| !making.skip.contains(key)) else { return };
     let (st, dir, target) = (state.clone(), state.config.proxies_dir(), scan.target);
     let params = serde_json::json!({ "bin": id, "path": file });
-    crate::jobs::spawn_cancellable(state.clone(), "proxy", params, None, move |progress, cancel| {
+    making.job = Some(crate::jobs::spawn_cancellable(state.clone(), "proxy", params, None, move |progress, cancel| {
         let made = make(&dir, &file, &key, target, progress, cancel).with_context(|| format!("{}", file.display()));
         let stopped = cancel.load(Ordering::SeqCst);
         {
             let mut making = lock(&st.preview.making);
-            making.running = false;
+            making.job = None;
             if made.is_err() || stopped {
                 making.skip.insert(key);
             }
@@ -184,7 +181,7 @@ pub fn start(state: &Arc<AppState>, scan: Scan) {
             make_next(&st);
         }
         made
-    });
+    }));
 }
 
 /// Probe `file`; write its proxy, or the marker saying it needs none.

@@ -10,6 +10,7 @@
 #include <cmath>
 #include <condition_variable>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <deque>
 #include <iostream>
@@ -193,7 +194,8 @@ public:
         }
         if (!audio_.open()) {
             std::fprintf(stderr, "kuma-preview: cannot open an audio device: %s\n", SDL_GetError());
-            return;
+            // Not a return: main's reader thread holds the process until stdin closes.
+            std::_Exit(1);
         }
         std::thread sound([this] { sound_loop(); });
         std::thread picture([this] { picture_loop(); });

@@ -45,7 +45,8 @@ describe("playback", { skip: why ? `skipping: ${why}` : false }, () => {
     await key(" ", "Space");
     await page.until(`${PLAYING} === "true" && ${SENT} === "play"`);
     await page.eval(`(document.querySelector('#library .bin-row[data-sel="bin:intro"]').dispatchEvent(new MouseEvent("dblclick", { bubbles: true })), true)`);
-    await page.until(`fetch("/api/sequence").then(r => r.json()).then(j => j.current === "intro")`);
+    // The page's own answer, not the daemon's: until it has one, a click on the other tab does nothing.
+    await page.until(`document.querySelector("#editor-tabs .etab.on")?.textContent.includes("Intro")`);
     await page.until(`${SENT} === "play pause" && ${PLAYING} === "false"`);
   });
 

@@ -39,26 +39,40 @@ pub enum Origin {
     Project,
 }
 
-/// One font file: which weights and slant it draws.
+/// One font file, and what its bytes say about it.
 #[derive(Debug, Clone, Serialize, PartialEq)]
 pub struct Face {
     #[serde(skip)]
     pub path: PathBuf,
-    /// `[min, max]`; equal for a static font, the `wght` axis for a variable one.
-    pub weight: [u16; 2],
-    pub italic: bool,
     /// SHA-256 of the file, taken when it was read.
     #[serde(skip)]
     pub digest: String,
+    #[serde(flatten)]
+    pub info: FaceInfo,
+}
+
+impl std::ops::Deref for Face {
+    type Target = FaceInfo;
+    fn deref(&self) -> &FaceInfo {
+        &self.info
+    }
+}
+
+/// What a font's bytes say about it.
+#[derive(Debug, Clone, Serialize, PartialEq)]
+pub struct FaceInfo {
+    /// The family the file reads as, which a legacy per-weight name may join another under
+    /// (`FontLibrary::families`).
+    #[serde(skip)]
+    pub family: String,
+    /// `[min, max]`; equal for a static font, the `wght` axis for a variable one.
+    pub weight: [u16; 2],
+    pub italic: bool,
     /// The writing systems it can set (`SCRIPTS`), in that order.
     pub scripts: Vec<&'static str>,
     /// The family's other names in the file, localized ones included.
     #[serde(skip)]
     pub aliases: Vec<String>,
-    /// The family the file reads as, which a legacy per-weight name may join another under
-    /// (`FontLibrary::families`).
-    #[serde(skip)]
-    pub family: String,
     /// Every character it has a glyph for: what says a text var's characters are drawn by this font
     /// rather than by whatever the baking machine falls back to.
     #[serde(skip)]
@@ -216,19 +230,7 @@ pub fn read_face(path: &Path) -> Option<Face> {
         Some(sfnt) => parse_face(&sfnt.ok()?)?,
         None => parse_face(&data)?,
     };
-    let digest = hex::encode(Sha256::digest(&data));
-    Some(Face { path: path.to_path_buf(), weight: info.weight, italic: info.italic, digest, scripts: info.scripts, aliases: info.aliases, family: info.family, coverage: info.coverage })
-}
-
-/// What a font's bytes say about it.
-#[derive(Debug, Clone, PartialEq)]
-pub struct FaceInfo {
-    pub family: String,
-    pub weight: [u16; 2],
-    pub italic: bool,
-    pub scripts: Vec<&'static str>,
-    pub aliases: Vec<String>,
-    pub coverage: Coverage,
+    Some(Face { path: path.to_path_buf(), digest: hex::encode(Sha256::digest(&data)), info })
 }
 
 /// Family, weight range, slant and scripts from a font's bytes.
@@ -651,7 +653,7 @@ mod tests {
             assert_eq!(sfnt_ext(&sfnt), "ttf");
             assert_eq!(parse_face(&sfnt), Some(original.clone()), "{file}");
             let face = read_face(&fixtures.join(file)).unwrap();
-            assert_eq!((face.family.as_str(), face.coverage), ("Bebas Neue", original.coverage.clone()), "{file} is read as what it wraps");
+            assert_eq!((face.family.as_str(), &face.coverage), ("Bebas Neue", &original.coverage), "{file} is read as what it wraps");
         }
         assert!(unwrap_web_font(&std::fs::read(repo_fonts().join("Anton/Anton-Regular.ttf")).unwrap()).is_none(), "a font that is not a web font");
         assert!(unwrap_web_font(b"wOF2 and then nothing").unwrap().is_err(), "a damaged one is refused, not read past");

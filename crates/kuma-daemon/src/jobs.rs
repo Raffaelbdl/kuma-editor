@@ -337,6 +337,44 @@ where
     id
 }
 
+/// What [`pool`] says of one item.
+pub(crate) enum Step {
+    Started,
+    /// The percentage and message its work reported.
+    At(u8, String),
+    Done,
+}
+
+/// `work` on every item, at most `workers` at once, answered in the items' order; `watch` hears of
+/// each, by index, on the caller's thread. Once `cancel` is set nothing more starts, which is an
+/// error if anything was left.
+pub(crate) fn pool<T: Sync, R: Send>(items: &[T], workers: usize, cancel: Option<&AtomicBool>, work: impl Fn(&T, &dyn Fn(u8, &str)) -> R + Sync, mut watch: impl FnMut(usize, Step)) -> anyhow::Result<Vec<R>> {
+    let next = AtomicUsize::new(0);
+    let mut results: Vec<Option<R>> = items.iter().map(|_| None).collect();
+    std::thread::scope(|s| {
+        let (tx, rx) = std::sync::mpsc::channel();
+        for _ in 0..workers.max(1).min(items.len()) {
+            let (tx, next, work) = (tx.clone(), &next, &work);
+            s.spawn(move || {
+                while !cancel.is_some_and(|c| c.load(Ordering::SeqCst)) {
+                    let i = next.fetch_add(1, Ordering::SeqCst);
+                    let Some(item) = items.get(i) else { break };
+                    let say = |step, result| drop(tx.send((i, step, result)));
+                    say(Step::Started, None);
+                    let result = work(item, &|percent, message| say(Step::At(percent, message.to_string()), None));
+                    say(Step::Done, Some(result));
+                }
+            });
+        }
+        drop(tx);
+        for (i, step, result) in rx {
+            results[i] = result;
+            watch(i, step);
+        }
+    });
+    results.into_iter().collect::<Option<_>>().ok_or_else(|| anyhow::anyhow!("cancelled"))
+}
+
 /// The blueprint a transcript lands in. Its `cues` var is the transcript; the rest is looks.
 const SUBTITLES_BLUEPRINT: &str = "subtitles";
 
@@ -769,7 +807,6 @@ type Fetch<'a> = &'a (dyn Fn(&BakeRequest, Option<&str>) -> Result<Option<kuma_o
 /// Bake the named overlay clips (cached), returning what succeeded, what did not, and a warning for
 /// each bake a script threw in or that drew nothing.
 fn bake_clips(state: &AppState, project: &Project, ids: &[String], progress: &dyn Fn(u8, &str), cancel: Option<&AtomicBool>, fetch: Fetch) -> (Bakes, Vec<anyhow::Error>, Vec<Issue>) {
-    let cancelled = || cancel.is_some_and(|c| c.load(Ordering::SeqCst));
     // Clips of one entry, and entries of one folder, share a manifest and a digest: read each once.
     let mut folders: HashMap<&str, Result<(crate::overlays::Resolved, Option<String>), String>> = HashMap::new();
     let mut clips = Vec::new();
@@ -818,62 +855,49 @@ fn bake_clips(state: &AppState, project: &Project, ids: &[String], progress: &dy
     let frames = |t: &Task| if t.req.manifest.is_static { 0.0 } else { t.req.duration };
     tasks.sort_by(|a, b| frames(b).total_cmp(&frames(a)));
 
-    let (mut out, mut warnings) = (Bakes::new(), Vec::new());
-    let next = AtomicUsize::new(0);
-    std::thread::scope(|s| {
-        // Each worker says when it starts a task (`None`) and when it has its result.
-        let (tx, rx) = std::sync::mpsc::channel();
-        for _ in 0..state.baker.concurrency.max(1).min(tasks.len()) {
-            let (tx, next, tasks) = (tx.clone(), &next, &tasks);
-            s.spawn(move || {
-                while !cancelled() {
-                    let t = next.fetch_add(1, Ordering::SeqCst);
-                    let Some(task) = tasks.get(t) else { break };
-                    let _ = tx.send((t, None));
-                    let _ = tx.send((t, Some(fetch(&task.req, task.key.as_deref()))));
-                }
-            });
-        }
-        drop(tx);
-        let (mut running, mut done) = (std::collections::BTreeSet::new(), 0);
-        for (t, fetched) in rx {
-            let task = &tasks[t];
-            if fetched.is_none() {
-                running.insert(t);
-            } else {
+    let (mut running, mut done) = (std::collections::BTreeSet::new(), 0);
+    let fetched = pool(&tasks, state.baker.concurrency, cancel, |task, _| fetch(&task.req, task.key.as_deref()), |t, step| {
+        match step {
+            Step::Done => {
                 running.remove(&t);
                 done += 1;
             }
-            match fetched {
-                Some(Ok(Some(r))) => {
-                    let why = match (r.page_errors.first(), r.blank) {
-                        (Some(e), true) => Some(format!("baked fully transparent, a script on the page having thrown: {e}")),
-                        (Some(e), false) => Some(format!("a script on the page threw while it baked: {e}")),
-                        (None, true) => Some("baked fully transparent: nothing is drawn for its whole length".to_string()),
-                        (None, false) => None,
-                    };
-                    let entry = project.find_clip(task.clips[0].1).map(|(_, _, c)| bin_pointer(&c.bin, ""));
-                    if let (Some(why), Some(path)) = (why, entry) {
-                        let ids: Vec<&str> = task.clips.iter().map(|&(_, id)| id).collect();
-                        warnings.push(Issue { severity: Severity::Warning, path, message: format!("overlay clip `{}` {why}", ids.join("`, `")) });
-                    }
-                    out.extend(task.clips.iter().map(|(_, id)| (id.to_string(), r.overlay_bake())));
-                }
-                Some(Err(e)) => errs.extend(task.clips.iter().map(|&(i, id)| (i, anyhow::anyhow!("bake `{id}`: {e}")))),
-                _ => {}
-            }
-            if !running.is_empty() {
-                let labels: Vec<&str> = running.iter().map(|&t| tasks[t].label.as_str()).collect();
-                progress((done * 100 / tasks.len()) as u8, &format!("baking {}", labels.join(", ")));
+            _ => {
+                running.insert(t);
             }
         }
+        if !running.is_empty() {
+            let labels: Vec<&str> = running.iter().map(|&t| tasks[t].label.as_str()).collect();
+            progress((done * 100 / tasks.len()) as u8, &format!("baking {}", labels.join(", ")));
+        }
     });
-    let mut errs: Vec<anyhow::Error> = errs.into_values().collect();
-    // Workers only stop short of the end when cancelled.
-    if next.into_inner() < tasks.len() {
-        errs.push(anyhow::anyhow!("cancelled"));
+    let (fetched, cancelled) = match fetched {
+        Ok(fetched) => (fetched, None),
+        Err(e) => (Vec::new(), Some(e)),
+    };
+    let (mut out, mut warnings) = (Bakes::new(), Vec::new());
+    for (task, fetched) in tasks.iter().zip(fetched) {
+        match fetched {
+            Ok(Some(r)) => {
+                let why = match (r.page_errors.first(), r.blank) {
+                    (Some(e), true) => Some(format!("baked fully transparent, a script on the page having thrown: {e}")),
+                    (Some(e), false) => Some(format!("a script on the page threw while it baked: {e}")),
+                    (None, true) => Some("baked fully transparent: nothing is drawn for its whole length".to_string()),
+                    (None, false) => None,
+                };
+                let entry = project.find_clip(task.clips[0].1).map(|(_, _, c)| bin_pointer(&c.bin, ""));
+                if let (Some(why), Some(path)) = (why, entry) {
+                    let ids: Vec<&str> = task.clips.iter().map(|&(_, id)| id).collect();
+                    warnings.push(Issue { severity: Severity::Warning, path, message: format!("overlay clip `{}` {why}", ids.join("`, `")) });
+                }
+                out.extend(task.clips.iter().map(|(_, id)| (id.to_string(), r.overlay_bake())));
+            }
+            Ok(None) => {}
+            Err(e) => errs.extend(task.clips.iter().map(|&(i, id)| (i, anyhow::anyhow!("bake `{id}`: {e}")))),
+        }
     }
-    // Bakes finish in any order; a report must not.
+    let errs = errs.into_values().chain(cancelled).collect();
+    // By entry, not by length of bake.
     warnings.sort_by(|a, b| (&a.path, &a.message).cmp(&(&b.path, &b.message)));
     (out, errs, warnings)
 }
@@ -1528,27 +1552,14 @@ pub(crate) fn sample_frames(state: &AppState, doc: Project, req: &SampleRequest,
     frames.sort_unstable();
     frames.dedup();
     let workers = kuma_mlt::melt::render_threads().clamp(1, 4).min(frames.len());
-    let next = AtomicUsize::new(0);
-    let mut rendered = HashMap::new();
-    std::thread::scope(|s| {
-        let (tx, rx) = std::sync::mpsc::channel();
-        for _ in 0..workers {
-            let (tx, next, frames, one) = (tx.clone(), &next, &frames, &one);
-            s.spawn(move || {
-                while !cancel.is_some_and(|c| c.load(Ordering::SeqCst)) {
-                    let Some(&frame) = frames.get(next.fetch_add(1, Ordering::SeqCst)) else { break };
-                    let _ = tx.send((frame, one(frame)));
-                }
-            });
+    let mut done = 0;
+    let rendered = pool(&frames, workers, cancel, |&frame, _| one(frame), |i, step| {
+        if let Step::Done = step {
+            done += 1;
+            progress((50 + 50 * done / frames.len()) as u8, &format!("frame {}", frames[i]));
         }
-        drop(tx);
-        for (done, (frame, path)) in rx.into_iter().enumerate() {
-            progress((50 + 50 * (done + 1) / frames.len()) as u8, &format!("frame {frame}"));
-            rendered.insert(frame, path);
-        }
-    });
-    anyhow::ensure!(rendered.len() == frames.len(), "cancelled");
-    let paths: HashMap<i64, PathBuf> = rendered.into_iter().map(|(f, p)| Ok((f, p?))).collect::<anyhow::Result<_>>()?;
+    })?;
+    let paths: HashMap<i64, PathBuf> = frames.iter().zip(rendered).map(|(f, p)| Ok((*f, p?))).collect::<anyhow::Result<_>>()?;
     Ok((times.iter().map(|&t| (t, project.fps.frame(t))).map(|(t, frame)| Sample { t, frame, path: paths[&frame].clone(), overlay: req.overlay.clone() }).collect(), warnings))
 }
 
@@ -1625,39 +1636,16 @@ fn sample_entries(state: &AppState, req: &SampleRequest, progress: &dyn Fn(u8, &
         entry_view(state, &doc, id, each.duration, each.frame_width, each.frame_height)?;
     }
     // Each entry is a bake and a melt of its own; the baker caps the processes across them.
-    let workers = state.baker.concurrency.clamp(1, ids.len());
-    let next = AtomicUsize::new(0);
-    let mut results: Vec<Option<anyhow::Result<(Vec<Sample>, Vec<Issue>)>>> = (0..ids.len()).map(|_| None).collect();
-    std::thread::scope(|s| {
-        let (tx, rx) = std::sync::mpsc::channel();
-        for _ in 0..workers {
-            let (tx, next, ids, each, doc) = (tx.clone(), &next, &ids, &each, &doc);
-            s.spawn(move || {
-                loop {
-                    let i = next.fetch_add(1, Ordering::SeqCst);
-                    let Some(&id) = ids.get(i) else { break };
-                    let one = SampleRequest { overlay: Some(id.clone()), ..each.clone() };
-                    let report = |p: u8, m: &str| drop(tx.send((i, Some((p, m.to_string())), None)));
-                    let got = sample_frames(state, doc.clone(), &one, &report, cancel);
-                    let _ = tx.send((i, None, Some(got)));
-                }
-            });
+    let mut percent = vec![0usize; ids.len()];
+    let sampled = pool(&ids, state.baker.concurrency, cancel, |&id, report| sample_frames(state, doc.clone(), &SampleRequest { overlay: Some(id.clone()), ..each.clone() }, report, cancel), |i, step| {
+        if let Step::At(p, m) = step {
+            percent[i] = p as usize;
+            progress((percent.iter().sum::<usize>() / ids.len()) as u8, &format!("{}: {m}", ids[i]));
         }
-        drop(tx);
-        let mut percent = vec![0usize; ids.len()];
-        for (i, step, done) in rx {
-            if let Some((p, m)) = step {
-                percent[i] = p as usize;
-                progress((percent.iter().sum::<usize>() / ids.len()) as u8, &format!("{}: {m}", ids[i]));
-            }
-            if let Some(got) = done {
-                results[i] = Some(got);
-            }
-        }
-    });
+    })?;
     let (mut samples, mut warnings) = (Vec::new(), Vec::new());
-    for got in results {
-        let (got, warned) = got.expect("every entry was sampled")?;
+    for got in sampled {
+        let (got, warned) = got?;
         samples.extend(got);
         warnings.extend(warned);
     }

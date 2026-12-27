@@ -54,6 +54,7 @@ export function setText(e: HTMLElement, text: string): void {
 /** What this browser keeps for the editor (`localStorage`). */
 export const loadLocal = (key: string): string | null => { try { return localStorage.getItem(key); } catch { return null; } };
 export const saveLocal = (key: string, v: string): void => { try { localStorage.setItem(key, v); } catch { /* this session only */ } };
+export const dropLocal = (key: string): void => { try { localStorage.removeItem(key); } catch { /* nothing kept */ } };
 /** A kept object, laid over `fallback` so a field added since it was kept has its default. */
 export function loadLocalJSON<T extends object>(key: string, fallback: T): T {
   try { return { ...fallback, ...JSON.parse(loadLocal(key) ?? "{}") }; } catch { return fallback; }

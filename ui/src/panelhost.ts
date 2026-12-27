@@ -2,7 +2,7 @@
 // never knows where that element is.
 
 import { Cmd, command } from "./commands";
-import { button, dragPointer, el, loadLocal, loadLocalJSON, reconcile, saveLocal } from "./dom";
+import { button, dragPointer, dropLocal, el, loadLocal, loadLocalJSON, reconcile, saveLocal } from "./dom";
 import { defaultTree, fillOf, find, groupOf, hasViewer, insert, panelsIn, remove, sanitize, type Group, type Homes, type Node, type Split, type Target } from "./dock";
 import { showMenu, type MenuItem } from "./menu";
 import { toast } from "./store";
@@ -31,6 +31,8 @@ const ROOT_EDGE = 26;
 const DOCK_KEY = "kuma.dock";
 const HOME_KEY = "kuma.panels.home";
 const MOVABLE_KEY = "kuma.dock.movable";
+/** Where a build that let panels float kept the floating ones. */
+const FLOATING_KEY = "kuma.panels.power";
 
 class PanelHost {
   private specs = new Map<string, PanelSpec>();
@@ -159,6 +161,9 @@ class PanelHost {
   layoutDock(): void {
     this.tree = sanitize(loadLocalJSON(DOCK_KEY, {}), new Set(this.specs.keys()), this.firstTree());
     this.apply();
+    const { open } = loadLocalJSON<{ open: string[] }>(FLOATING_KEY, { open: [] });
+    if (Array.isArray(open)) for (const id of open) if (this.specs.has(id) && !groupOf(this.tree, id)) this.dockHome(id);
+    dropLocal(FLOATING_KEY);
   }
 
   /** Put every panel where the tree says. */

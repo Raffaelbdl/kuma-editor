@@ -46,7 +46,7 @@ describe("the inspector's colour picker", { skip: why ? `skipping: ${why}` : fal
     page = await driver(daemon.url);
     await page.until(`!!document.querySelector('.clip[data-id="c1"]')`);
     await selectClip(page, "c1");
-    await page.until(`!!document.querySelector('#inspector [data-prop="curve"] textarea')`);
+    await page.until(`!!document.querySelector('#inspector [data-prop="curve"] input')`);
   });
 
   after(() => {

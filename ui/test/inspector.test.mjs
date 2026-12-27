@@ -537,6 +537,26 @@ describe("the effects a clip is offered", { skip: why ? `skipping: ${why}` : fal
     assert.equal(await page.eval(`${GRADE}.then(e => e.lift.g)`), 0.1);
   });
 
+  it("writes a grade's curves by hand: the tone curve always, the others from a list", async () => {
+    const GRADE = `fetch("/api/project").then(r => r.json()).then(p => p.bin.main.source.tracks[0].clips[0].effects[1])`;
+    const field = (key) => `document.querySelector('.effect [data-prop="${key}"] input')`;
+    const type = (key, value) => page.eval(`(() => { const i = ${field(key)}; i.value = ${JSON.stringify(value)}; i.dispatchEvent(new Event("change", { bubbles: true })); return true; })()`);
+    await caughtUp(page);
+    assert.equal(await page.eval(`!!${field("curve")} && !${field("hue_sat")}`), true);
+    await type("curve", "[0.25, 0.2], [0.75, 0.8]");
+    await page.until(`${GRADE}.then(e => JSON.stringify(e.curve) === "[[0.25,0.2],[0.75,0.8]]")`);
+    await caughtUp(page);
+    await type("curve", "");
+    await page.until(`${GRADE}.then(e => !e.curve?.length)`);
+    await caughtUp(page);
+    assert.equal(await page.eval(`!!${field("curve")}`), true, "emptied, and still there to fill");
+    await page.eval(`(() => { const s = document.querySelector(".effect .add-curve"); s.value = "hue_sat"; s.dispatchEvent(new Event("change", { bubbles: true })); return true; })()`);
+    await page.until(`!!${field("hue_sat")}`);
+    await type("hue_sat", "[0.6, -0.4]");
+    await page.until(`${GRADE}.then(e => JSON.stringify(e.hue_sat) === "[[0.6,-0.4]]")`);
+    assert.equal(await page.eval(`[...document.querySelector(".effect .add-curve").options].some(o => o.value === "hue_sat")`), false);
+  });
+
   it("offers a song the sound's effects, muted or not", async () => {
     await selectClip(page, "c2");
     await page.until(`!!${ADD} && document.querySelector("#inspector h3 .mono")?.textContent === "c2"`);

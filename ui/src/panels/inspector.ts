@@ -26,10 +26,11 @@ type PropSpec =
   | ({ kind: "num"; key: string; label?: string } & NumberOpts)
   | ({ kind: "slider"; key: string; label?: string; min: number; max: number; /** The range is a suggestion, not a limit: the field may be typed past it. */ soft?: boolean } & NumberOpts)
   | { kind: "vec"; label: string; parts: ({ key: string } & NumberOpts)[] }
-  | { kind: "enum"; key: string; label?: string; /** The values, or what reads them when the panel is built. */ options: string[] | (() => { value: string; label?: string }[]); /** Offer none, which leaves the field out. */ optional?: string; title?: string; /** Read the options again, as the list is opened: they are files, which nothing announces. */ refresh?: () => void }
+  | { kind: "enum"; key: string; label?: string; options: string[] }
   | { kind: "text"; key: string; label?: string; /** Empty means the field is left out, not an empty string. */ optional?: boolean }
-  /** `optional`: shown only once it is set, and emptied to take it out. */
-  | { kind: "json"; key: string; label?: string; optional?: boolean }
+  | { kind: "json"; key: string; label?: string }
+  /** A curve, on one line; emptied to take it out. `more`: behind "+ add curve…" until it is set. */
+  | { kind: "points"; key: string; label?: string; more?: boolean; title: string }
   /** Where the effect acts: the whole picture, or inside a shape (`Mask`). */
   | { kind: "mask"; label: string };
 
@@ -106,8 +107,10 @@ const EFFECTS: Partial<Record<Effect["type"], EffectSpec>> = {
       tone("shadows", "The shadows, a third of the way up"),
       tone("highlights", "The highlights, two thirds of the way up"),
       tone("whites", "The brightest tones"),
-      // Written by whoever grades (an agent, mostly), as points; a curve shows once it is set.
-      ...["curve", "curve_r", "curve_g", "curve_b", "hue_sat", "hue_hue", "hue_luma", "luma_sat", "sat_sat"].map((key): PropSpec => ({ kind: "json", key, optional: true })),
+      { kind: "points", key: "curve", title: "The tone curve: points [in, out] from 0 to 1, such as [0.25, 0.22], [0.75, 0.8]" },
+      ...["curve_r", "curve_g", "curve_b"].map((key): PropSpec => ({ kind: "points", key, more: true, title: "This channel's curve: points [in, out] from 0 to 1" })),
+      ...["hue_sat", "hue_hue", "hue_luma"].map((key): PropSpec => ({ kind: "points", key, more: true, title: "Points [hue, amount]: hue 0 to 1 round the circle (skin near 0.34), amount -1 to 1. One point moves every hue: hold the others with points at 0" })),
+      ...["luma_sat", "sat_sat"].map((key): PropSpec => ({ kind: "points", key, more: true, title: "Points [x, amount]: x from 0 to 1, amount -1 to 1" })),
       { kind: "slider", key: "saturation", min: 0, max: 3, step: 0.01, title: "1 leaves it, 0 is black and white" },
       { kind: "slider", key: "vibrance", min: -1, max: 1, step: 0.01, title: "Saturation where there is little, leaving vivid colours (and faces) alone: 1 doubles a dull colour's, -1 greys it" },
       { kind: "text", key: "look", label: "Look LUT", optional: true },
@@ -204,6 +207,9 @@ const openCurves = new Map<string, string>();
 /** Which effects are folded shut, by the same `clip/effect`. */
 const closedEffects = new Set<string>();
 
+/** The grade curves asked for with "+ add curve…" and still empty, as `clip/effect/key`. */
+const askedCurves = new Set<string>();
+
 /** How many points the curve is drawn with. Enough for a Catmull-Rom to look like one. */
 const CURVE_POINTS = 64;
 
@@ -296,7 +302,7 @@ interface PropCtx {
   write: (key: string, v: unknown) => void;
   /** What a numeric field needs on top of its own spec when the value is keyed. */
   timed: (key: string) => Pick<NumberOpts, "readOnly" | "live">;
-  /** The clip the effect is on, when it is on one: what a match measures. */
+  /** The clip the effect is on, when it is on one. */
   clip?: string;
   /** Add another effect of this kind to the owner, with `fields` over what one starts as. */
   another: (fields: Record<string, unknown>) => void;
@@ -324,27 +330,21 @@ function propRow(p: PropSpec, ctx: PropCtx): HTMLElement {
       control = sliderField(num(p.key), (v) => write(p.key, v), { ...p, ...timed(p.key) });
       break;
     case "enum":
-      {
-        const now = String(read(p.key) ?? "");
-        const options: { value: string; label?: string }[] = typeof p.options === "function" ? p.options() : p.options.map((value) => ({ value }));
-        // A value the list does not have — a log whose file is gone — is still shown.
-        if (now && !options.some((o) => o.value === now)) options.push({ value: now, label: `${now} (not found)` });
-        control = selectInput([...(p.optional ? [{ value: "", label: p.optional }] : []), ...options], now, (v) => write(p.key, v === "" && p.optional ? undefined : v));
-        if (p.title) control.title = p.title;
-        if (p.refresh) control.addEventListener("focus", p.refresh);
-      }
+      control = selectInput(p.options.map((value) => ({ value })), String(read(p.key) ?? ""), (v) => write(p.key, v));
       break;
     case "text":
       control = textInput(String(read(p.key) ?? ""), (v) => write(p.key, v === "" && p.optional ? undefined : v));
       break;
     case "json":
-      control = jsonInput(read(p.key) ?? null, (v) => write(p.key, p.optional && Array.isArray(v) && !v.length ? undefined : v));
+      control = jsonInput(read(p.key) ?? null, (v) => write(p.key, v));
+      break;
+    case "points":
+      control = pointsInput((read(p.key) as [number, number][] | undefined) ?? [], (v) => write(p.key, v.length ? v : undefined));
+      control.title = p.title;
       break;
     case "mask":
       // Where and when are a placement's: an entry's effects are over its whole picture.
       control = ctx.clip ? maskControls(ctx) : el("span", "muted tiny", "The whole picture: a shape goes on a clip's own grade");
-      break;
-      break;
       break;
   }
   const line = field(label, control);
@@ -882,8 +882,20 @@ export class Inspector {
       // The toggle is in the head, so a keyframed effect says so while folded too.
       if (anim) head.append(keyToggle(anim));
       head.append(copy, remove);
-      const unset = (p: PropSpec) => p.kind === "json" && !!p.optional && !(cur(p.key) as unknown[] | undefined)?.length;
-      for (const p of spec.props ?? []) if (!unset(p)) body.appendChild(propRow(p, ctx));
+      const hidden: string[] = [];
+      let last: HTMLElement | null = null;
+      for (const p of spec.props ?? []) {
+        const more = p.kind === "points" && p.more;
+        if (more && !(cur(p.key) as unknown[] | undefined)?.length && !askedCurves.has(`${id}/${p.key}`)) { hidden.push(p.key); continue; }
+        const row = body.appendChild(propRow(p, ctx));
+        if (p.kind === "points") last = row;
+      }
+      if (hidden.length && last) {
+        const more = el("select", "add-curve");
+        options(more, hidden.map((value) => ({ value, label: title(value).toLowerCase() })), undefined, "+ add curve…");
+        more.onchange = () => { if (more.value) { askedCurves.add(`${id}/${more.value}`); this.render(); } };
+        last.after(more);
+      }
       if (anim?.animated) body.appendChild(keyRow(anim, id, (fn) => mine.push(fn)));
       if (mine.length) followers.push(() => { if (!closedEffects.has(id)) for (const f of mine) f(); });
       this.host.appendChild(box);
@@ -1047,6 +1059,17 @@ function jsonInput(value: unknown, onChange: (v: unknown) => void): HTMLTextArea
   t.value = JSON.stringify(value, null, 1);
   t.onchange = () => { try { onChange(JSON.parse(t.value)); t.style.borderColor = ""; } catch { t.style.borderColor = "var(--danger)"; } };
   return t;
+}
+
+/** A curve's points, as `[x, y], [x, y]`. */
+function pointsInput(points: [number, number][], onChange: (v: [number, number][]) => void): HTMLInputElement {
+  const input = el("input");
+  input.value = points.map((p) => `[${p.join(", ")}]`).join(", ");
+  input.placeholder = "[x, y], [x, y]";
+  input.onchange = () => {
+    try { onChange(JSON.parse(`[${input.value}]`)); input.style.borderColor = ""; } catch { input.style.borderColor = "var(--danger)"; }
+  };
+  return input;
 }
 
 /** Subtitle cues as editable rows — start, end, text, remove — plus a row to add one. */

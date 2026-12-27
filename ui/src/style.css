@@ -524,6 +524,7 @@ body.scrubbing, body.scrubbing * { cursor: ew-resize !important; user-select: no
 }
 .effect-body { padding: 6px 6px 0; }
 .effect .head button { padding: 0 4px; }
+.effect .add-curve { margin-bottom: 6px; }
 button.fx-remove { border: 0; background: none; color: var(--fg-3); font: 13px/1 var(--sans); }
 button.fx-remove:hover { color: var(--danger); }
 button.fx-copy { border: 0; background: none; color: var(--fg-3); padding: 0 4px; display: inline-flex; align-items: center; }

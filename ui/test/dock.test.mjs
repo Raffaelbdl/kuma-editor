@@ -131,6 +131,19 @@ describe("the dock", { skip: why ? `skipping: ${why}` : false }, () => {
     assert.ok((await page.eval(GROUPS)).startsWith("bin*+blueprints+fonts"));
   });
 
+  it("docks a panel an older build left floating, once", async () => {
+    const before = await page.eval(GROUPS);
+    await page.eval(`(() => {
+      const drop = (n) => n.kind === "group" ? { ...n, tabs: n.tabs.filter((t) => t !== "inspector") } : n.children ? { ...n, children: n.children.map(drop) } : n;
+      localStorage.setItem("kuma.dock", JSON.stringify(drop(JSON.parse(localStorage.getItem("kuma.dock")))));
+      localStorage.setItem("kuma.panels.power", JSON.stringify({ open: ["inspector", "scopes"], geom: {} }));
+      window.old = true; location.reload(); return true;
+    })()`);
+    await page.until(`!window.old && !!document.querySelector('.dock-tab.on[data-panel="inspector"]')`);
+    assert.equal(await page.eval(`localStorage.getItem("kuma.panels.power")`), null);
+    assert.equal((await page.eval(GROUPS)).split("inspector").length, before.split("inspector").length);
+  });
+
   it("keeps the arrangement across a reload, and the rail brings a tab to the front", async () => {
     const before = await page.eval(GROUPS);
     await page.eval(`(location.reload(), true)`);

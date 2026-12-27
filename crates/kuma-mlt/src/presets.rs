@@ -10,7 +10,7 @@ pub struct ExportPreset {
     pub id: &'static str,
     pub description: &'static str,
     pub extension: &'static str,
-    /// Consumer properties passed to `melt`.
+    /// Consumer properties passed to `melt`, besides its `quality` and `speed`.
     pub properties: &'static [(&'static str, &'static str)],
     /// The rate factor a render may set for itself, when the codec has one.
     pub quality: Option<Quality>,
@@ -59,13 +59,11 @@ impl ExportPreset {
         Ok(())
     }
 
-    /// Its consumer properties, with `t`'s quality and speed in place of its own.
+    /// Its consumer properties, its quality and speed among them, as `t` sets them or else its own.
     pub fn tuned<'a>(&'a self, t: &'a Tuning) -> impl Iterator<Item = (&'static str, String)> + 'a {
-        self.properties.iter().map(move |&(k, v)| {
-            let quality = self.quality.filter(|q| q.key == k).and(t.quality).map(|q| q.to_string());
-            let speed = self.speed.filter(|s| s.key == k).and(t.speed.clone());
-            (k, quality.or(speed).unwrap_or_else(|| v.to_string()))
-        })
+        let quality = self.quality.map(|q| (q.key, t.quality.unwrap_or(q.default).to_string()));
+        let speed = self.speed.map(|s| (s.key, t.speed.clone().unwrap_or_else(|| s.default.to_string())));
+        self.properties.iter().map(|&(k, v)| (k, v.to_string())).chain(quality).chain(speed)
     }
 }
 
@@ -113,23 +111,17 @@ const X264_SPEED: Speed = Speed {
 };
 
 /// Clean high-bitrate H.264 upload: YouTube re-encodes everything, so quality beats size.
-macro_rules! youtube_h264 {
-    ($crf:literal) => {
-        &[
-            ("f", "mp4"),
-            ("vcodec", "libx264"),
-            ("preset", "slow"),
-            ("crf", stringify!($crf)),
-            ("profile", "high"),
-            ("pix_fmt", "yuv420p"),
-            ("g", "60"),
-            ("acodec", "aac"),
-            ("ab", "384k"),
-            ("ar", "48000"),
-            ("movflags", "+faststart"),
-        ]
-    };
-}
+const YOUTUBE_H264: &[(&str, &str)] = &[
+    ("f", "mp4"),
+    ("vcodec", "libx264"),
+    ("profile", "high"),
+    ("pix_fmt", "yuv420p"),
+    ("g", "60"),
+    ("acodec", "aac"),
+    ("ab", "384k"),
+    ("ar", "48000"),
+    ("movflags", "+faststart"),
+];
 
 /// The graph's sound alone, as 32-bit float WAV: what `measure_audio` meters.
 pub static AUDIO_ONLY: ExportPreset = ExportPreset {
@@ -147,7 +139,7 @@ pub const PRESETS: &[ExportPreset] = &[
         id: "youtube-1080p",
         description: "H.264 High, yuv420p, CRF 18, AAC 384k, faststart — clean YouTube upload",
         extension: "mp4",
-        properties: youtube_h264!(18),
+        properties: YOUTUBE_H264,
         quality: Some(Quality { default: 18, ..X264_CRF }),
         speed: Some(Speed { default: "slow", ..X264_SPEED }),
         needs: None,
@@ -156,7 +148,7 @@ pub const PRESETS: &[ExportPreset] = &[
         id: "youtube-4k",
         description: "H.264 High, yuv420p, CRF 17, AAC 384k — 4K upload",
         extension: "mp4",
-        properties: youtube_h264!(17),
+        properties: YOUTUBE_H264,
         quality: Some(Quality { default: 17, ..X264_CRF }),
         speed: Some(Speed { default: "slow", ..X264_SPEED }),
         needs: None,
@@ -169,10 +161,8 @@ pub const PRESETS: &[ExportPreset] = &[
         properties: &[
             ("f", "mp4"),
             ("vcodec", "h264_nvenc"),
-            ("preset", "p6"),
             ("tune", "hq"),
             ("rc", "vbr"),
-            ("cq", "21"),
             ("vb", "0"),
             ("profile", "high"),
             ("pix_fmt", "yuv420p"),
@@ -195,8 +185,6 @@ pub const PRESETS: &[ExportPreset] = &[
         properties: &[
             ("f", "mp4"),
             ("vcodec", "libx264"),
-            ("preset", "ultrafast"),
-            ("crf", "26"),
             ("pix_fmt", "yuv420p"),
             ("acodec", "aac"),
             ("ab", "128k"),
@@ -213,10 +201,7 @@ pub const PRESETS: &[ExportPreset] = &[
         properties: &[
             ("f", "webm"),
             ("vcodec", "libvpx-vp9"),
-            ("crf", "24"),
             ("vb", "0"),
-            // libvpx's own default, written out so the dialog's default is what is passed.
-            ("cpu-used", "1"),
             ("pix_fmt", "yuv420p"),
             ("acodec", "libopus"),
             ("ab", "160k"),
@@ -263,22 +248,6 @@ pub fn find(id: &str) -> Option<&'static ExportPreset> {
 mod tests {
     use super::*;
 
-    /// What the dialog shows as a preset's own quality and speed is what the preset passes.
-    #[test]
-    fn a_tunable_default_is_the_presets_own_value() {
-        for p in PRESETS {
-            let has = |k: &str, v: &str| p.properties.iter().any(|&(pk, pv)| pk == k && pv == v);
-            if let Some(q) = p.quality {
-                assert!(has(q.key, &q.default.to_string()), "{}: {}={} is not in its properties", p.id, q.key, q.default);
-                assert!(q.min <= q.default && q.default <= q.max, "{}", p.id);
-            }
-            if let Some(s) = p.speed {
-                assert!(has(s.key, s.default), "{}: {}={} is not in its properties", p.id, s.key, s.default);
-                assert!(s.options.contains(&s.default), "{}", p.id);
-            }
-        }
-    }
-
     /// A render may set its frames at once, and the preset's quality and speed where it has them,
     /// which then replace the preset's own.
     #[test]
@@ -288,8 +257,8 @@ mod tests {
         assert_eq!(youtube.check(&t), Ok(()));
         let props: Vec<_> = youtube.tuned(&t).collect();
         assert!(props.contains(&("crf", "20".into())) && props.contains(&("preset", "medium".into())), "{props:?}");
-        assert_eq!(props.len(), youtube.properties.len(), "replaced, not added");
-        assert_eq!(youtube.tuned(&Tuning::default()).map(|(_, v)| v).collect::<Vec<_>>(), youtube.properties.iter().map(|(_, v)| v.to_string()).collect::<Vec<_>>());
+        let own: Vec<_> = youtube.tuned(&Tuning::default()).collect();
+        assert!(own.contains(&("crf", "18".into())) && own.contains(&("preset", "slow".into())) && own.len() == props.len(), "{own:?}");
 
         let refused = |id, t: Tuning| find(id).unwrap().check(&t).unwrap_err();
         assert_eq!(refused("youtube-1080p", Tuning { threads: Some(0), ..Tuning::default() }), "threads must be between 1 and 64, not 0");

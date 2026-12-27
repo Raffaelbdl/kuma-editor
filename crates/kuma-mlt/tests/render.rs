@@ -7,8 +7,19 @@ use std::process::Command;
 use kuma_mlt::melt::snapshot;
 use kuma_mlt::{compile, presets, render, CompileOptions, OverlayBake, RenderJob, Streams, Tuning};
 
-fn have(bin: &str) -> bool {
-    Command::new(bin).arg("-version").output().map(|o| o.status.success()).unwrap_or(false)
+/// A folder for a test that drives ffmpeg and melt, or `None`, said, where they are missing.
+fn scratch() -> Option<tempfile::TempDir> {
+    let have = kuma_mlt::melt::melt_available() && Command::new("ffmpeg").arg("-version").output().is_ok();
+    if !have {
+        eprintln!("skipping: no ffmpeg or melt");
+    }
+    have.then(|| tempfile::tempdir().unwrap())
+}
+
+/// `p` compiled to `file`.
+fn write(file: std::path::PathBuf, p: &kuma_core::Project, opts: &CompileOptions) -> std::path::PathBuf {
+    std::fs::write(&file, compile(p, opts).unwrap()).unwrap();
+    file
 }
 
 fn ffmpeg(args: &[&str]) {
@@ -49,11 +60,7 @@ fn make_media(root: &Path) {
 
 #[test]
 fn renders_reference_project_with_melt() {
-    if !have("ffmpeg") || !have("melt") {
-        eprintln!("ffmpeg/melt not available; skipping render test");
-        return;
-    }
-    let tmp = tempfile::tempdir().unwrap();
+    let Some(tmp) = scratch() else { return };
     let root = tmp.path().to_path_buf();
     make_media(&root);
 
@@ -140,11 +147,7 @@ fn renders_reference_project_with_melt() {
 /// The preview's two half graphs must each play exactly what the full graph plays of their stream.
 #[test]
 fn each_half_graph_matches_the_full_graph() {
-    if !have("ffmpeg") || !have("melt") {
-        eprintln!("ffmpeg/melt not available; skipping stream split test");
-        return;
-    }
-    let tmp = tempfile::tempdir().unwrap();
+    let Some(tmp) = scratch() else { return };
     let root = tmp.path().to_path_buf();
     make_media(&root);
 
@@ -187,11 +190,7 @@ fn each_half_graph_matches_the_full_graph() {
 /// effect or an MLT upgrade that breaks this is caught here.
 #[test]
 fn parallel_frames_render_what_serial_frames_do() {
-    if !have("ffmpeg") || !have("melt") {
-        eprintln!("ffmpeg/melt not available; skipping parallel frames test");
-        return;
-    }
-    let tmp = tempfile::tempdir().unwrap();
+    let Some(tmp) = scratch() else { return };
     let root = tmp.path().to_path_buf();
     make_media(&root);
     std::fs::create_dir_all(root.join("moving")).unwrap();
@@ -203,8 +202,7 @@ fn parallel_frames_render_what_serial_frames_do() {
     opts.size = Some((480, 270));
     opts.bakes.insert("o_c1".into(), OverlayBake { resource: root.join("moving/frame_%06d.png"), is_still: false });
     opts.bakes.insert("o_c2".into(), OverlayBake { resource: root.join("media/logo.png"), is_still: true });
-    let mlt = root.join("reference.mlt");
-    std::fs::write(&mlt, compile(&p, &opts).unwrap()).unwrap();
+    let mlt = write(root.join("reference.mlt"), &p, &opts);
 
     let md5s = |threads: usize| -> [Vec<String>; 2] {
         let props = [("vcodec", "rawvideo"), ("pix_fmt", "rgb24"), ("acodec", "pcm_s16le"), ("ar", "48000"), ("ac", "2")];
@@ -224,23 +222,18 @@ fn parallel_frames_render_what_serial_frames_do() {
 
 #[test]
 fn the_nvenc_preset_renders_where_there_is_a_gpu() {
-    if !have("ffmpeg") || !have("melt") {
-        eprintln!("ffmpeg/melt not available; skipping");
-        return;
-    }
+    let Some(tmp) = scratch() else { return };
     let preset = presets::find("youtube-nvenc").unwrap();
     if let Err(why) = kuma_mlt::presets::available(preset) {
         eprintln!("skipping: youtube-nvenc is not available here: {why}");
         return;
     }
-    let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path().to_path_buf();
     make_media(&root);
     let p = kuma_core::parse_project(include_str!("fixtures/reference.kuma.json")).unwrap();
     let mut opts = CompileOptions::new(&root);
     opts.size = Some((640, 360));
-    let mlt = root.join("reference.mlt");
-    std::fs::write(&mlt, compile(&p, &opts).unwrap()).unwrap();
+    let mlt = write(root.join("reference.mlt"), &p, &opts);
     let encode = |name: &str, tuning: Tuning| {
         let out = root.join(name);
         let job = RenderJob { mlt_file: mlt.clone(), output: out.clone(), preset, range: Some((0, 89)), tuning, extra: vec![] };
@@ -261,11 +254,7 @@ fn the_nvenc_preset_renders_where_there_is_a_gpu() {
 
 #[test]
 fn a_baked_overlay_plays_at_the_project_rate() {
-    if !have("ffmpeg") || !have("melt") {
-        eprintln!("ffmpeg/melt not available; skipping");
-        return;
-    }
-    let tmp = tempfile::tempdir().unwrap();
+    let Some(tmp) = scratch() else { return };
     let root = tmp.path();
     std::fs::create_dir_all(root.join("bake")).unwrap();
     ffmpeg(&["-f", "lavfi", "-i", "color=c=black:size=320x180:rate=30:duration=2,format=gray,geq=lum='N*4',format=rgba",
@@ -282,8 +271,7 @@ fn a_baked_overlay_plays_at_the_project_rate() {
     }).to_string()).unwrap();
     let mut opts = CompileOptions::new(root);
     opts.bakes.insert("o".into(), OverlayBake { resource: root.join("bake/frame_%06d.png"), is_still: false });
-    let mlt = root.join("rate.mlt");
-    std::fs::write(&mlt, compile(&p, &opts).unwrap()).unwrap();
+    let mlt = write(root.join("rate.mlt"), &p, &opts);
 
     for frame in [15i64, 45] {
         let png = root.join(format!("f{frame}.png"));
@@ -301,11 +289,7 @@ fn a_baked_overlay_plays_at_the_project_rate() {
 
 #[test]
 fn a_blend_mode_changes_the_pixels() {
-    if !have("ffmpeg") || !have("melt") {
-        eprintln!("ffmpeg/melt not available; skipping");
-        return;
-    }
-    let tmp = tempfile::tempdir().unwrap();
+    let Some(tmp) = scratch() else { return };
     let root = tmp.path();
     let screen = serde_json::json!([ { "type": "blend", "mode": "screen" } ]);
     let (top, screened) = ([64, 96, 192], [184, 196, 232]);
@@ -331,8 +315,7 @@ fn a_blend_mode_changes_the_pixels() {
                 ], "markers": [] } }
             }
         }).to_string()).unwrap();
-        let mlt = root.join(format!("blend{n}.mlt"));
-        std::fs::write(&mlt, compile(&p, &CompileOptions::new(root)).unwrap()).unwrap();
+        let mlt = write(root.join(format!("blend{n}.mlt")), &p, &CompileOptions::new(root));
         for (frame, want) in [15, 45, 75].into_iter().zip(wants) {
             let png = root.join(format!("blend{n}-{frame}.png"));
             snapshot(&mlt, frame, &png).expect("snapshot");
@@ -353,8 +336,7 @@ fn small_project(bin: serde_json::Value) -> kuma_core::Project {
 fn sound(root: &Path, p: &kuma_core::Project, name: &str) -> Vec<f32> {
     let mut opts = CompileOptions::new(root);
     opts.streams = Streams::Audio;
-    let mlt = root.join(format!("{name}.mlt"));
-    std::fs::write(&mlt, compile(p, &opts).unwrap()).unwrap();
+    let mlt = write(root.join(format!("{name}.mlt")), p, &opts);
     let wav = root.join(format!("{name}.wav"));
     let job = RenderJob { mlt_file: mlt, output: wav.clone(), preset: &presets::AUDIO_ONLY, range: None, tuning: Tuning { threads: Some(1), ..Tuning::default() }, extra: vec![] };
     render(&job, &std::sync::atomic::AtomicBool::new(false), |_| {}).expect("melt render");
@@ -368,11 +350,7 @@ fn peak(s: &[f32]) -> f32 {
 
 #[test]
 fn a_limiter_holds_its_ceiling_on_the_master_and_on_each_placement() {
-    if !have("ffmpeg") || !have("melt") {
-        eprintln!("ffmpeg/melt not available; skipping");
-        return;
-    }
-    let tmp = tempfile::tempdir().unwrap();
+    let Some(tmp) = scratch() else { return };
     let root = tmp.path();
     ffmpeg(&["-f", "lavfi", "-i", "anoisesrc=color=pink:amplitude=0.3:duration=4:sample_rate=48000:seed=131", "-c:a", "pcm_s16le", &root.join("noise.wav").to_string_lossy()]);
     let master = |effects: serde_json::Value| small_project(serde_json::json!({
@@ -409,11 +387,7 @@ fn a_limiter_holds_its_ceiling_on_the_master_and_on_each_placement() {
 
 #[test]
 fn a_clip_past_its_sources_end_leaves_the_clips_after_it_in_place() {
-    if !have("ffmpeg") || !have("melt") {
-        eprintln!("ffmpeg/melt not available; skipping");
-        return;
-    }
-    let tmp = tempfile::tempdir().unwrap();
+    let Some(tmp) = scratch() else { return };
     let root = tmp.path();
     ffmpeg(&["-f", "lavfi", "-i", "color=c=0x00ff00:size=64x36:rate=30", "-frames:v", "10", "-c:v", "libx264", "-pix_fmt", "yuv420p", &root.join("short.mp4").to_string_lossy()]);
     let p = small_project(serde_json::json!({
@@ -430,8 +404,7 @@ fn a_clip_past_its_sources_end_leaves_the_clips_after_it_in_place() {
     }));
     let issues = kuma_core::validate(&p, &Default::default());
     assert!(issues.iter().any(|i| i.message.contains("last 2 frames")), "{issues:?}");
-    let mlt = root.join("short.mlt");
-    std::fs::write(&mlt, compile(&p, &CompileOptions::new(root)).unwrap()).unwrap();
+    let mlt = write(root.join("short.mlt"), &p, &CompileOptions::new(root));
     let near = |got: &[u8], want: [u8; 3]| got.iter().zip(want).all(|(g, w)| (*g as i32 - w as i32).abs() <= 24);
     for (frame, want) in [(9, [0, 255, 0]), (10, [255, 0, 0]), (11, [255, 0, 0]), (12, [0, 0, 255])] {
         let png = root.join(format!("short{frame}.png"));
@@ -443,11 +416,7 @@ fn a_clip_past_its_sources_end_leaves_the_clips_after_it_in_place() {
 
 #[test]
 fn a_freeze_holds_the_frame_its_clip_shows_at_t() {
-    if !have("ffmpeg") || !have("melt") {
-        eprintln!("ffmpeg/melt not available; skipping");
-        return;
-    }
-    let tmp = tempfile::tempdir().unwrap();
+    let Some(tmp) = scratch() else { return };
     let root = tmp.path();
     ffmpeg(&["-f", "lavfi", "-i", "color=c=black:size=64x36:rate=30:duration=4,format=gray,geq=lum='N*2',format=yuv420p",
         "-c:v", "libx264", "-qp", "0", "-preset", "ultrafast", &root.join("ramp.mp4").to_string_lossy()]);
@@ -466,8 +435,7 @@ fn a_freeze_holds_the_frame_its_clip_shows_at_t() {
         }))
     };
     let write = |name: &str, p: &kuma_core::Project| {
-        let mlt = root.join(format!("{name}.mlt"));
-        std::fs::write(&mlt, compile(p, &CompileOptions::new(root)).unwrap()).unwrap();
+        let mlt = write(root.join(format!("{name}.mlt")), p, &CompileOptions::new(root));
         mlt
     };
     let (frozen, plain) = (write("frozen", &doc(true)), write("plain", &doc(false)));
@@ -489,11 +457,7 @@ fn a_freeze_holds_the_frame_its_clip_shows_at_t() {
 
 #[test]
 fn a_rotation_turns_about_the_pictures_centre() {
-    if !have("ffmpeg") || !have("melt") {
-        eprintln!("ffmpeg/melt not available; skipping");
-        return;
-    }
-    let tmp = tempfile::tempdir().unwrap();
+    let Some(tmp) = scratch() else { return };
     let root = tmp.path();
     let mut p = small_project(serde_json::json!({
         "white": { "source": { "color": "#ffffff" } },
@@ -502,8 +466,7 @@ fn a_rotation_turns_about_the_pictures_centre() {
         ] } ] } }
     }));
     (p.width, p.height) = (320, 180);
-    let mlt = root.join("rot.mlt");
-    std::fs::write(&mlt, compile(&p, &CompileOptions::new(root)).unwrap()).unwrap();
+    let mlt = write(root.join("rot.mlt"), &p, &CompileOptions::new(root));
     let png = root.join("rot.png");
     snapshot(&mlt, 15, &png).expect("snapshot");
     let grey = Command::new("ffmpeg").args(["-v", "error", "-i"]).arg(&png).args(["-pix_fmt", "gray", "-f", "rawvideo", "-"]).output().unwrap().stdout;
@@ -515,11 +478,7 @@ fn a_rotation_turns_about_the_pictures_centre() {
 
 #[test]
 fn an_auto_level_keeps_a_drifting_source_level() {
-    if !have("ffmpeg") || !have("melt") {
-        eprintln!("ffmpeg/melt not available; skipping");
-        return;
-    }
-    let tmp = tempfile::tempdir().unwrap();
+    let Some(tmp) = scratch() else { return };
     let root = tmp.path();
     ffmpeg(&["-f", "lavfi", "-i", "sine=frequency=330:duration=20:sample_rate=48000", "-af", "volume='0.05+0.9*(t/20)':eval=frame", "-c:a", "pcm_s16le", &root.join("drift.wav").to_string_lossy()]);
     let doc = |effects: serde_json::Value| small_project(serde_json::json!({
@@ -545,11 +504,7 @@ fn an_auto_level_keeps_a_drifting_source_level() {
 
 #[test]
 fn a_grade_renders_the_colour_kuma_computes() {
-    if !have("ffmpeg") || !have("melt") {
-        eprintln!("ffmpeg/melt not available; skipping");
-        return;
-    }
-    let tmp = tempfile::tempdir().unwrap();
+    let Some(tmp) = scratch() else { return };
     let root = tmp.path();
     std::fs::create_dir_all(root.join("luts")).unwrap();
     std::fs::write(root.join("luts/invert.cube"), "LUT_1D_SIZE 2\n1 1 1\n0 0 0\n").unwrap();
@@ -582,11 +537,7 @@ fn a_grade_renders_the_colour_kuma_computes() {
 
 #[test]
 fn masked_effects_on_one_clip_each_keep_to_their_mask() {
-    if !have("ffmpeg") || !have("melt") {
-        eprintln!("ffmpeg/melt not available; skipping");
-        return;
-    }
-    let tmp = tempfile::tempdir().unwrap();
+    let Some(tmp) = scratch() else { return };
     let root = tmp.path();
     ffmpeg(&["-f", "lavfi", "-i", "color=c=0xc80000:size=280x180,format=rgba,pad=320:180:0:0:color=black@0.0", "-frames:v", "1", "-pix_fmt", "rgba", &root.join("card.png").to_string_lossy()]);
     let grey = |x: i32| serde_json::json!({ "type": "color", "saturation": 0, "mask": { "shape": "rectangle", "x": x, "y": 70, "w": 40, "h": 40 } });
@@ -621,8 +572,7 @@ fn masked_effects_on_one_clip_each_keep_to_their_mask() {
             ] } }
         }));
         (p.width, p.height) = (320, 180);
-        let mlt = root.join(format!("{name}.mlt"));
-        std::fs::write(&mlt, compile(&p, &CompileOptions::new(root)).unwrap()).unwrap();
+        let mlt = write(root.join(format!("{name}.mlt")), &p, &CompileOptions::new(root));
         let png = root.join(format!("{name}.png"));
         snapshot(&mlt, 15, &png).expect("snapshot");
         for x in [10, 40, 80, 120, 160, 200, 240, 270, 290, 310] {
@@ -641,11 +591,7 @@ fn masked_effects_on_one_clip_each_keep_to_their_mask() {
 
 #[test]
 fn a_moving_mask_keeps_the_clips_time() {
-    if !have("ffmpeg") || !have("melt") {
-        eprintln!("ffmpeg/melt not available; skipping");
-        return;
-    }
-    let tmp = tempfile::tempdir().unwrap();
+    let Some(tmp) = scratch() else { return };
     let root = tmp.path();
     ffmpeg(&["-f", "lavfi", "-i", "color=c=0xc80000:size=320x180:rate=30:duration=10", "-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p",
         &root.join("red.mp4").to_string_lossy()]);
@@ -687,8 +633,7 @@ fn a_moving_mask_keeps_the_clips_time() {
             "main": { "source": { "tracks": [ { "id": "v1", "clips": clips, "transitions": transitions } ] } }
         }));
         (p.width, p.height) = (320, 180);
-        let mlt = root.join("moving.mlt");
-        std::fs::write(&mlt, compile(&p, &CompileOptions::new(root)).unwrap()).unwrap();
+        let mlt = write(root.join("moving.mlt"), &p, &CompileOptions::new(root));
         for frame in [12, 30, 57] {
             let png = root.join("moving.png");
             snapshot(&mlt, 30 + frame, &png).expect("snapshot");

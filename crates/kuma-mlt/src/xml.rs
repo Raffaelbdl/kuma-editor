@@ -16,35 +16,25 @@ impl XmlWriter {
         }
     }
 
-    /// `<tag a="b">` and increase depth.
-    pub fn open(&mut self, tag: &str, attrs: &[(&str, String)]) {
+    fn tag(&mut self, tag: &str, attrs: &[(&str, String)], end: &str) {
         self.indent();
         self.buf.push('<');
         self.buf.push_str(tag);
         for (k, v) in attrs {
-            self.buf.push(' ');
-            self.buf.push_str(k);
-            self.buf.push_str("=\"");
-            self.buf.push_str(&escape(v));
-            self.buf.push('"');
+            self.buf.push_str(&format!(" {k}=\"{}\"", escape(v)));
         }
-        self.buf.push_str(">\n");
+        self.buf.push_str(end);
+    }
+
+    /// `<tag a="b">` and increase depth.
+    pub fn open(&mut self, tag: &str, attrs: &[(&str, String)]) {
+        self.tag(tag, attrs, ">\n");
         self.depth += 1;
     }
 
     /// `<tag a="b"/>`.
     pub fn empty(&mut self, tag: &str, attrs: &[(&str, String)]) {
-        self.indent();
-        self.buf.push('<');
-        self.buf.push_str(tag);
-        for (k, v) in attrs {
-            self.buf.push(' ');
-            self.buf.push_str(k);
-            self.buf.push_str("=\"");
-            self.buf.push_str(&escape(v));
-            self.buf.push('"');
-        }
-        self.buf.push_str("/>\n");
+        self.tag(tag, attrs, "/>\n");
     }
 
     pub fn close(&mut self, tag: &str) {

@@ -107,7 +107,7 @@ pub fn try_preset(preset: &ExportPreset) -> Result<(), String> {
     // Progressive, as every kuma profile is: NVENC refuses melt's default, interlaced PAL.
     let mut args: Vec<String> = ["-silent", "-profile", "atsc_720p_25", "color:black", "in=0", "out=4", "-consumer"].map(String::from).to_vec();
     args.push(format!("avformat:{}", out.to_string_lossy()));
-    args.extend(preset.properties.iter().map(|(k, v)| format!("{k}={v}")));
+    args.extend(preset.tuned(&Tuning::default()).map(|(k, v)| format!("{k}={v}")));
     args.push("an=1".into());
     let run = run_args(&args, &out);
     let _ = std::fs::remove_file(&out);

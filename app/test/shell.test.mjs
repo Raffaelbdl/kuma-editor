@@ -128,6 +128,16 @@ describe("the shell", { skip }, () => {
     await until("the launcher", () => run(`visible().join() === "kuma"`));
   });
 
+  it("quits, and stops its daemon, when the last project closes", async () => {
+    const file = write("last.kuma.json", '{"master":"main","bin":{}}');
+    const { run, exited } = await start(file);
+    await until("the editor", () => run(`visible().includes("last — kuma")`));
+    const pid = pidOf(file);
+    await run(`void setImmediate(() => electron.BrowserWindow.getAllWindows().find((w) => w.getTitle() === "last — kuma").close())`);
+    await exited;
+    await until("the daemon is gone", () => !alive(pid));
+  });
+
   it("holds a title-bar menu open until it closes", async () => {
     const { run } = await start(write("menu.kuma.json", '{"master":"main","bin":{}}'));
     await until("the editor", () => run(`visible().includes("menu — kuma")`));

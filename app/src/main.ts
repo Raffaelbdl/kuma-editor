@@ -65,11 +65,6 @@ function hideLauncher() {
   if (launcher && !launcher.isDestroyed()) launcher.hide();
 }
 
-/** With no editor left, the launcher is the way back in. */
-function launcherIfAlone() {
-  if (editors.size === 0 && !quitting) showLauncher();
-}
-
 /** A window carrying the editor's preload may show the daemon's pages and nothing else. */
 function guardNavigation(win: BrowserWindow, d: Daemon) {
   // External links belong in the user's browser, never in a new chromeless window.
@@ -114,7 +109,8 @@ function editorFor(d: Daemon): BrowserWindow {
     editors.delete(win);
     daemon.stop(d);
     rebuildMenu();
-    launcherIfAlone();
+    // Closing the last project window ends the session.
+    if (editors.size === 0) app.quit();
   });
   win.loadURL(d.url);
   return win;
@@ -158,7 +154,8 @@ async function openProject(file: string, from?: BrowserWindow): Promise<void> {
     }, from);
   } finally {
     starting.delete(target);
-    launcherIfAlone();
+    // Nothing opened and nothing else is: the launcher is the way back in.
+    if (editors.size === 0 && !quitting) showLauncher();
   }
 }
 
@@ -197,8 +194,14 @@ async function reportDaemonExit(dead: Daemon, code: number | null, signal: strin
     defaultId: 0,
     cancelId: 1,
   });
+  if (response === 0) {
+    // Kept until its replacement is up, and closed without ending the session.
+    editors.delete(win);
+    win.removeAllListeners("closed");
+    win.hide();
+    await openProject(dead.projectFile);
+  }
   win.destroy();
-  if (response === 0) await openProject(dead.projectFile);
 }
 
 // ---------------------------------------------------------------- menu

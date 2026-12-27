@@ -2,7 +2,7 @@
 
 ## Bringing it in
 
-- `add_media` with `paths` or a folder; `dry_run` probes first. Originals stay in `media/`, never
+- `add_media` with `paths` or a folder. Originals stay in `media/`, never
   overwritten; `kuma -p <project file> reprobe` after a replacement.
 - SVG is refused: `rsvg-convert` it.
 

@@ -11,8 +11,6 @@
     "app": "npm --prefix app run start",
     "app:build": "npm --prefix app run build",
     "app:install": "npm --prefix app run install-desktop",
-    "overlay:preview": "hyperframes preview overlays",
-    "overlay:doctor": "hyperframes doctor",
     "test": "bash scripts/test.sh",
     "app:test": "npm --prefix app test",
     "ui:test": "npm --prefix ui test"

@@ -189,14 +189,6 @@ enum Cmd {
     },
     /// Validate the project and print issues (exit 1 on errors).
     Validate,
-    /// Print a project document in the form kuma stores it: upgraded, with every field at
-    /// its default left out. A script that builds a project canonicalises its own document
-    /// before diffing it against the stored one, so only real differences show.
-    Canonical {
-        /// The document to read; `-` (the default) is stdin.
-        #[arg(default_value = "-")]
-        file: PathBuf,
-    },
     /// Print the JSON Patch that makes the project the one a document describes: for a
     /// script that builds the whole project. Apply it with `apply_edits` (`patch_path`)
     /// at the revision printed on stderr; run again afterwards, it prints `[]`.
@@ -742,11 +734,6 @@ async fn main() -> anyhow::Result<()> {
             if kuma_core::validate::has_errors(&issues) {
                 std::process::exit(1);
             }
-        }
-        Cmd::Canonical { file } => {
-            // A document, not the project: no repository, no daemon, nothing loaded.
-            let text = if file.as_os_str() == "-" { std::io::read_to_string(std::io::stdin())? } else { std::fs::read_to_string(file)? };
-            println!("{}", kuma_core::canonical(&text).map_err(|e| anyhow::anyhow!("{}: {e}", file.display()))?);
         }
         Cmd::Diff { file, keep, base } => {
             // The file the daemon saves on every edit: no daemon needed, none disturbed.

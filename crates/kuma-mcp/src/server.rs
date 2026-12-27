@@ -665,10 +665,6 @@ pub struct AddMedia {
     pub parent: Option<String>,
     #[serde(default)]
     pub base_revision: Option<u64>,
-    /// Probe the named files (`path`, `paths`) and say what each is — kind, duration, size,
-    /// fps, audio — adding nothing: to decide what to add, or where a clip can read to.
-    #[serde(default)]
-    pub dry_run: Option<bool>,
 }
 
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
@@ -852,17 +848,8 @@ impl KumaServer {
         self.get("/api/presets").await
     }
 
-    #[tool(description = "Probe media and add it to the bin as one undoable edit: a file (`path`), a list (`paths`) or a folder (its media files; `recursive` for subfolders). What is skipped is said, and a file already in the bin is skipped, so adding a folder again adds what is new. Returns `ids` to reference from clips. `dry_run` probes the files and adds nothing. More in `timeline_guide`.")]
+    #[tool(description = "Probe media and add it to the bin as one undoable edit: a file (`path`), a list (`paths`) or a folder (its media files; `recursive` for subfolders). What is skipped is said, and a file already in the bin is skipped, so adding a folder again adds what is new. Returns `ids` to reference from clips. More in `timeline_guide`.")]
     async fn add_media(&self, Parameters(p): Parameters<AddMedia>) -> Result<CallToolResult, McpError> {
-        if p.dry_run.unwrap_or(false) {
-            let mut probed = Vec::new();
-            for path in p.path.iter().chain(p.paths.iter().flatten()) {
-                let mut one = self.client.get_query("/api/media/probe", &[("path", path)]).await.map_err(|e| err(anyhow::anyhow!("`{path}`: {e:#} (a dry run probes files, not folders)")))?;
-                one["path"] = json!(path);
-                probed.push(one);
-            }
-            return Ok(ok_json(&json!({ "probed": probed })));
-        }
         let body = json!({ "path": p.path, "paths": p.paths.unwrap_or_default(), "recursive": p.recursive.unwrap_or(false), "id": p.id, "parent": p.parent, "base_revision": p.base_revision, "origin": "mcp: add media" });
         self.post("/api/bin", &body).await
     }

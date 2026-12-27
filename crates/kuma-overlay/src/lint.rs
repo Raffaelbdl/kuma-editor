@@ -8,8 +8,12 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
 use crate::bake::{BakeError, BakeRequest, Baker};
+use crate::inject::{attr, attrs, tags};
 
+mod js;
 mod landing;
+
+use js::strip_comments;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -318,8 +322,8 @@ fn is_han(c: char) -> bool {
 
 /// The `lang` of the document's `<html>`, if it has one.
 fn page_lang(html: &str) -> Option<String> {
-    let tag = crate::inject::tags(html).find(|t| t.name.eq_ignore_ascii_case("html"))?;
-    crate::inject::attr(tag.text, "lang").filter(|v| !v.is_empty()).map(str::to_string)
+    let tag = tags(html).find(|t| t.name.eq_ignore_ascii_case("html"))?;
+    attr(tag.text, "lang").filter(|v| !v.is_empty()).map(str::to_string)
 }
 
 /// The overlay's own scripts: inline, and the local files it links that are not `_vendor/`'s,
@@ -470,71 +474,15 @@ fn reads_duration(scripts: &str) -> bool {
 /// Everything inside `<script>` tags, comments removed.
 fn script_text(html: &str) -> String {
     let mut out = String::new();
-    let mut rest = html;
-    while let Some(start) = rest.find("<script") {
-        let after = &rest[start..];
-        let Some(open_end) = after.find('>') else { break };
-        let Some(close) = after.find("</script") else { break };
-        let tag = &after[..open_end];
-        let body = &after[open_end + 1..close];
-        if !tag.contains("kuma-inject") {
-            out.push_str(&strip_comments(body));
-            out.push('\n');
+    let mut tags = tags(html);
+    while let Some(open) = tags.next() {
+        if !open.name.eq_ignore_ascii_case("script") || attr(open.text, "id") == Some("kuma-inject") {
+            continue;
         }
-        rest = &after[close + 8..];
-    }
-    out
-}
-
-/// Drop `//` and `/* */` comments, leaving string literals alone so a `https://` inside one is not
-/// read as the start of a comment.
-fn strip_comments(js: &str) -> String {
-    let b: Vec<char> = js.chars().collect();
-    let mut out = String::with_capacity(js.len());
-    let mut i = 0;
-    while i < b.len() {
-        let c = b[i];
-        match c {
-            '"' | '\'' | '`' => {
-                // A string literal, copied through with its escapes.
-                let quote = c;
-                out.push(c);
-                i += 1;
-                while i < b.len() {
-                    out.push(b[i]);
-                    if b[i] == '\\' {
-                        if i + 1 < b.len() {
-                            out.push(b[i + 1]);
-                        }
-                        i += 2;
-                        continue;
-                    }
-                    if b[i] == quote {
-                        i += 1;
-                        break;
-                    }
-                    i += 1;
-                }
-            }
-            '/' if i + 1 < b.len() && b[i + 1] == '/' => {
-                while i < b.len() && b[i] != '\n' {
-                    i += 1;
-                }
-            }
-            '/' if i + 1 < b.len() && b[i + 1] == '*' => {
-                i += 2;
-                while i + 1 < b.len() && !(b[i] == '*' && b[i + 1] == '/') {
-                    i += 1;
-                }
-                i = (i + 2).min(b.len());
-                // Keep the newline count roughly honest for anything reading lines later.
-                out.push(' ');
-            }
-            _ => {
-                out.push(c);
-                i += 1;
-            }
-        }
+        // The tag after a script's own is the one that closes it.
+        let Some(close) = tags.next() else { break };
+        out.push_str(&strip_comments(&html[open.end..close.start]));
+        out.push('\n');
     }
     out
 }
@@ -562,17 +510,16 @@ fn used_vars(html: &str) -> std::collections::BTreeSet<String> {
     out
 }
 
-/// Local files the document references: `src="…"` and `href="…"` that are not URLs.
+/// Local files the document references, by any `…src` or `…href` that is not a URL: as paths in the
+/// overlay folder, or as written when they lead out of it.
 fn local_refs(html: &str) -> Vec<String> {
     let mut out = Vec::new();
-    for attr in ["src=\"", "href=\""] {
-        let mut rest = html;
-        while let Some(i) = rest.find(attr) {
-            rest = &rest[i + attr.len()..];
-            let Some(end) = rest.find('"') else { break };
-            let v = &rest[..end];
-            if is_local_url(v) && !v.starts_with('#') {
-                out.push(v.to_string());
+    for tag in tags(html).filter(|t| !t.name.starts_with('!')) {
+        for (_, value) in attrs(tag.text).filter(|(name, _)| name.ends_with("src") || name.ends_with("href")) {
+            let url = value.map_or("", |(a, b)| &tag.text[a..b]);
+            let path = url.split(['?', '#']).next().unwrap_or_default().trim();
+            if is_local_url(path) {
+                out.push(relative_path("", path).unwrap_or_else(|| path.to_string()));
             }
         }
     }
@@ -841,12 +788,52 @@ mod tests {
           <script>// never use Date.now() or setTimeout here
           /* nor Math.random() */
           const url = "https://example.com/x"; // a protocol is not a comment
+          const bare = s.replace(/"/g, ''); // never Date.now() here
+          const half = `${n / 2 /* Math.random() */}"`; // nor setTimeout
           </script>"#;
         let found = contract_findings(html, &manifest(&[]), dir.path());
         assert!(found.is_empty(), "{found:?}");
         // …and the real thing still is.
         let real = r#"<div data-composition-id="main" data-no-timeline></div><script>const t = Date.now();</script>"#;
         assert!(contract_findings(real, &manifest(&[]), dir.path()).iter().any(|f| f.code == "wall_clock"));
+    }
+
+    /// A file the page asks for is looked up as the browser looks it up, and what only reads like a
+    /// tag asks for nothing.
+    #[test]
+    fn a_referenced_file_is_found_as_the_browser_finds_it() {
+        let dir = tempfile::tempdir().unwrap();
+        for f in ["here.png", "he re.png"] {
+            std::fs::write(dir.path().join(f), "").unwrap();
+        }
+        std::fs::write(dir.path().join("engine.js"), "Date.now()").unwrap();
+        let found = |body: &str| -> Vec<String> {
+            let html = format!(r#"<div data-composition-id="main" data-no-timeline></div>{body}"#);
+            contract_findings(&html, &manifest(&[]), dir.path()).into_iter().map(|f| format!("{} {}", f.code, f.message.split('`').nth(1).unwrap_or_default())).collect()
+        };
+        for gone in [
+            r#"<img src="gone.png">"#,
+            "<img src='gone.png'>",
+            "<img src=gone.png>",
+            r#"<img alt="a > b" src="gone.png">"#,
+            r#"<img onload="this.src = 'here.png'" src="gone.png">"#,
+            r#"<div data-composition-src="gone.png"></div>"#,
+        ] {
+            assert_eq!(found(gone), ["missing_asset gone.png"], "{gone}");
+        }
+        assert_eq!(found(r#"<img src="../x.png">"#), ["missing_asset ../x.png"], "outside the folder, which the bake does not stage");
+        for script in ["<script src='engine.js'></script>", r#"<script src="engine.js?v=2"></script>"#] {
+            assert_eq!(found(script), ["wall_clock Date.now()"], "{script}");
+        }
+        for fine in [
+            r#"<img src="here.png?v=2">"#,
+            r#"<img src="he%20re.png">"#,
+            r##"<svg><use href="#mark"/></svg>"##,
+            r#"<!-- <img src="old.png"><script src="old.js"></script><script>Date.now()</script> -->"#,
+            r#"<script>const made = '<img src="made.png">';</script>"#,
+        ] {
+            assert_eq!(found(fine), Vec::<String>::new(), "{fine}");
+        }
     }
 
     /// A `point` var reaches CSS as two properties; both name the one var.

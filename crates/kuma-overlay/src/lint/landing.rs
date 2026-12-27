@@ -2,6 +2,7 @@
 
 use std::collections::HashMap;
 
+use super::js::{is_ident, kinds, Kind};
 use crate::inject::{attr, is_void, tags};
 
 /// A place a var's text is written: an element (`at`, `#id`) or the page (`None`), with the nearest
@@ -53,15 +54,6 @@ enum Sink {
     Page,
 }
 
-/// What each byte of a script is: code, a quoted string, or inside a template literal (its `${…}`
-/// included).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Kind {
-    Code,
-    Str,
-    Tmpl,
-}
-
 /// A script, comments already removed, with what each byte is.
 struct Js<'a> {
     src: &'a str,
@@ -72,70 +64,7 @@ struct Js<'a> {
 
 impl<'a> Js<'a> {
     fn scan(src: &'a str) -> Self {
-        // A stack, since a template's `${…}` is code that may open templates of its own.
-        enum Frame {
-            Code { depth: usize },
-            Tmpl,
-        }
-        let b = src.as_bytes();
-        let n = b.len();
-        let mut kind = vec![Kind::Code; n];
-        let mut stack = vec![Frame::Code { depth: 0 }];
-        let mut i = 0;
-        while i < n {
-            let from = i;
-            let in_template = stack.len() > 1;
-            match stack.last_mut().expect("the bottom frame is never popped") {
-                Frame::Code { depth } => match b[i] {
-                    q @ (b'"' | b'\'') => {
-                        i += 1;
-                        while i < n && b[i] != q && b[i] != b'\n' {
-                            i += if b[i] == b'\\' { 2 } else { 1 };
-                        }
-                        i += 1;
-                    }
-                    b'`' => {
-                        stack.push(Frame::Tmpl);
-                        i += 1;
-                    }
-                    b'{' => {
-                        *depth += 1;
-                        i += 1;
-                    }
-                    b'}' if *depth > 0 => {
-                        *depth -= 1;
-                        i += 1;
-                    }
-                    b'}' if in_template => {
-                        stack.pop();
-                        i += 1;
-                    }
-                    _ => i += 1,
-                },
-                Frame::Tmpl => match b[i] {
-                    b'\\' => i += 2,
-                    b'`' => {
-                        stack.pop();
-                        i += 1;
-                    }
-                    b'$' if b.get(i + 1) == Some(&b'{') => {
-                        stack.push(Frame::Code { depth: 0 });
-                        i += 2;
-                    }
-                    _ => i += 1,
-                },
-            }
-            i = i.min(n);
-            let what = if in_template || stack.len() > 1 {
-                Kind::Tmpl
-            } else if matches!(b[from], b'"' | b'\'') {
-                Kind::Str
-            } else {
-                Kind::Code
-            };
-            kind[from..i].fill(what);
-        }
-        let mut js = Js { src, kind, setters: Vec::new() };
+        let mut js = Js { src, kind: kinds(src), setters: Vec::new() };
         js.setters = js.setter_aliases();
         js
     }
@@ -293,10 +222,6 @@ fn element_langs(html: &str) -> HashMap<String, Option<String>> {
         }
     }
     out
-}
-
-fn is_ident(c: u8) -> bool {
-    c.is_ascii_alphanumeric() || c == b'_' || c == b'$'
 }
 
 /// A quoted string's contents, when the whole expression is one (a template without `${` counts).

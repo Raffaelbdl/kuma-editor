@@ -5,25 +5,23 @@ import { strict as assert } from "node:assert";
 import { spawnSync } from "node:child_process";
 import { after, before, describe, it } from "node:test";
 import fs from "node:fs";
-import os from "node:os";
 import path from "node:path";
 
-import { driver, missing, startDaemon } from "./harness.mjs";
+import { clip, missing, openProject, track } from "./harness.mjs";
 
-const PROJECT = JSON.stringify({
+const PROJECT = {
   version: 1, name: "queue", master: "main",
   fps: { num: 30, den: 1 }, width: 320, height: 240, sample_rate: 48000,
   bin: {
     navy: { name: "Navy", source: { color: "#102030" } },
-    main: { name: "Main", source: { markers: [], tracks: [{ id: "v1", kind: "video", name: "V", muted: false, hidden: false, transitions: [],
-      clips: [{ id: "c1", start: 0, end: 3600, bin: "navy", in: 0, speed: 1, volume: 1, muted: false, effects: [], label: "" }] }] } },
+    main: { name: "Main", source: { markers: [], tracks: [track("v1", "video", "V", [clip("c1", "navy", 0, 3600)])] } },
   },
-}, null, 2);
+};
 
 const why = missing() ?? (spawnSync("melt", ["-version"]).status === 0 ? null : "no melt");
 
 describe("the render queue", { skip: why ? `skipping: ${why}` : false }, () => {
-  let tmp, daemon, page;
+  let tmp, page, close;
   const dialog = `document.querySelector("dialog.modal.render")`;
   const panel = `document.querySelector('.panel[data-panel="queue"]:not([hidden]) .queue-panel')`;
   const row = (id) => `${panel}.querySelector('.q-job[data-id="${id}"]')`;
@@ -37,20 +35,14 @@ describe("the render queue", { skip: why ? `skipping: ${why}` : false }, () => {
   };
 
   before(async () => {
-    tmp = fs.mkdtempSync(path.join(os.tmpdir(), "kuma-queue-"));
-    const projectFile = path.join(tmp, "queue.kuma.json");
-    fs.writeFileSync(projectFile, PROJECT);
-    fs.mkdirSync(path.join(tmp, "library/blueprints"), { recursive: true });
-    daemon = await startDaemon(projectFile, path.join(tmp, "library"));
-    page = await driver(daemon.url);
+    ({ tmp, page, close } = await openProject(PROJECT, {
+      files: (dir) => fs.mkdirSync(path.join(dir, "library/blueprints"), { recursive: true }),
+      library: "library",
+    }));
     await page.until(`document.querySelector("#topbar button.primary")`);
   });
 
-  after(() => {
-    page?.close();
-    daemon?.proc.kill("SIGTERM");
-    if (tmp) fs.rmSync(tmp, { recursive: true, force: true });
-  });
+  after(() => close?.());
 
   it("runs one render at a time, and cancels the running one and the queued one", async () => {
     await openDialog("draft");

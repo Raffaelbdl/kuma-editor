@@ -3,23 +3,19 @@
 import { strict as assert } from "node:assert";
 import { after, before, describe, it } from "node:test";
 import fs from "node:fs";
-import os from "node:os";
 import path from "node:path";
 
-import { driver, missing, REPO, startDaemon } from "./harness.mjs";
+import { clip, missing, openProject, track } from "./harness.mjs";
 
-const track = (id, kind, clips = []) => ({ id, kind, name: kind, muted: false, hidden: false, transitions: [], clips });
-const clip = (id, bin, start, end) => ({ id, start, end, bin, in: 0, speed: 1, volume: 1, muted: false, effects: [], label: "" });
-
-const PROJECT = JSON.stringify({
+const PROJECT = {
   version: 1, name: "tabs", master: "main",
   fps: { num: 30, den: 1 }, width: 1920, height: 1080, sample_rate: 48000,
   bin: {
     probe: { name: "Probe", source: { overlay: "overlays/probe", vars: {} } },
-    main: { name: "Main", source: { markers: [], tracks: [track("mo1", "overlay", [clip("m1", "probe", 0, 4)])] } },
-    intro: { name: "Intro", source: { markers: [], tracks: [track("io1", "overlay", [clip("i1", "probe", 0, 2)])] } },
+    main: { name: "Main", source: { markers: [], tracks: [track("mo1", "overlay", "overlay", [clip("m1", "probe", 0, 4)])] } },
+    intro: { name: "Intro", source: { markers: [], tracks: [track("io1", "overlay", "overlay", [clip("i1", "probe", 0, 2)])] } },
   },
-}, null, 2);
+};
 
 const TEMPLATE = `<!doctype html><html><head></head><body>
   <div id="root" data-composition-id="probe" data-duration="4" data-width="1920" data-height="1080" data-no-timeline></div>
@@ -28,7 +24,7 @@ const TEMPLATE = `<!doctype html><html><head></head><body>
 const why = missing();
 
 describe("the open sequence", { skip: why ? `skipping: ${why}` : false }, () => {
-  let tmp, daemon, page;
+  let page, close;
 
   const TABS = `[...document.querySelectorAll("#editor-tabs .etab")].map(t => t.querySelector(".etab-name").textContent + (t.classList.contains("on") ? "*" : "")).join(" | ")`;
   const OPEN_SEQUENCE = `fetch("/api/sequence").then(r => r.json()).then(j => j.current)`;
@@ -36,24 +32,19 @@ describe("the open sequence", { skip: why ? `skipping: ${why}` : false }, () => 
   const closeTab = (name) => `[...document.querySelectorAll("#editor-tabs .etab")].find(t => t.textContent.includes(${JSON.stringify(name)})).querySelector(".x").click()`;
 
   before(async () => {
-    tmp = fs.mkdtempSync(path.join(os.tmpdir(), "kuma-tabs-"));
-    const tpl = path.join(tmp, "overlays/probe");
-    fs.mkdirSync(tpl, { recursive: true });
-    fs.writeFileSync(path.join(tpl, "overlay.json"), JSON.stringify({ name: "Probe", static: true }));
-    fs.writeFileSync(path.join(tpl, "index.html"), TEMPLATE);
-    const projectFile = path.join(tmp, "tabs.kuma.json");
-    fs.writeFileSync(projectFile, PROJECT);
-
-    daemon = await startDaemon(projectFile, path.join(tmp, "library"));
-    page = await driver(daemon.url);
+    ({ page, close } = await openProject(PROJECT, {
+      files: (dir) => {
+        const tpl = path.join(dir, "overlays/probe");
+        fs.mkdirSync(tpl, { recursive: true });
+        fs.writeFileSync(path.join(tpl, "overlay.json"), JSON.stringify({ name: "Probe", static: true }));
+        fs.writeFileSync(path.join(tpl, "index.html"), TEMPLATE);
+      },
+      library: "library",
+    }));
     await page.until(`document.querySelectorAll("#editor-tabs .etab").length > 0`);
   });
 
-  after(() => {
-    page?.close();
-    daemon?.proc.kill("SIGTERM");
-    if (tmp) fs.rmSync(tmp, { recursive: true, force: true });
-  });
+  after(() => close?.());
 
   it("starts on the open sequence, with nothing to close", async () => {
     assert.equal(await page.eval(TABS), "Main*");

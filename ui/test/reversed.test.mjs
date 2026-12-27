@@ -3,24 +3,24 @@
 import { strict as assert } from "node:assert";
 import { spawnSync } from "node:child_process";
 import { after, before, describe, it } from "node:test";
-import fs from "node:fs";
-import os from "node:os";
 import path from "node:path";
 
-import { driver, have, missing, startDaemon } from "./harness.mjs";
+import { clip, have, missing, openProject, track } from "./harness.mjs";
 
-const clip = (id, start, end, from, speed) => ({ id, start, end, bin: "steps", in: from, speed, volume: 1, muted: false, effects: [], label: "" });
-const CLIPS = [clip("back", 0, 4, 0, -1), clip("fast", 4, 7, 2, -2.2), clip("half", 7, 11, 1, -0.5), clip("plain", 11, 15, 3, 1)];
-const PROJECT = JSON.stringify({
+const CLIPS = [
+  clip("back", "steps", 0, 4, { speed: -1 }), clip("fast", "steps", 4, 7, { in: 2, speed: -2.2 }),
+  clip("half", "steps", 7, 11, { in: 1, speed: -0.5 }), clip("plain", "steps", 11, 15, { in: 3 }),
+];
+const PROJECT = {
   version: 11, name: "reversed", master: "main",
   fps: { num: 30, den: 1 }, width: 64, height: 64, sample_rate: 48000,
   bin: {
     steps: { name: "Steps", source: { path: "steps.mov", kind: "video" }, meta: { duration: 10, width: 64, height: 64, fps: { num: 30, den: 1 }, has_audio: true } },
-    main: { name: "Main", source: { markers: [], tracks: [{ id: "v1", kind: "video", name: "V", muted: false, hidden: false,
-      transitions: [{ from: "half", to: "plain", kind: "dissolve", duration: 1 }],
-      clips: CLIPS }] } },
+    main: { name: "Main", source: { markers: [], tracks: [
+      track("v1", "video", "V", CLIPS, { transitions: [{ from: "half", to: "plain", kind: "dissolve", duration: 1 }] }),
+    ] } },
   },
-}, null, 2);
+};
 
 const why = missing() ?? (have("melt") ? null : "no melt") ?? (have("ffmpeg") ? null : "no ffmpeg");
 
@@ -28,26 +28,21 @@ const why = missing() ?? (have("melt") ? null : "no melt") ?? (have("ffmpeg") ? 
 const step = (grey) => Math.round((grey - 20) / 40);
 
 describe("a reversed clip on the timeline", { skip: why ? `skipping: ${why}` : false }, () => {
-  let tmp, daemon, page;
+  let url, page, close;
 
   before(async () => {
-    tmp = fs.mkdtempSync(path.join(os.tmpdir(), "kuma-reversed-"));
-    // A shade per two seconds, which is one frame of the filmstrip each; sound in the first two.
-    const ff = spawnSync("ffmpeg", ["-v", "error", "-f", "lavfi", "-i", "nullsrc=s=64x64:r=30:d=10,format=rgb24,geq=r='20+40*floor(T/2)':g='20+40*floor(T/2)':b='20+40*floor(T/2)'",
-      "-f", "lavfi", "-i", "sine=f=440:d=2", "-c:v", "mjpeg", "-q:v", "2", "-c:a", "pcm_s16le", path.join(tmp, "steps.mov")], { encoding: "utf8" });
-    assert.equal(ff.status, 0, ff.stderr);
-    const projectFile = path.join(tmp, "reversed.kuma.json");
-    fs.writeFileSync(projectFile, PROJECT);
-    daemon = await startDaemon(projectFile);
-    page = await driver(daemon.url);
+    ({ url, page, close } = await openProject(PROJECT, {
+      files: (dir) => {
+        // A shade per two seconds, which is one frame of the filmstrip each; sound in the first two.
+        const ff = spawnSync("ffmpeg", ["-v", "error", "-f", "lavfi", "-i", "nullsrc=s=64x64:r=30:d=10,format=rgb24,geq=r='20+40*floor(T/2)':g='20+40*floor(T/2)':b='20+40*floor(T/2)'",
+          "-f", "lavfi", "-i", "sine=f=440:d=2", "-c:v", "mjpeg", "-q:v", "2", "-c:a", "pcm_s16le", path.join(dir, "steps.mov")], { encoding: "utf8" });
+        assert.equal(ff.status, 0, ff.stderr);
+      },
+    }));
     await page.until(`document.querySelectorAll(".clip .strip > div").length > 0 && document.querySelectorAll(".clip canvas.wave").length === 4`);
   });
 
-  after(() => {
-    page?.close();
-    daemon?.proc.kill("SIGTERM");
-    if (tmp) fs.rmSync(tmp, { recursive: true, force: true });
-  });
+  after(() => close?.());
 
   it("draws the frames melt shows at each moment, whatever the speed", async () => {
     const drawn = await page.eval(`[...document.querySelectorAll(".clip")].flatMap(c => [...c.querySelectorAll(".strip > div")].map(f => {
@@ -58,7 +53,7 @@ describe("a reversed clip on the timeline", { skip: why ? `skipping: ${why}` : f
     // end cuts off, nor one the dissolve (10.5 to 11.5) blends.
     const tiles = drawn.map((f) => { const c = CLIPS.find((c) => c.id === f.id); return { ...f, t: c.start + f.at * (c.end - c.start) }; })
       .filter((f, i) => i % 2 === 0 && f.at < 1 && !(f.t > 10.5 && f.t < 11.5));
-    const { samples, error } = await fetch(`${daemon.url}/api/sample`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ t0: 0, times: tiles.map((f) => f.t) }) }).then((r) => r.json());
+    const { samples, error } = await fetch(`${url}/api/sample`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ t0: 0, times: tiles.map((f) => f.t) }) }).then((r) => r.json());
     assert.ok(samples, error);
     const shown = samples.map((s) => step(spawnSync("ffmpeg", ["-v", "error", "-i", s.path, "-f", "rawvideo", "-pix_fmt", "gray", "-"]).stdout[2080]));
     const say = (steps) => tiles.map((f, i) => `${f.id}@${f.t.toFixed(2)}:${steps[i]}`);

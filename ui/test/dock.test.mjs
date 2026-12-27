@@ -3,22 +3,19 @@
 
 import { strict as assert } from "node:assert";
 import { after, before, describe, it } from "node:test";
-import fs from "node:fs";
-import os from "node:os";
-import path from "node:path";
 
-import { driver, missing, startDaemon } from "./harness.mjs";
+import { missing, openProject } from "./harness.mjs";
 
-const PROJECT = JSON.stringify({
+const PROJECT = {
   version: 1, name: "dock", master: "main",
   fps: { num: 30, den: 1 }, width: 1920, height: 1080, sample_rate: 48000,
   bin: { main: { name: "Main", source: { markers: [], tracks: [] } } },
-});
+};
 
 const why = missing();
 
 describe("the dock", { skip: why ? `skipping: ${why}` : false }, () => {
-  let tmp, daemon, page;
+  let page, close;
   const GROUPS = `[...document.querySelectorAll(".dock-group:not([hidden])")].map(g => [...g.querySelectorAll(".dock-tab")].map(t => t.dataset.panel + (t.classList.contains("on") ? "*" : "")).join("+")).join(" | ")`;
   const box = (sel) => page.eval(`(() => { const r = document.querySelector(${JSON.stringify(sel)}).getBoundingClientRect(); return [r.left, r.top, r.width, r.height]; })()`);
   const key = (k) => page.eval(`(window.dispatchEvent(new KeyboardEvent("keydown", { key: ${JSON.stringify(k)}, bubbles: true })), true)`);
@@ -32,21 +29,13 @@ describe("the dock", { skip: why ? `skipping: ${why}` : false }, () => {
   const group = (panel) => box(`.dock-group:has(.dock-tab[data-panel="${panel}"])`);
 
   before(async () => {
-    tmp = fs.mkdtempSync(path.join(os.tmpdir(), "kuma-dock-"));
-    const projectFile = path.join(tmp, "dock.kuma.json");
-    fs.writeFileSync(projectFile, PROJECT);
-    daemon = await startDaemon(projectFile);
-    page = await driver(daemon.url);
+    ({ page, close } = await openProject(PROJECT));
     await page.until(`!!document.querySelector(".dock-tab")`);
     await page.eval(`(localStorage.clear(), location.reload(), true)`);
     await page.until(`!!document.querySelector(".dock-tab")`);
   });
 
-  after(() => {
-    page?.close();
-    daemon?.proc.kill("SIGTERM");
-    if (tmp) fs.rmSync(tmp, { recursive: true, force: true });
-  });
+  after(() => close?.());
 
   it("starts as power always was: the side panels as tabs, the inspector, the timeline", async () => {
     assert.equal(await page.eval(GROUPS), "bin*+blueprints+fonts+markers+history+queue | inspector* | timeline*");

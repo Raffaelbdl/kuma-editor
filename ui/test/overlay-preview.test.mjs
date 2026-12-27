@@ -3,10 +3,9 @@
 import { strict as assert } from "node:assert";
 import { after, before, describe, it } from "node:test";
 import fs from "node:fs";
-import os from "node:os";
 import path from "node:path";
 
-import { driver, missing, startDaemon } from "./harness.mjs";
+import { clip, missing, openProject, track } from "./harness.mjs";
 
 const TEMPLATE = `<!doctype html><html><head><style>
   html, body { margin: 0; width: 100%; height: 100%; background: transparent; }
@@ -21,44 +20,39 @@ const TEMPLATE = `<!doctype html><html><head><style>
   </script>
 </body></html>`;
 
-const PROJECT = JSON.stringify({
+const PROJECT = {
   version: 1, name: "ovl", master: "main",
   fps: { num: 30, den: 1 }, width: 1920, height: 1080, sample_rate: 48000,
   bin: {
     probe: { name: "Probe", source: { overlay: "overlays/probe", vars: {} } },
     main: { name: "Main", source: { markers: [], tracks: [
-      { id: "o1", kind: "overlay", name: "O", muted: false, hidden: false, transitions: [],
-        clips: [{ id: "oc1", start: 6, end: 10, bin: "probe", in: 0, speed: 1, volume: 1, muted: false, effects: [], label: "" }] },
+      track("o1", "overlay", "O", [clip("oc1", "probe", 6, 10)]),
     ] } },
   },
-}, null, 2);
+};
 
 const why = missing();
 
 describe("what an overlay can measure in the preview", { skip: why ? `skipping: ${why}` : false }, () => {
-  let tmp, daemon, page;
+  let page, close;
 
   const OV = `document.querySelector("#preview .ov")`;
   const seen = (prop) => `getComputedStyle(${OV}).${prop}`;
 
   before(async () => {
-    tmp = fs.mkdtempSync(path.join(os.tmpdir(), "kuma-ovl-"));
-    const tpl = path.join(tmp, "overlays/probe");
-    fs.mkdirSync(tpl, { recursive: true });
-    fs.writeFileSync(path.join(tpl, "overlay.json"), JSON.stringify({ name: "Probe", static: true }));
-    fs.writeFileSync(path.join(tpl, "index.html"), TEMPLATE);
-    const projectFile = path.join(tmp, "ovl.kuma.json");
-    fs.writeFileSync(projectFile, PROJECT);
-    daemon = await startDaemon(projectFile, path.join(tmp, "library"));
-    page = await driver(daemon.url);
+    ({ page, close } = await openProject(PROJECT, {
+      files: (dir) => {
+        const tpl = path.join(dir, "overlays/probe");
+        fs.mkdirSync(tpl, { recursive: true });
+        fs.writeFileSync(path.join(tpl, "overlay.json"), JSON.stringify({ name: "Probe", static: true }));
+        fs.writeFileSync(path.join(tpl, "index.html"), TEMPLATE);
+      },
+      library: "library",
+    }));
     await page.until(`!!document.querySelector("#preview iframe")?.contentWindow?.__atLoad`);
   });
 
-  after(() => {
-    page?.close();
-    daemon?.proc.kill("SIGTERM");
-    if (tmp) fs.rmSync(tmp, { recursive: true, force: true });
-  });
+  after(() => close?.());
 
   it("hands it the project's frame while its scripts run, off screen or not", async () => {
     // The playhead is at 0 and the clip starts at 6, so this page has never been shown.

@@ -2,39 +2,28 @@
 
 import { strict as assert } from "node:assert";
 import { after, before, describe, it } from "node:test";
-import fs from "node:fs";
-import os from "node:os";
-import path from "node:path";
 
-import { driver, missing, startDaemon } from "./harness.mjs";
+import { missing, openProject } from "./harness.mjs";
 
 const why = missing();
 
 describe("the render and queue buttons", { skip: why ? `skipping: ${why}` : false }, () => {
-  let tmp, daemon, page;
+  let page, close;
   const HEADING = `document.querySelector("dialog.modal.render h3")?.textContent`;
   const button = (text) => `[...document.querySelectorAll("#topbar button")].find(b => b.firstChild?.textContent === ${JSON.stringify(text)})`;
 
   before(async () => {
-    tmp = fs.mkdtempSync(path.join(os.tmpdir(), "kuma-queue-"));
-    const projectFile = path.join(tmp, "q.kuma.json");
-    fs.writeFileSync(projectFile, JSON.stringify({
+    ({ page, close } = await openProject({
       version: 8, name: "q", master: "main", fps: { num: 30, den: 1 }, width: 320, height: 180, sample_rate: 48000,
       bin: {
         red: { name: "Red", source: { color: "#ff0000" } },
         main: { name: "Main", source: { markers: [], tracks: [{ id: "v1", kind: "video", clips: [{ id: "c1", start: 0, end: 2, bin: "red" }] }] } },
       },
     }));
-    daemon = await startDaemon(projectFile);
-    page = await driver(daemon.url);
     await page.until(`!!${button("queue")}`);
   });
 
-  after(() => {
-    page?.close();
-    daemon?.proc.kill("SIGTERM");
-    if (tmp) fs.rmSync(tmp, { recursive: true, force: true });
-  });
+  after(() => close?.());
 
   it("shows the render queue for one and the render dialog for the other", async () => {
     await page.eval(`${button("queue")}.click(); true`);

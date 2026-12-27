@@ -3,11 +3,9 @@
 import { strict as assert } from "node:assert";
 import { spawnSync } from "node:child_process";
 import { after, before, describe, it } from "node:test";
-import fs from "node:fs";
-import os from "node:os";
 import path from "node:path";
 
-import { driver, missing, startDaemon } from "./harness.mjs";
+import { missing, openProject } from "./harness.mjs";
 
 const why = missing() ?? (spawnSync("ffmpeg", ["-version"]).status === 0 ? null : "no ffmpeg");
 
@@ -17,7 +15,7 @@ const beep = (file, seconds) => {
 };
 
 describe("reloading a media entry from its file", { skip: why ? `skipping: ${why}` : false }, () => {
-  let tmp, daemon, page;
+  let tmp, page, close;
   const DURATION = `fetch("/api/project").then(r => r.json()).then(p => p.bin.talk.meta.duration)`;
   const REVISION = `fetch("/api/project").then(r => r.json()).then(p => p.revision)`;
   const menuOn = (title) => page.eval(`(() => {
@@ -28,10 +26,7 @@ describe("reloading a media entry from its file", { skip: why ? `skipping: ${why
   })()`);
 
   before(async () => {
-    tmp = fs.mkdtempSync(path.join(os.tmpdir(), "kuma-reload-"));
-    beep(path.join(tmp, "talk.wav"), 1);
-    const projectFile = path.join(tmp, "reload.kuma.json");
-    fs.writeFileSync(projectFile, JSON.stringify({
+    ({ tmp, page, close } = await openProject({
       version: 7, name: "reload", master: "main",
       fps: { num: 30, den: 1 }, width: 1920, height: 1080, sample_rate: 48000,
       bin: {
@@ -39,17 +34,11 @@ describe("reloading a media entry from its file", { skip: why ? `skipping: ${why
         red: { name: "Red", source: { color: "#f00" } },
         main: { name: "Main", source: { markers: [], tracks: [] } },
       },
-    }));
-    daemon = await startDaemon(projectFile);
-    page = await driver(daemon.url);
+    }, { files: (dir) => beep(path.join(dir, "talk.wav"), 1) }));
     await page.until(`!!document.querySelector('.bin-row[title="Talk"]')`);
   });
 
-  after(() => {
-    page?.close();
-    daemon?.proc.kill("SIGTERM");
-    if (tmp) fs.rmSync(tmp, { recursive: true, force: true });
-  });
+  after(() => close?.());
 
   it("is offered on a media row and nowhere else", async () => {
     assert.ok((await menuOn("Red")).every((l) => !l.includes("Reload")));

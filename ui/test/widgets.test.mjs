@@ -4,25 +4,24 @@
 import { strict as assert } from "node:assert";
 import { after, before, describe, it } from "node:test";
 import fs from "node:fs";
-import os from "node:os";
 import path from "node:path";
 
-import { REPO, driver, missing, selectClip, settled, startDaemon } from "./harness.mjs";
+import { REPO, clip, missing, openProject, selectClip, settled, track } from "./harness.mjs";
 
 const why = missing();
 
-const PROJECT = JSON.stringify({
+const PROJECT = {
   version: 11, name: "widgets", master: "main",
   fps: { num: 30, den: 1 }, width: 320, height: 180, sample_rate: 48000,
   bin: {
     card: { name: "Card", source: { color: "#808080" } },
     main: { name: "Main", source: { markers: [], tracks: [
-      { id: "v1", kind: "video", name: "Video", muted: false, hidden: false, transitions: [], clips: [
-        { id: "c1", start: 0, end: 4, bin: "card", in: 0, speed: 1, volume: 1, muted: false, label: "", effects: [{ type: "grade", curve: [[0.5, 0.6]] }] },
-      ] },
+      track("v1", "video", "Video", [
+        clip("c1", "card", 0, 4, { effects: [{ type: "grade", curve: [[0.5, 0.6]] }] }),
+      ]),
     ] } },
   },
-}, null, 2);
+};
 
 const GRADE = `fetch("/api/project").then(r => r.json()).then(p => p.bin.main.source.tracks[0].clips[0].effects[0])`;
 const CARD = `fetch("/api/project").then(r => r.json()).then(p => p.bin.card.source.color)`;
@@ -36,24 +35,16 @@ const drag = (sel, [fx0, fy0], [fx1, fy1], index = 0) => `(() => {
   window.dispatchEvent(new PointerEvent("pointerup", at(${fx1}, ${fy1}))); return true; })()`;
 
 describe("the inspector's colour picker", { skip: why ? `skipping: ${why}` : false }, () => {
-  let tmp, daemon, page;
+  let page, close;
 
   before(async () => {
-    tmp = fs.mkdtempSync(path.join(os.tmpdir(), "kuma-widgets-"));
-    const projectFile = path.join(tmp, "widgets.kuma.json");
-    fs.writeFileSync(projectFile, PROJECT);
-    daemon = await startDaemon(projectFile);
-    page = await driver(daemon.url);
+    ({ page, close } = await openProject(PROJECT));
     await page.until(`!!document.querySelector('.clip[data-id="c1"]')`);
     await selectClip(page, "c1");
     await page.until(`!!document.querySelector('#inspector [data-prop="curve"] input')`);
   });
 
-  after(() => {
-    page?.close();
-    daemon?.proc.kill("SIGTERM");
-    if (tmp) fs.rmSync(tmp, { recursive: true, force: true });
-  });
+  after(() => close?.());
 
   it("picks a colour with alpha, and stays open while it is used", async () => {
     await page.eval(`document.querySelector('[data-sel="bin:card"]').click(), true`);
@@ -70,38 +61,29 @@ describe("the inspector's colour picker", { skip: why ? `skipping: ${why}` : fal
 });
 
 describe("copying an effect onto other clips", { skip: why ? `skipping: ${why}` : false }, () => {
-  let tmp, daemon, page;
-  const clip = (id, start, end, effects) => ({ id, start, end, bin: "card", in: 0, speed: 1, volume: 1, muted: false, label: "", effects });
-  const COPIES = JSON.stringify({
+  let page, close;
+  const COPIES = {
     version: 11, name: "copies", master: "main",
     fps: { num: 30, den: 1 }, width: 320, height: 180, sample_rate: 48000,
     bin: {
       card: { name: "Card", source: { color: "#808080" } },
       main: { name: "Main", source: { markers: [], tracks: [
-        { id: "v1", kind: "video", name: "Video", muted: false, hidden: false, transitions: [], clips: [
-          clip("a", 0, 1, [{ type: "grade", temperature: 0.4, saturation: 0.8 }]),
-          clip("b", 1, 2, [{ type: "grade", exposure: 1 }, { type: "blur", radius: 2 }]),
-          clip("c", 2, 3, []),
-        ] },
+        track("v1", "video", "Video", [
+          clip("a", "card", 0, 1, { effects: [{ type: "grade", temperature: 0.4, saturation: 0.8 }] }),
+          clip("b", "card", 1, 2, { effects: [{ type: "grade", exposure: 1 }, { type: "blur", radius: 2 }] }),
+          clip("c", "card", 2, 3),
+        ]),
       ] } },
     },
-  }, null, 2);
+  };
   const effects = (i) => `fetch("/api/project").then(r => r.json()).then(p => JSON.stringify(p.bin.main.source.tracks[0].clips[${i}].effects))`;
 
   before(async () => {
-    tmp = fs.mkdtempSync(path.join(os.tmpdir(), "kuma-copies-"));
-    const projectFile = path.join(tmp, "copies.kuma.json");
-    fs.writeFileSync(projectFile, COPIES);
-    daemon = await startDaemon(projectFile);
-    page = await driver(daemon.url);
+    ({ page, close } = await openProject(COPIES));
     await page.until(`!!document.querySelector('.clip[data-id="a"]')`);
   });
 
-  after(() => {
-    page?.close();
-    daemon?.proc.kill("SIGTERM");
-    if (tmp) fs.rmSync(tmp, { recursive: true, force: true });
-  });
+  after(() => close?.());
 
   it("pastes a grade onto every selected clip as one edit: replacing a grade, adding one, leaving the rest", async () => {
     await selectClip(page, "a");
@@ -123,25 +105,17 @@ describe("copying an effect onto other clips", { skip: why ? `skipping: ${why}` 
 });
 
 describe("a mask: where an effect acts", { skip: why ? `skipping: ${why}` : false }, () => {
-  let tmp, daemon, page;
+  let page, close;
   const EFFECTS = `fetch("/api/project").then(r => r.json()).then(p => p.bin.main.source.tracks[0].clips[0].effects)`;
 
   before(async () => {
-    tmp = fs.mkdtempSync(path.join(os.tmpdir(), "kuma-mask-"));
-    const projectFile = path.join(tmp, "mask.kuma.json");
-    fs.writeFileSync(projectFile, PROJECT.replace(`"effects": [{ "type": "grade", "curve": [[0.5, 0.6]] }]`, `"effects": [{ "type": "grade" }]`));
-    daemon = await startDaemon(projectFile);
-    page = await driver(daemon.url);
+    ({ page, close } = await openProject(PROJECT));
     await page.until(`!!document.querySelector('.clip[data-id="c1"]')`);
     await selectClip(page, "c1");
     await page.until(`!!document.querySelector('#inspector [data-prop="where"] select')`);
   });
 
-  after(() => {
-    page?.close();
-    daemon?.proc.kill("SIGTERM");
-    if (tmp) fs.rmSync(tmp, { recursive: true, force: true });
-  });
+  after(() => close?.());
 
   it("puts a shape in the middle of the frame", async () => {
     await page.eval(`(() => { const s = document.querySelector('#inspector [data-prop="where"] select'); s.value = "rectangle"; s.dispatchEvent(new Event("change")); return true; })()`);
@@ -205,27 +179,17 @@ describe("a mask: where an effect acts", { skip: why ? `skipping: ${why}` : fals
 });
 
 describe("a grade on the source: every placement's", { skip: why ? `skipping: ${why}` : false }, () => {
-  let tmp, daemon, page;
+  let page, close;
   const PNG = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAAAAAA6fptVAAAACklEQVR4nGNoAAAAggCBd81ytgAAAABJRU5ErkJggg==", "base64");
   const ENTRY = `fetch("/api/project").then(r => r.json()).then(p => p.bin.still)`;
 
   before(async () => {
-    tmp = fs.mkdtempSync(path.join(os.tmpdir(), "kuma-entry-"));
-    fs.writeFileSync(path.join(tmp, "still.png"), PNG);
-    const projectFile = path.join(tmp, "entry.kuma.json");
-    const p = JSON.parse(PROJECT);
-    p.bin.still = { name: "Still", source: { path: "still.png", kind: "image" } };
-    fs.writeFileSync(projectFile, JSON.stringify(p));
-    daemon = await startDaemon(projectFile);
-    page = await driver(daemon.url);
+    const still = { name: "Still", source: { path: "still.png", kind: "image" } };
+    ({ page, close } = await openProject({ ...PROJECT, bin: { ...PROJECT.bin, still } }, { files: (dir) => fs.writeFileSync(path.join(dir, "still.png"), PNG) }));
     await page.until(`!!document.querySelector('.bin-row[data-sel="bin:still"]')`);
   });
 
-  after(() => {
-    page?.close();
-    daemon?.proc.kill("SIGTERM");
-    if (tmp) fs.rmSync(tmp, { recursive: true, force: true });
-  });
+  after(() => close?.());
 
   it("adds a grade to an image entry, with no shape of its own", async () => {
     await page.eval(`document.querySelector('.bin-row[data-sel="bin:still"]').click(), true`);
@@ -240,22 +204,14 @@ describe("a grade on the source: every placement's", { skip: why ? `skipping: ${
 });
 
 describe("adding several fonts at once", { skip: why ? `skipping: ${why}` : false }, () => {
-  let tmp, daemon, page;
+  let page, close;
 
   before(async () => {
-    tmp = fs.mkdtempSync(path.join(os.tmpdir(), "kuma-fonts-"));
-    const projectFile = path.join(tmp, "fonts.kuma.json");
-    fs.writeFileSync(projectFile, PROJECT);
-    daemon = await startDaemon(projectFile, path.join(tmp, "library"));
-    page = await driver(daemon.url);
+    ({ page, close } = await openProject(PROJECT, { library: "library" }));
     await page.until(`!!document.querySelector("#rail .rail-key")`);
   });
 
-  after(() => {
-    page?.close();
-    daemon?.proc.kill("SIGTERM");
-    if (tmp) fs.rmSync(tmp, { recursive: true, force: true });
-  });
+  after(() => close?.());
 
   it("adds every file picked", async () => {
     const files = ["Anton/Anton-Regular.ttf", "Bebas Neue/BebasNeue-Regular.ttf"].map((f) => path.join(REPO, "library/fonts", f));

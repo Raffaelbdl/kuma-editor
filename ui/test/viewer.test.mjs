@@ -4,13 +4,10 @@ import { strict as assert } from "node:assert";
 import { spawnSync } from "node:child_process";
 import { after, before, describe, it } from "node:test";
 import fs from "node:fs";
-import os from "node:os";
 import path from "node:path";
 
-import { driver, FAKE_ENGINE, missing, startDaemon } from "./harness.mjs";
+import { FAKE_ENGINE, missing, openProject, track } from "./harness.mjs";
 import { encodePng } from "./png.mjs";
-
-const track = (id, kind, clips = []) => ({ id, kind, name: kind, muted: false, hidden: false, transitions: [], clips });
 
 function wav(seconds, rate = 8000) {
   const n = Math.round(seconds * rate);
@@ -28,7 +25,7 @@ const why = missing();
 const vp9 = spawnSync("ffmpeg", ["-hide_banner", "-encoders"], { encoding: "utf8" }).stdout?.includes("libvpx-vp9") ?? false;
 
 describe("the viewer", { skip: why ? `skipping: ${why}` : false }, () => {
-  let tmp, daemon, page;
+  let page, close;
 
   const TABS = `[...document.querySelectorAll("#editor-tabs .etab")].map(t => t.querySelector(".etab-name").textContent + (t.classList.contains("on") ? "*" : "")).join(" | ")`;
   const KINDS = `[...document.querySelectorAll("#editor-tabs .etab .kind-sq")].map(s => s.title).join()`;
@@ -41,12 +38,6 @@ describe("the viewer", { skip: why ? `skipping: ${why}` : false }, () => {
   const VIDEO = `document.querySelector("#viewer video")`;
 
   before(async () => {
-    tmp = fs.mkdtempSync(path.join(os.tmpdir(), "kuma-viewer-"));
-    fs.mkdirSync(path.join(tmp, "media"));
-    fs.writeFileSync(path.join(tmp, "media/still.png"), encodePng(64, 48, [200, 40, 40]));
-    fs.writeFileSync(path.join(tmp, "media/tone.wav"), wav(2));
-    fs.writeFileSync(path.join(tmp, "media/broken.mp4"), Buffer.from("not a video at all"));
-    fs.writeFileSync(path.join(tmp, "media/broken.wav"), Buffer.from("not a sound either"));
     const bin = {
       main: { name: "Main", source: { markers: [], tracks: [track("v1", "video"), track("a1", "audio")] } },
       still: { name: "Still", source: { path: "media/still.png", kind: "image" }, meta: { width: 64, height: 48, has_audio: false } },
@@ -54,26 +45,27 @@ describe("the viewer", { skip: why ? `skipping: ${why}` : false }, () => {
       broken: { name: "Broken", source: { path: "media/broken.mp4", kind: "video" }, meta: { duration: 2, width: 160, height: 90, has_audio: false } },
       hiss: { name: "Hiss", source: { path: "media/broken.wav", kind: "audio" }, meta: { duration: 2, has_audio: true } },
     };
-    if (vp9) {
-      const ff = spawnSync("ffmpeg", ["-hide_banner", "-loglevel", "error", "-f", "lavfi", "-i", "testsrc=size=160x90:rate=10:duration=3", "-c:v", "libvpx-vp9", "-b:v", "200k", path.join(tmp, "media/clip.webm")], { encoding: "utf8" });
-      assert.equal(ff.status, 0, `ffmpeg could not make the video: ${ff.stderr}`);
-      bin.clip = { name: "Clip", source: { path: "media/clip.webm", kind: "video" }, meta: { duration: 3, width: 160, height: 90, fps: { num: 10, den: 1 }, has_audio: false } };
-    }
-    const projectFile = path.join(tmp, "viewer.kuma.json");
-    fs.writeFileSync(projectFile, JSON.stringify({ version: 7, name: "viewer", master: "main", fps: { num: 30, den: 1 }, width: 1920, height: 1080, sample_rate: 48000, bin }, null, 2));
-
-    daemon = await startDaemon(projectFile, path.join(tmp, "library"));
-    page = await driver(daemon.url);
+    if (vp9) bin.clip = { name: "Clip", source: { path: "media/clip.webm", kind: "video" }, meta: { duration: 3, width: 160, height: 90, fps: { num: 10, den: 1 }, has_audio: false } };
+    ({ page, close } = await openProject({ version: 7, name: "viewer", master: "main", fps: { num: 30, den: 1 }, width: 1920, height: 1080, sample_rate: 48000, bin }, {
+      files: (dir) => {
+        fs.mkdirSync(path.join(dir, "media"));
+        fs.writeFileSync(path.join(dir, "media/still.png"), encodePng(64, 48, [200, 40, 40]));
+        fs.writeFileSync(path.join(dir, "media/tone.wav"), wav(2));
+        fs.writeFileSync(path.join(dir, "media/broken.mp4"), Buffer.from("not a video at all"));
+        fs.writeFileSync(path.join(dir, "media/broken.wav"), Buffer.from("not a sound either"));
+        if (vp9) {
+          const ff = spawnSync("ffmpeg", ["-hide_banner", "-loglevel", "error", "-f", "lavfi", "-i", "testsrc=size=160x90:rate=10:duration=3", "-c:v", "libvpx-vp9", "-b:v", "200k", path.join(dir, "media/clip.webm")], { encoding: "utf8" });
+          assert.equal(ff.status, 0, `ffmpeg could not make the video: ${ff.stderr}`);
+        }
+      },
+      library: "library",
+    }));
     await page.onNewDocument(FAKE_ENGINE);
     await page.eval(`(location.reload(), true)`);
     await page.until(`!!window.__engine && document.querySelectorAll("#editor-tabs .etab").length > 0`);
   });
 
-  after(() => {
-    page?.close();
-    daemon?.proc.kill("SIGTERM");
-    if (tmp) fs.rmSync(tmp, { recursive: true, force: true });
-  });
+  after(() => close?.());
 
   it("opens a picture from the bin in a tab of its own, and decodes it", async () => {
     const revision = await page.eval(REVISION);

@@ -34,8 +34,6 @@ interface AppInfo {
   kuma: { bin: string; repo: string; version: string } | null;
   error: string | null;
   warnings: string[];
-  /** Set when no template library is installed and the checkout's starter set is used. */
-  libraryFallback: string | null;
   defaultParent: string;
 }
 
@@ -165,15 +163,7 @@ function renderChrome() {
 function notices(): HTMLElement | null {
   const box = el("div", "notices");
   if (!info.kuma) box.appendChild(el("div", "notice bad", info.error ?? "kuma binary not found"));
-  else {
-    if (info.libraryFallback) {
-      const note = el("div", "notice");
-      note.append("No template library is installed, so the checkout's starter set is used. ", el("code", "", "kuma library"), " installs it properly.");
-      note.title = info.libraryFallback;
-      box.appendChild(note);
-    }
-    for (const w of info.warnings) box.appendChild(el("div", "notice", w));
-  }
+  for (const w of info.warnings) box.appendChild(el("div", "notice", w));
   return box.childElementCount ? box : null;
 }
 

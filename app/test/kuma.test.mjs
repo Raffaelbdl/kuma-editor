@@ -13,59 +13,11 @@ const REPO = path.resolve(import.meta.dirname, "..", "..");
 
 const { dir: tmp } = scratch("kuma-app-test-");
 
-function withEnv(vars, fn) {
-  const saved = {};
-  for (const [k, v] of Object.entries(vars)) {
-    saved[k] = process.env[k];
-    if (v === undefined) delete process.env[k];
-    else process.env[k] = v;
-  }
-  try {
-    return fn();
-  } finally {
-    for (const [k, v] of Object.entries(saved)) {
-      if (v === undefined) delete process.env[k];
-      else process.env[k] = v;
-    }
-  }
-}
-
 const dir = (...parts) => {
   const p = path.join(tmp, ...parts);
   fs.mkdirSync(p, { recursive: true });
   return p;
 };
-
-describe("library fallback", () => {
-  it("points at the checkout when nothing is installed", () => {
-    const xdg = dir("empty", ".local", "share");
-    const got = withEnv({ XDG_DATA_HOME: xdg, KUMA_LIBRARY: undefined }, () => kuma.libraryFallback(REPO));
-    assert.equal(got, path.join(REPO, "library"));
-  });
-
-  it("stays out of the way when a library is installed", () => {
-    const xdg = dir("installed", ".local", "share");
-    dir("installed", ".local", "share", "kuma", "blueprints", "mine");
-    // Otherwise the checkout's copy of a blueprint would shadow one they had edited.
-    assert.equal(withEnv({ XDG_DATA_HOME: xdg, KUMA_LIBRARY: undefined }, () => kuma.libraryFallback(REPO)), null);
-  });
-
-  it("never overrides an explicit KUMA_LIBRARY", () => {
-    const xdg = dir("empty2", ".local", "share");
-    assert.equal(withEnv({ XDG_DATA_HOME: xdg, KUMA_LIBRARY: "/somewhere/else" }, () => kuma.libraryFallback(REPO)), null);
-  });
-
-  it("treats an empty blueprints/ as nothing installed", () => {
-    const xdg = dir("hollow", ".local", "share");
-    dir("hollow", ".local", "share", "kuma", "blueprints");
-    assert.equal(withEnv({ XDG_DATA_HOME: xdg, KUMA_LIBRARY: undefined }, () => kuma.libraryFallback(REPO)), path.join(REPO, "library"));
-  });
-
-  it("invents nothing when the repo ships no library", () => {
-    const xdg = dir("empty3", ".local", "share");
-    assert.equal(withEnv({ XDG_DATA_HOME: xdg, KUMA_LIBRARY: undefined }, () => kuma.libraryFallback(dir("bare-repo"))), null);
-  });
-});
 
 describe("stale build detection", () => {
   const warns = (repo, version) => kuma.repoWarnings(repo, version).join(" | ");

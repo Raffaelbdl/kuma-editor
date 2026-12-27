@@ -132,7 +132,6 @@ export async function start(opts: StartOptions): Promise<Daemon> {
   const port = await choosePort();
   const url = `http://127.0.0.1:${port}`;
 
-  // Which library it reads is the daemon's rule (`library_dirs`); the launcher only reports it.
   const child = spawn(opts.bin, ["serve", "--project", projectFile, "--bind", `127.0.0.1:${port}`], {
     cwd: path.dirname(projectFile),
     env: { ...process.env, KUMA_REPO: opts.repo },

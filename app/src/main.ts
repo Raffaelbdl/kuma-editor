@@ -8,7 +8,7 @@ import * as daemon from "./daemon";
 import type { Daemon } from "./daemon";
 import * as projects from "./projects";
 import { Recents, describe, nameOf } from "./recents";
-import { Kuma, libraryFallback, repoWarnings, resolveKuma, uiBuildProblem } from "./kuma";
+import { Kuma, repoWarnings, resolveKuma, uiBuildProblem } from "./kuma";
 
 const APP_DIR = path.resolve(__dirname, "..");
 
@@ -357,9 +357,6 @@ function wireIpc() {
     kuma: kuma ? { bin: kuma.bin, repo: kuma.repo, version: kuma.version } : null,
     error: kumaError,
     warnings: kuma ? repoWarnings(kuma.repo, kuma.version) : [],
-    // Reported rather than done quietly: which templates a project sees is not something the shell
-    // should change behind the user's back without saying so.
-    libraryFallback: kuma ? libraryFallback(kuma.repo) : null,
     defaultParent: app.getPath("home"),
   }));
 

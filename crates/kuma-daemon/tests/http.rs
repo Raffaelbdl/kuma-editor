@@ -39,6 +39,11 @@ async fn daemon() -> (Arc<AppState>, String, tempfile::TempDir) {
     std::fs::create_dir_all(&ui).unwrap();
     std::fs::write(ui.join("index.html"), "<!doctype html><title>stand-in</title>").unwrap();
 
+    // Bakes three blank seconds, unless the page's folder says not to.
+    let bin = dir.path().join("repo/node_modules/.bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    common::script(&bin.join("hyperframes"), "#!/bin/sh\n[ -e \"$2/fail\" ] && exit 1\nmkdir -p \"$6\"\nfor i in $(seq 36); do : > \"$6/f$i.png\"; done\n");
+
     let (state, addr) = common::daemon(dir.path(), PROJECT).await;
     (state, addr, dir)
 }
@@ -212,6 +217,26 @@ async fn an_entry_is_made_unique_and_an_overlay_saved_as_a_blueprint() {
     assert!(save(r#"{ "bin": "twin", "id": "twin", "force": true }"#).contains("400"), "there is nothing to save");
     assert!(dir.path().join("library/blueprints/twin/index.html").is_file(), "the blueprint saved before is lost");
     assert!(std::fs::read_dir(dir.path().join("library/blueprints")).unwrap().all(|e| !e.unwrap().file_name().to_string_lossy().starts_with('.')), "scratch left behind");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn thumbs_pass_over_a_broken_entry_and_not_a_broken_blueprint() {
+    let (state, addr, dir) = daemon().await;
+    let (status, twin) = post(&addr, "/api/overlays/import", r#"{ "path": "overlays/probe", "id": "twin" }"#);
+    assert!(status.contains("200"), "{status}: {twin}");
+    let (_, unique) = post(&addr, "/api/overlays/unique", r#"{ "bin": "twin" }"#);
+    std::fs::remove_dir_all(dir.path().join(unique["overlay"].as_str().unwrap())).unwrap();
+
+    let thumbs = || common::ended(&state, common::post(&addr, "/api/blueprints/thumbs", json!({}))["job"].as_u64().unwrap());
+    let job = thumbs();
+    let made: Vec<_> = job.result["thumbs"].as_array().unwrap_or_else(|| panic!("{job:?}")).iter().map(|t| (t["blueprint"].as_str(), t["bin"].as_str())).collect();
+    assert_eq!(made, [(Some("probe"), None), (None, Some("tag"))], "{job:?}");
+    assert!(dir.path().join("library/blueprints/probe/thumb.png").is_file() && state.config.thumb_path("tag", "png").is_file());
+    assert!(job.result["thumbs"][0]["preview_error"].is_string(), "an empty frame does not encode, which fails nothing");
+
+    std::fs::write(dir.path().join("library/blueprints/probe/fail"), "").unwrap();
+    let job = thumbs();
+    assert!(job.state == kuma_daemon::jobs::JobState::Failed && job.message.starts_with("probe: "), "{job:?}");
 }
 
 #[tokio::test(flavor = "multi_thread")]

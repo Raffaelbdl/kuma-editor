@@ -640,41 +640,26 @@ async fn thumbs(State(st): S, Json(asked): Json<Asked<ThumbsReq>>) -> Json<Value
         let _cache = read(&st.cache_users);
         let all = req.blueprints.is_none() && req.bins.is_none();
         let wants = |list: &Option<Vec<String>>, id: &String| all || list.as_ref().is_some_and(|l| l.contains(id));
-        let blueprints = read(&st.blueprints).loaded.clone();
-        let wanted: Vec<_> = blueprints.iter().filter(|(id, _)| wants(&req.blueprints, id)).collect();
-        // Every overlay bin entry too, rendered with its own vars.
-        let entries: Vec<(String, String, serde_json::Map<String, Value>)> = read(&st.project)
-            .bin
-            .iter()
-            .filter(|(id, _)| wants(&req.bins, id))
-            .filter_map(|(id, item)| match &item.source {
-                BinSource::Overlay { overlay, vars } => Some((id.clone(), overlay.clone(), vars.clone())),
-                _ => None,
-            })
-            .collect();
-        let n = (wanted.len() + entries.len()).max(1);
-        let mut done = Vec::new();
-        let empty = serde_json::Map::new();
-        // A still and a moving preview of the same thing.
-        for (i, (id, (dir, manifest))) in wanted.iter().enumerate() {
-            progress(((i * 100) / n) as u8, &format!("thumbnail {id}"));
-            let out = dir.join("thumb.png");
-            st.baker.thumbnail(dir, manifest, &empty, &out).map_err(|e| anyhow::anyhow!("{id}: {e}"))?;
-            let motion = dir.join("preview.webp");
-            let preview = st.baker.preview(dir, manifest, &empty, &motion);
-            done.push(json!({ "blueprint": id, "thumb": out, "preview": preview.as_ref().ok().map(|_| motion), "preview_error": preview.err().map(|e| e.to_string()) }));
+        // What to draw: which key names it, its id, folder, manifest and vars, its still and its preview.
+        let mut wanted = Vec::new();
+        for (id, (dir, manifest)) in read(&st.blueprints).loaded.iter().filter(|(id, _)| wants(&req.blueprints, id)) {
+            wanted.push(("blueprint", id.clone(), dir.clone(), manifest.clone(), serde_json::Map::new(), dir.join("thumb.png"), dir.join("preview.webp")));
         }
-        for (i, (id, overlay, vars)) in entries.iter().enumerate() {
-            progress((((wanted.len() + i) * 100) / n) as u8, &format!("thumbnail {id}"));
+        let project = read(&st.project).clone();
+        for (id, item) in project.bin.iter().filter(|(id, _)| wants(&req.bins, id)) {
+            let BinSource::Overlay { overlay, vars } = &item.source else { continue };
             // An entry whose folder is broken has nothing to show; validation says why.
             let Ok(r) = crate::overlays::resolve(st, overlay) else { continue };
-            let out = st.config.thumb_path(id, "png");
-            st.baker.thumbnail(&r.dir, &r.manifest, vars, &out).map_err(|e| anyhow::anyhow!("{id}: {e}"))?;
-            let motion = st.config.thumb_path(id, "webp");
+            wanted.push(("bin", id.clone(), r.dir, r.manifest, vars.clone(), st.config.thumb_path(id, "png"), st.config.thumb_path(id, "webp")));
+        }
+        let mut done = Vec::new();
+        for (i, (key, id, dir, manifest, vars, still, motion)) in wanted.iter().enumerate() {
+            progress((i * 100 / wanted.len()) as u8, &format!("thumbnail {id}"));
+            st.baker.thumbnail(dir, manifest, vars, still).map_err(|e| anyhow::anyhow!("{id}: {e}"))?;
             // A preview is a nicety: an overlay whose still baked and whose animation does not
             // encode (no libwebp in this ffmpeg) must not fail the whole job.
-            let preview = st.baker.preview(&r.dir, &r.manifest, vars, &motion);
-            done.push(json!({ "bin": id, "thumb": out, "preview": preview.as_ref().ok().map(|_| motion), "preview_error": preview.err().map(|e| e.to_string()) }));
+            let preview = st.baker.preview(dir, manifest, vars, motion);
+            done.push(json!({ *key: id, "thumb": still, "preview": preview.as_ref().ok().map(|_| motion), "preview_error": preview.err().map(|e| e.to_string()) }));
         }
         st.reload_blueprints();
         Ok(json!({ "thumbs": done }))

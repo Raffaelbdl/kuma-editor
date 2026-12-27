@@ -29,7 +29,6 @@ input[type="range"]::-moz-range-thumb { width: 10px; height: 10px; border: 0; bo
 input[type="range"]:hover::-moz-range-thumb { background: var(--sel); }
 /* A tick is its own size: full width would leave it floating in the middle of the field. */
 input[type="checkbox"] { width: auto; justify-self: start; }
-input[type="color"] { padding: 0; height: 26px; }
 input[type="checkbox"] { width: auto; }
 textarea { font-family: var(--mono); font-size: 12px; min-height: 80px; resize: vertical; }
 /* A section label: the pixel face, small and lower case, as every label in the design is. */
@@ -419,14 +418,10 @@ button.linkish:hover { text-decoration: underline; }
 .lib-item:hover { border-color: var(--fg-2); }
 .lib-item .title { font-weight: 600; }
 .lib-item .actions { margin-top: 6px; display: flex; gap: 6px; }
-.lib-item .title { display: flex; align-items: center; gap: 6px; justify-content: space-between; }
-.badge-kind { font: 9px var(--mono); text-transform: uppercase; letter-spacing: 0.06em; padding: 1px 5px; border-radius: 3px; background: var(--line); color: var(--fg-2); font-weight: 400; flex: none; }
-.badge-kind.overlay { background: var(--overlay); color: #fff; }
 .bin-row .caret { width: 12px; padding: 0; font-size: 9px; line-height: 1; background: none; border: 0; color: var(--fg-2); text-align: center; }
 .bin-row.drop { border-color: var(--accent); background: var(--bg-3); }
 .bin-row.drop-before { box-shadow: 0 -2px 0 0 var(--accent); }
 .bin-row.drop-after { box-shadow: 0 2px 0 0 var(--accent); }
-.lib-item.open { outline: 1px solid var(--sel); }
 /* A library's folder in the Blueprints panel: a bin row's shape, full width, above its cards. */
 .lib-group { margin: 2px -10px 6px; width: auto; cursor: pointer; font-weight: 600; }
 .lib-item.selected { border-color: var(--sel); }

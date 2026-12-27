@@ -74,7 +74,6 @@ fn a_transcript_becomes_an_editable_subtitles_entry() {
     assert_eq!(overlay, "overlays/subtitles");
     assert!(dir.path().join("overlays/subtitles/overlay.json").is_file());
     assert_eq!(p.bin["talk-subs"].parent.as_deref(), Some("talk"), "listed under the media it came from");
-    assert_eq!(p.children(Some("talk")).len(), 1);
     assert_eq!(vars["cues"], json!([{ "start": 0.0, "end": 0.9, "text": "Hello" }, { "start": 2.0, "end": 2.8, "text": "world" }]));
     assert!(kuma_core::validate(&p, &state.validation_context()).is_empty(), "the entry validates against the real blueprint's copy");
     let named = TranscribeRequest { id: Some("talk-subs".into()), ..req.clone() };

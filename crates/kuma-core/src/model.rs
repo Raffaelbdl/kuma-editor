@@ -14,63 +14,37 @@ pub type TrackId = String;
 
 /// A kuma project. Paths are relative to the directory containing the project file.
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
+#[serde(deny_unknown_fields, default)]
 pub struct Project {
-    /// Format version. Always 1 for now; bumping it means writing an upgrade step for
-    /// documents already on disk.
-    #[serde(default = "default_version")]
+    /// Format version. An older file is upgraded as it is read.
     pub version: u32,
     /// Human-readable project name.
-    #[serde(default)]
     pub name: String,
     /// Monotonic revision, bumped on every accepted edit. Used for optimistic concurrency.
-    #[serde(default)]
     pub revision: u64,
     /// Composition frame rate (rational).
-    #[serde(default)]
     pub fps: Fps,
     /// Composition size in pixels. 1920×1080 landscape, 1080×1920 for Shorts.
-    #[serde(default = "default_width")]
     pub width: u32,
-    #[serde(default = "default_height")]
     pub height: u32,
     /// Audio sample rate of the export (`ar` on the melt consumer). The preview engine
     /// mixes at 48 kHz regardless.
-    #[serde(default = "default_sample_rate")]
     pub sample_rate: u32,
     /// Everything this project can place on a track — media files, overlay instances,
     /// colours and *sequences* — keyed by a short stable id. Clips reference an entry;
     /// they never carry a source of their own.
-    #[serde(default)]
     pub bin: BTreeMap<BinId, BinItem>,
     /// The bin entry holding the master timeline. It must be a [`BinSource::Sequence`];
     /// it is what `render` renders and what [`Project::duration`] measures. Every other
     /// sequence is reached by being placed on it, directly or through another sequence.
-    #[serde(default = "default_master")]
     pub master: BinId,
     /// The asset libraries this project uses besides the user's own: folders of blueprints,
     /// presets, fonts and design systems, each relative to the project (`../house-style`)
     /// or absolute, lowest precedence first. What one gives is read from it, never copied
     /// in, except a blueprint, which is copied when used; so another project neither sees
     /// these nor is touched by adding or removing one.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[serde(skip_serializing_if = "Vec::is_empty")]
     pub libraries: Vec<String>,
-}
-
-fn default_version() -> u32 {
-    crate::PROJECT_VERSION
-}
-fn default_master() -> BinId {
-    "main".into()
-}
-fn default_width() -> u32 {
-    1920
-}
-fn default_height() -> u32 {
-    1080
-}
-fn default_sample_rate() -> u32 {
-    48000
 }
 
 impl Default for Project {
@@ -84,7 +58,7 @@ impl Default for Project {
             height: 1080,
             sample_rate: 48000,
             bin: BTreeMap::new(),
-            master: default_master(),
+            master: "main".into(),
             libraries: Vec::new(),
         }
     }
@@ -114,7 +88,7 @@ impl Project {
 
     /// A fresh project with the three default tracks (video, overlays, audio).
     pub fn new_default(name: impl Into<String>, width: u32, height: u32, fps: Fps) -> Self {
-        let track = Track::empty;
+        let (default, track) = (Project::default(), Track::empty);
         let main = BinItem::of(
             "Main",
             BinSource::Sequence(Sequence {
@@ -132,8 +106,8 @@ impl Project {
             width,
             height,
             fps,
-            bin: [(default_master(), main)].into(),
-            ..Project::default()
+            bin: [(default.master.clone(), main)].into(),
+            ..default
         }
     }
 
@@ -213,13 +187,16 @@ impl Project {
     }
 
     /// Whether a clip contributes audible sound: what decides if its track needs an audio mix.
-    pub fn clip_has_audio(&self, clip: &Clip) -> bool {
+    fn clip_has_audio<'a>(&'a self, clip: &'a Clip, seen: &mut HashSet<&'a str>) -> bool {
         !clip.muted
-            && match self.item(clip) {
-                Some(item) if item.is_sequence() => self.seq_has_audio(&clip.bin),
-                Some(item) => item.is_timed_media(),
-                None => false,
-            }
+            && self.item(clip).is_some_and(|item| match &item.source {
+                BinSource::Sequence(s) => seen.insert(&clip.bin) && s.tracks.iter().any(|t| self.track_sounds(t, seen)),
+                _ => item.is_timed_media(),
+            })
+    }
+
+    fn track_sounds<'a>(&'a self, track: &'a Track, seen: &mut HashSet<&'a str>) -> bool {
+        !track.muted && track.clips.iter().any(|c| self.clip_has_audio(c, seen))
     }
 
     /// What a clip on `track` can show and sound.
@@ -237,7 +214,7 @@ impl Project {
 
     /// Whether a track sounds: unmuted, with a clip that does.
     pub fn track_has_audio(&self, track: &Track) -> bool {
-        !track.muted && track.clips.iter().any(|c| self.clip_has_audio(c))
+        self.track_sounds(track, &mut HashSet::new())
     }
 
     /// What `track` gives a graph of `streams`: its picture (not when hidden) and its sound (not
@@ -248,19 +225,8 @@ impl Project {
 
     /// Whether a sequence carries any audible sound, following nested sequences. Cycle-safe.
     pub fn seq_has_audio(&self, id: &str) -> bool {
-        fn walk<'a>(p: &'a Project, id: &'a str, seen: &mut HashSet<&'a str>) -> bool {
-            if !seen.insert(id) {
-                return false;
-            }
-            let Some(seq) = p.seq(id) else { return false };
-            seq.tracks.iter().filter(|t| !t.muted).flat_map(|t| t.clips.iter()).any(|c| match p.item(c) {
-                _ if c.muted => false,
-                Some(item) if item.is_sequence() => p.bin.get_key_value(&c.bin).is_some_and(|(id, _)| walk(p, id, seen)),
-                Some(item) => item.is_timed_media(),
-                None => false,
-            })
-        }
-        walk(self, id, &mut HashSet::new())
+        let mut seen = HashSet::from([id]);
+        self.seq(id).is_some_and(|s| s.tracks.iter().any(|t| self.track_sounds(t, &mut seen)))
     }
 
     /// How many frames the producer behind `clip` has, rounded as MLT counts them.
@@ -366,13 +332,6 @@ impl Project {
             }
         }
         unused
-    }
-
-    /// Entries listed directly under `parent` (`None` for the top level), in browser order.
-    pub fn children(&self, parent: Option<&str>) -> Vec<(&BinId, &BinItem)> {
-        let mut v: Vec<_> = self.bin.iter().filter(|(_, i)| i.parent.as_deref() == parent).collect();
-        v.sort_by_key(|(id, i)| (i.order.unwrap_or(u32::MAX), *id));
-        v
     }
 }
 
@@ -1471,6 +1430,14 @@ pub struct Transition {
     pub softness: f64,
 }
 
+impl Transition {
+    /// The frames it extends `from` by after its end, and `to` by before its start.
+    pub fn handles(&self, fps: Fps) -> (i64, i64) {
+        let d = fps.length(self.duration);
+        (d - d / 2, d / 2)
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum TransitionKind {
@@ -1734,19 +1701,6 @@ mod tests {
         assert_eq!(p.free_bin_id_besides("other", &HashSet::from(["other".to_string()])), "other-2");
         assert_eq!(p.free_bin_ids("talk-subs", 1), ["talk-subs-1"], "the piece is free though `talk-subs` is not");
         assert_eq!(p.free_bin_ids("talk-subs", 2), ["talk-subs-2-1", "talk-subs-2-2"]);
-    }
-
-    #[test]
-    fn children_are_ordered_then_by_id() {
-        let p: Project = serde_json::from_value(json!({ "bin": {
-            "a": { "source": { "color": "#000" } },
-            "b": { "source": { "color": "#000" }, "order": 1 },
-            "c": { "source": { "color": "#000" }, "order": 0 },
-            "d": { "source": { "color": "#000" }, "parent": "a" }
-        } }))
-        .unwrap();
-        assert_eq!(p.children(None).into_iter().map(|(id, _)| id.as_str()).collect::<Vec<_>>(), ["c", "b", "a"]);
-        assert_eq!(p.children(Some("a")).len(), 1);
     }
 
     #[test]

@@ -265,7 +265,7 @@ fn grade_luts(project: &Project, order: &[BinId], opts: &CompileOptions) -> Resu
     if !opts.streams.video() {
         return Ok(luts);
     }
-    let clips = order.iter().filter_map(|id| project.seq(id)).flat_map(|s| s.tracks.iter()).flat_map(|t| t.clips.iter());
+    let clips = order.iter().filter_map(|id| project.seq(id)).flat_map(Sequence::clips);
     for g in clips.flat_map(|c| project.effects_on(c)).filter_map(Effect::as_grade) {
         for g in luts::parts(g) {
             if let std::collections::hash_map::Entry::Vacant(slot) = luts.entry(grade_key(&g)) {
@@ -277,10 +277,9 @@ fn grade_luts(project: &Project, order: &[BinId], opts: &CompileOptions) -> Resu
 }
 
 impl Ctx<'_> {
-    /// The validator rejects unknown bin ids, but a project loaded from disk is only validated on
-    /// edit, so never index the map.
-    fn item(&self, clip: &Clip) -> Result<&BinItem, CompileError> {
-        self.project.item(clip).ok_or_else(|| CompileError::Internal(format!("clip `{}`: unknown bin entry `{}`", clip.id, clip.bin)))
+    /// The entry `clip` places, which [`compile`]'s validation has found.
+    fn item(&self, clip: &Clip) -> &BinItem {
+        &self.project.bin[&clip.bin]
     }
 }
 
@@ -366,9 +365,8 @@ fn compile_track(ctx: &Ctx, track: &Track, total: i64, w: &mut XmlWriter) -> Res
     // How each clip is extended by the transitions it takes part in.
     let mut ext: HashMap<&str, Ext> = HashMap::new();
     for x in &track.transitions {
-        let d = fps.length(x.duration);
-        let before = d / 2;
-        ext.entry(x.from.as_str()).or_default().after = d - before;
+        let (after, before) = x.handles(fps);
+        ext.entry(x.from.as_str()).or_default().after = after;
         let to = ext.entry(x.to.as_str()).or_default();
         to.before = before;
         to.is_to = true;
@@ -378,7 +376,7 @@ fn compile_track(ctx: &Ctx, track: &Track, total: i64, w: &mut XmlWriter) -> Res
     let mut plans: Vec<Plan> = Vec::new();
     let mut prev_lane = 0usize;
     for (_, clip) in track.sorted_clips() {
-        let item = ctx.item(clip)?;
+        let item = ctx.item(clip);
         // Overlays without a bake are skipped (they are live DOM in preview).
         if item.is_overlay() && !ctx.opts.bakes.contains_key(&clip.id) {
             match ctx.opts.unbaked {
@@ -401,9 +399,6 @@ fn compile_track(ctx: &Ctx, track: &Track, total: i64, w: &mut XmlWriter) -> Res
         let (p_in, p_out) = if item.is_timed_media() {
             // Producer time is warped by the speed; the handle is already in source time.
             let sin = fps.frame(clip.source_in / clip.speed.abs()) - e.before;
-            if sin < 0 {
-                return Err(CompileError::Internal(format!("clip `{}` has no handle before its in point", clip.id)));
-            }
             (sin, sin + len - 1)
         } else {
             (0, len - 1)
@@ -522,7 +517,7 @@ fn compile_track(ctx: &Ctx, track: &Track, total: i64, w: &mut XmlWriter) -> Res
 fn emit_clip_producer(ctx: &Ctx, p: &Plan, w: &mut XmlWriter) -> Result<String, CompileError> {
     let clip = p.clip;
     let len = p.p_out - p.p_in + 1;
-    let item = ctx.item(clip)?;
+    let item = ctx.item(clip);
     // What the cut is made into: this clip's own producer, a sequence's tractor, or a copy of the
     // sequence carrying the sequence's own effects.
     let source = match &item.source {
@@ -591,7 +586,7 @@ fn emit_source(ctx: &Ctx, p: &Plan, id: &str, w: &mut XmlWriter) -> Result<Strin
         emit_filters(ctx, p, tag, w)
     };
 
-    Ok(match &ctx.item(clip)?.source {
+    Ok(match &ctx.item(clip).source {
         BinSource::File { path: media, kind, proxy } => {
             // A proxy stands in for the media only when asked, and only for the picture.
             let proxies = ctx.opts.proxies.as_ref().filter(|_| !ctx.opts.streams.audio());
@@ -704,7 +699,7 @@ fn emit_filters(ctx: &Ctx, p: &Plan, tag: &'static str, w: &mut XmlWriter) -> St
     let mut host = Host::new(tag, &p.producer_id);
     let (f_in, f_out) = p.entry();
     let span = Span { id: p.producer_id.clone(), f_in, f_out, pre: p.pre, post: p.post };
-    if ctx.opts.streams.audio() && clip.muted && ctx.item(clip).is_ok_and(|i| i.is_sequence()) {
+    if ctx.opts.streams.audio() && clip.muted && ctx.item(clip).is_sequence() {
         // A sequence has no decoder to switch off, the way `audio_index=-1` does for a media file.
         w.open("filter", &[("id", format!("{}_mute", p.producer_id)), ("in", f_in.to_string()), ("out", f_out.to_string())]);
         w.property("mlt_service", "volume");
@@ -714,7 +709,8 @@ fn emit_filters(ctx: &Ctx, p: &Plan, tag: &'static str, w: &mut XmlWriter) -> St
 
     // Two stages, each with its own gain: the entry's — what the source is, its grade or its sound
     // chain, the entry's volume folded into that chain's `volume` or else first.
-    if let Some(item) = ctx.project.item(clip).filter(|i| !i.effects.is_empty() || i.volume != 1.0) {
+    let item = ctx.item(clip);
+    if !item.effects.is_empty() || item.volume != 1.0 {
         emit_effects(ctx, w, &mut host, &Span { id: format!("{}_entry", span.id), ..span.clone() }, item.effects.iter(), item.volume);
     }
     emit_effects(ctx, w, &mut host, &span, clip.effects.iter(), clip.volume);
@@ -1072,23 +1068,14 @@ fn db(gain: f64) -> f64 {
     }
 }
 
-/// `#rgb` / `#rgba` / `#rrggbb` / `#rrggbbaa` (validated upstream) → MLT `0xRRGGBBAA`.
+/// A colour (validated upstream) as MLT's `0xRRGGBBAA`.
 fn mlt_color(css: &str) -> String {
-    let hex = css.trim_start_matches('#');
-    let mut full: String = if hex.len() <= 4 { hex.chars().flat_map(|c| [c, c]).collect() } else { hex.to_string() };
-    if full.len() == 6 {
-        full.push_str("ff");
-    }
-    format!("0x{full}")
+    let [r, g, b, a] = manifest::parse_css_color(css).unwrap_or([0, 0, 0, 255]);
+    format!("0x{r:02x}{g:02x}{b:02x}{a:02x}")
 }
 
 fn resource_path(root: &Path, p: &str) -> String {
-    let path = Path::new(p);
-    if path.is_absolute() {
-        p.to_string()
-    } else {
-        root.join(path).to_string_lossy().into_owned()
-    }
+    root.join(p).to_string_lossy().into_owned()
 }
 
 #[cfg(test)]

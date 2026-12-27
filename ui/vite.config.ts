@@ -9,9 +9,10 @@ export default defineConfig({
     proxy: {
       "/api": { target: daemon, ws: true },
       "/overlay-preview": daemon,
-      "/overlays": daemon,
+      "/overlay-entry": daemon,
+      "/blueprints": daemon,
       "/vendor": daemon,
-      "/file": daemon,
+      "/fonts": daemon,
     },
   },
   build: { outDir: "dist", emptyOutDir: true, sourcemap: true },

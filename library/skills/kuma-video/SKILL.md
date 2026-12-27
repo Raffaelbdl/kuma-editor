@@ -63,7 +63,8 @@ description: Make or edit a video in kuma-editor through its MCP — screen reco
   `answers`, and leave it in place.
 - Judge a frame at full width, and a scene near its end.
 - **Before the final render and after it**, run the checklist in `render-and-review.md`.
-- Run long jobs in a background shell (`kuma render …`, `kuma wait <id>`), never a tight poll.
+- Run long jobs in a background shell (`kuma -p <project file> render …`, or `wait <id>`),
+  never a tight poll.
 - Final preset: `youtube-1080p`, or `youtube-nvenc` where available.
 
 ## Habits

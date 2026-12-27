@@ -32,4 +32,4 @@ that path.
 - **Apply again: it must answer 0 ops.**
 - Round times (`round(t, 6)`), and keep clips and music inside their sources.
 - Put your own `apply_edits` fixes into the script too.
-- `kuma diff --base <document> build/project.json` prints the patch without applying it.
+- `kuma -p <project file> diff --base <document> build/project.json` prints the patch without applying it.

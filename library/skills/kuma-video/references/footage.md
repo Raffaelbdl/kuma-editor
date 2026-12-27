@@ -3,7 +3,7 @@
 ## Bringing it in
 
 - `add_media` with `paths` or a folder; `dry_run` probes first. Originals stay in `media/`, never
-  overwritten; `kuma reprobe` after a replacement.
+  overwritten; `kuma -p <project file> reprobe` after a replacement.
 - SVG is refused: `rsvg-convert` it.
 
 ## Finding moments
@@ -36,7 +36,8 @@
 - Fix first: `temperature`, `tint`, `exposure`. Then `lift`, `gamma`, `gain`. Style last: `contrast`,
   `curve` (`[[0.25, 0.22], [0.75, 0.8]]`), `saturation`. Small numbers: 0.05 of `lift` shows.
 - `shadows: 0.15` opens a dark face, `highlights: -0.2` recovers a sky, `vibrance: 0.2` spares skin,
-  `hue_sat: [[0.6, -0.4]]` greys one hue, `luma_sat: [[0.1, -0.5]]` quiets noisy shadows.
+  `hue_sat: [[0.5, 0], [0.6, -0.4], [0.7, 0]]` greys one
+  hue (a single point greys them all), `luma_sat: [[0.1, -0.5]]` quiets noisy shadows.
 - Log footage: the maker's `.cube` as `input_lut` on the **bin entry**.
 - **Match by numbers.** Sample both shots without overlays, crop the same real thing in each (a face, a
   white wall), average it (`ffmpeg -vf crop=…,signalstats` or PIL), change the grade, sample again.

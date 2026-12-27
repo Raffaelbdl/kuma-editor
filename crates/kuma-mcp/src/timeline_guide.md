@@ -2,6 +2,8 @@
 
 ## Editing
 
+- From a shell, always name the project: `kuma -p <project file> …`. Without `-p`, kuma opens (and may
+  create) `project.kuma.json`.
 - The project is JSON (`get_project`, schema `get_schema`). Times are seconds; a clip's `end` is
   exclusive; `fps` is rational.
 - `apply_edits` takes a JSON Patch with the `base_revision` you read and a `note`, inline or from a
@@ -30,7 +32,7 @@
 
 **Media.** `add_media` takes `path`, `paths` or a folder as one edit and lists what it `skipped`; a
 named file that cannot be added refuses the call. SVG is refused: rasterise it. After replacing a file
-on disk, run `kuma reprobe`. `kuma unused` lists entries nothing places. A picture with transparency
+on disk, run `kuma -p <project file> reprobe`. `kuma -p <project file> unused` lists entries nothing places. A picture with transparency
 shows what is below it, else black: put a white colour clip under a drawing made for a white page.
 
 ## Effects
@@ -108,13 +110,14 @@ effect's `properties` the result is a string.
   overrides.
 - `overlay: "<bin id>"` (or `entries`) shows an overlay entry alone, times from its own start, over
   `backdrop` and at `frame: [1080, 1920]` if you ask. Nothing needs to place it.
-- `before` returns pairs, before on the left: `{"revision": N}` or `{"without": {"kinds": ["grade"],
-  "clips"?: […], "effects"?: [i]}}` (`effects` with one clip).
+- `before` returns pairs, before on the left: `{"revision": N}`,
+  `{"without": {"kinds": ["grade"], "clips"?: […]}}`, or `{"without": {"clips": [id], "effects": [i]}}`
+  for some effects of one clip.
 - A changed overlay is baked for its whole clip before the frame comes back, about 0.1 s a frame at
   1080p. Unchanged ones are cached. **Compose many short overlays, not one long one.**
 
 **Long jobs** return after `wait_seconds` still running, with an id. Keep waiting with `job_status` (`id`,
-`wait_seconds` about 100), with `job` on `sample_frames`, or with `kuma wait <id>` in a background shell.
+`wait_seconds` about 100), with `job` on `sample_frames`, or with `kuma -p <project file> wait <id>` in a background shell.
 Asking for the same sample again does not bake it twice.
 
 ## Markers

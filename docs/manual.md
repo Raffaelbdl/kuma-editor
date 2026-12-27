@@ -36,7 +36,7 @@ hardware threads, at most 8).
 - `½ · proxies` previews at half size from proxies of heavy footage. `full · originals` reads the
   files themselves. Renders and samples never use a proxy.
 - The reload button under the frame rebuilds the preview and says what was baked.
-- *Reload from file* on a bin row, or `kuma reprobe`, reads a replaced file again.
+- *Reload from file* on a bin row, or `kuma -p <file> reprobe`, reads a replaced file again.
 
 ## Desktop app on Linux
 

@@ -223,7 +223,7 @@ async fn patch_project(State(st): S, Json(req): Json<PatchProject>) -> ApiResult
     let out = blocking(move || -> Result<Value, ApiError> {
         let patch = match (req.patch, req.patch_path) {
             (Some(patch), None) => patch,
-            (None, Some(path)) => read_patch(&st, &path).map_err(bad_request_err)?,
+            (None, Some(path)) => read_patch(&st, &path).map_err(edit_or_bad_request)?,
             _ => return Err(ApiError::bad_request("pass the operations as `patch`, or a file in the project holding them as `patch_path`: one of the two")),
         };
         let (rev, warnings) = st.apply_patch(&patch.0, req.base_revision, &req.origin, &req.answers)?;
@@ -424,7 +424,7 @@ struct ApplyDesignSystem {
 /// Copy a design system of the project's libraries into its `design-system/`.
 async fn apply_design_system(State(st): S, Path(id): Path<String>, body: Option<Json<ApplyDesignSystem>>) -> ApiResult {
     let force = body.is_some_and(|b| b.0.force);
-    Ok(Json(blocking(move || crate::libraries::apply_design_system(&st, &id, force)).await?.map_err(bad_request_err)?))
+    Ok(Json(blocking(move || crate::libraries::apply_design_system(&st, &id, force)).await?.map_err(edit_or_bad_request)?))
 }
 
 /// Read the libraries again — the list of added ones included — and answer as `libraries`.
@@ -454,25 +454,21 @@ async fn add_library(State(st): S, Json(req): Json<LibraryPath>) -> ApiResult {
         Ok(json!({ "library": library, "revision": revision }))
     })
     .await?
-    .map_err(bad_request_err)?;
+    .map_err(edit_or_bad_request)?;
     Ok(Json(out))
 }
 
 /// Stop naming a library in this project, as one edit.
 async fn remove_library(State(st): S, Json(req): Json<LibraryPath>) -> ApiResult {
-    let revision = blocking(move || crate::libraries::remove(&st, &req.path.to_string_lossy(), &req.origin)).await?.map_err(bad_request_err)?;
+    let revision = blocking(move || crate::libraries::remove(&st, &req.path.to_string_lossy(), &req.origin)).await?.map_err(edit_or_bad_request)?;
     Ok(Json(json!({ "revision": revision })))
-}
-
-fn bad_request_err(e: anyhow::Error) -> ApiError {
-    ApiError::bad_request(format!("{e:#}"))
 }
 
 /// A bad request, except an edit refusal, which keeps its 409/422.
 fn edit_or_bad_request(e: anyhow::Error) -> ApiError {
     match e.downcast::<EditError>() {
         Ok(edit) => ApiError::from(edit),
-        Err(other) => bad_request_err(other),
+        Err(other) => ApiError::bad_request(format!("{other:#}")),
     }
 }
 
@@ -485,12 +481,12 @@ struct CopyBlueprint {
 /// Copy a blueprint into the project, without an edit.
 async fn copy_blueprint(State(st): S, Path(id): Path<String>, body: Option<Json<CopyBlueprint>>) -> ApiResult {
     let folder = body.and_then(|b| b.0.folder);
-    let overlay = blocking(move || crate::overlays::copy_blueprint(&st, &id, folder.as_deref())).await?.map_err(bad_request_err)?;
+    let overlay = blocking(move || crate::overlays::copy_blueprint(&st, &id, folder.as_deref())).await?.map_err(edit_or_bad_request)?;
     Ok(Json(json!({ "overlay": overlay })))
 }
 
 async fn lint_blueprint(State(st): S, Path(id): Path<String>) -> ApiResult {
-    let report = blocking(move || crate::overlays::lint_blueprint(&st, &id)).await?.map_err(bad_request_err)?;
+    let report = blocking(move || crate::overlays::lint_blueprint(&st, &id)).await?.map_err(edit_or_bad_request)?;
     Ok(Json(json!(report)))
 }
 
@@ -539,7 +535,7 @@ struct OverlayPath {
 }
 
 async fn lint_overlay(State(st): S, Query(q): Query<OverlayPath>) -> ApiResult {
-    let report = blocking(move || crate::overlays::lint_overlay(&st, &q.path)).await?.map_err(bad_request_err)?;
+    let report = blocking(move || crate::overlays::lint_overlay(&st, &q.path)).await?.map_err(edit_or_bad_request)?;
     Ok(Json(json!(report)))
 }
 
@@ -581,7 +577,7 @@ struct SaveBlueprint {
 }
 
 async fn save_blueprint(State(st): S, Json(req): Json<SaveBlueprint>) -> ApiResult {
-    let dir = blocking(move || crate::overlays::save_blueprint(&st, &req.bin, &req.id, req.force)).await?.map_err(bad_request_err)?;
+    let dir = blocking(move || crate::overlays::save_blueprint(&st, &req.bin, &req.id, req.force)).await?.map_err(edit_or_bad_request)?;
     Ok(Json(json!({ "dir": dir })))
 }
 
@@ -605,7 +601,7 @@ struct AddFont {
 
 /// Copy a font file in.
 async fn add_font(State(st): S, Json(req): Json<AddFont>) -> ApiResult {
-    let out = blocking(move || crate::fonts::add_font(&st, &req.path, req.shared)).await?.map_err(bad_request_err)?;
+    let out = blocking(move || crate::fonts::add_font(&st, &req.path, req.shared)).await?.map_err(edit_or_bad_request)?;
     Ok(Json(out))
 }
 

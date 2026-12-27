@@ -699,6 +699,11 @@ async fn a_library_is_the_projects_and_an_edit() {
     assert!(blueprint.join("overlay.json").is_file(), "its folder is left as it was");
     let (status, _) = post("/api/libraries/remove", serde_json::json!({ "path": dir.path().join("library") }));
     assert!(status.contains("400"), "the user library is not the project's to remove: {status}");
+
+    // An edit the validator refuses says why, as any other does.
+    std::fs::remove_dir_all(dir.path().join("overlays/probe")).unwrap();
+    let (status, refused) = post("/api/libraries", serde_json::json!({ "path": house }));
+    assert!(status.contains("422") && refused["issues"][0]["message"].is_string(), "{status} {refused}");
 }
 
 #[tokio::test(flavor = "multi_thread")]

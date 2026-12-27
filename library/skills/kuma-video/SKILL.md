@@ -105,10 +105,9 @@ Keep the video in a script that builds the project, and let kuma apply the diffe
 
 ## Review loop
 
-- **Review your own cut before anyone sees it**: `review_cut`, then a fresh agent that did not
-  make it judges the report and the sheets, then you fix what holds up. The opening first.
-  `references/review.md` has the pass and the brief to give that agent. Do it before saying a
-  cut is ready, every time.
+- **Review your own cut before anyone sees it**: render a draft, lay it out as sheets of
+  frames, have a fresh agent that did not make it judge them, then fix what holds up.
+  `references/review.md` has the commands and the brief to give that agent.
 - **Feedback arrives as markers.** A person reviewing in the editor presses P and types a
   comment: a marker with a label, which `list_markers` lists with an id (and "see the
   markers" means the same thing); the ones still `waiting` are what is asked of you. Sample
@@ -126,7 +125,7 @@ Keep the video in a script that builds the project, and let kuma apply the diffe
   bakes only the changed overlays its frames show,
   nested sequences included, and `tile` returns them as one contact sheet; `cancel_job`
   stops a sample or a bake that turns out larger than you meant.
-- **Before the final render**: a review with nothing left in it, `validate_project` (no font warnings), `apply_plan` at 0 ops if
+- **Before the final render**: `validate_project` (no font warnings), `apply_plan` at 0 ops if
   you work as code, `measure_audio` (loudness overall and per part, true peak, the loudest
   moments, silences), `sample_frames` with `times` at every cut ±0.3 s and `tile`, and
   `scripts/reading_audit.py` if the video shows text to read.

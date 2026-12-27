@@ -197,11 +197,6 @@ return the job still running with its id. Keep waiting with `job_status` (`id`, 
 finishes; with a shell, `kuma -p <project> wait <id>` waits for one until it ends. `job_status`
 without an id lists the jobs, to find one again.
 
-Judging a cut: `review_cut` renders it small, watches every frame and returns a report — likely
-problems, then every shot with its source, its text and the words said over it — with the paths of
-sheets of frames from both ends of every shot (the sheets themselves for a short `range`). Run it
-before saying a cut is ready. A finding is a moment to look at, not a verdict.
-
 Sound: `measure_audio` renders a sequence's sound through the real graph (no overlay is baked) and
 meters it: integrated loudness (LUFS), range and true peak (dBTP), overall and per chapter (each
 clip placing a sequence, or the `sections` you name), the loudest moments and every silent stretch

@@ -71,7 +71,6 @@ function phrase(a: Activity, marker: MarkerInfo | undefined): string {
     case "get_project": return "reading the project";
     case "check_overlay": return "checking an overlay";
     case "render": return "rendering";
-    case "review_cut": return "reviewing the cut";
     case "timeline_guide": case "overlay_guide": return "reading the guide";
     default: return a.tool.replace(/_/g, " ");
   }

@@ -16,7 +16,6 @@ pub mod media;
 pub mod scaffold;
 pub mod sync;
 pub mod transcribe;
-pub mod watch;
 
 pub use bake::{copy_dir, is_in_flight, BakeError, BakeRequest, Baker, BakeResult};
 pub use fonts::{Family, FontLibrary, Origin};

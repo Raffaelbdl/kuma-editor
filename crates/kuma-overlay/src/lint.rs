@@ -324,7 +324,7 @@ pub type BundledFaces = std::cell::OnceCell<Option<Vec<(String, crate::fonts::Fa
 
 /// What an overlay shows as text, by var: `string` and `text` vars, and the lines of a
 /// `cues` list. A `string` can hold a CSS value too; any font someone picks sets those.
-pub fn shown_text(manifest: &OverlayManifest, vars: &Map<String, Value>) -> Vec<(String, String)> {
+fn shown_text(manifest: &OverlayManifest, vars: &Map<String, Value>) -> Vec<(String, String)> {
     use kuma_core::VarType;
     manifest
         .vars

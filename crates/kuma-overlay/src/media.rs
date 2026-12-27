@@ -2,31 +2,9 @@
 
 use std::path::Path;
 use std::process::Command;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 use kuma_core::{MediaKind, MediaMeta, Fps};
 use serde::Deserialize;
-
-/// `f` of every item, in their order, a few at a time: for work that is an ffmpeg each.
-/// `None` once `cancel` is set before the last has begun.
-pub fn side_by_side<T: Sync, R: Send>(items: &[T], cancel: &AtomicBool, f: impl Fn(&T) -> R + Sync) -> Option<Vec<R>> {
-    let next = AtomicUsize::new(0);
-    let work = || {
-        let mut done = Vec::new();
-        while !cancel.load(Ordering::SeqCst) {
-            let i = next.fetch_add(1, Ordering::SeqCst);
-            let Some(item) = items.get(i) else { break };
-            done.push((i, f(item)));
-        }
-        done
-    };
-    let mut done: Vec<(usize, R)> = std::thread::scope(|s| {
-        let workers: Vec<_> = (0..4.min(items.len())).map(|_| s.spawn(work)).collect();
-        workers.into_iter().flat_map(|w| w.join().expect("a worker's thread")).collect()
-    });
-    done.sort_by_key(|(i, _)| *i);
-    (done.len() == items.len()).then(|| done.into_iter().map(|(_, r)| r).collect())
-}
 
 #[derive(Debug, Clone, Deserialize)]
 pub struct Probe {

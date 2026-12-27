@@ -3790,32 +3790,18 @@ Weighed and not done:
 ## Reviewing a cut before the person does
 
 An agent assembles a video clip by clip and never sees it run, so the first round of a
-person's comments went to things visible in the frames. `kuma review` / `review_cut` renders
-the cut small, watches every frame and lays it out to be judged (manual, *Reviewing a cut*).
+person's comments went to things visible in the frames. The `kuma-video` skill now has a
+pass for it (`references/review.md`): render a draft, tile its frames with ffmpeg, and give
+them to an agent that did not make the cut, who otherwise sees what each shot was for.
 
-- **Findings are measurements, the judging is an agent's.** A score or a pass/fail was not
-  built: what the checks find is worth a look at best, and most of what a person says is
-  about sense, which only something reading the frames against the words can say.
-- **The judge should not be the maker**, who sees what each shot was for. The tool does not
-  start one: the skill has the brief, and any client can hand it on.
-- **Shots come from the picture, not the clips.** The leftovers of a source's next shot are
-  the point, and the document cannot show them. A cut has to stand out from the frames on one
-  side at least, twice over: against the median around it, a drawing held for three frames and
-  then moved read as a cut each time (557 shots, 437 after).
-- **Long tables stay in the file.** `review_cut` returns the findings, and the table of shots
-  only when it is short: a ten-minute cut's is 90 KB, for whoever judges it.
-
-Tried on the first cut of a real 9:24 video, whose owner had left 40 comments on it, with a
-reviewer given only the folder and the brief. Strictly counted, it raised 13 of the 40, and
-touched 7 more with another reason or remedy. Of the 20 missed, 14 were ideas only the owner
-could have (a scene to fetch, a character to add), 3 were sounds, and 3 it should have seen.
-The count flatters it: some checks and lines of the brief were written after reading those
-comments, so a video nobody has commented on yet is the real test. What it raised beyond them
-was not judged by the owner. About one in six of its `stray_frames` was wrong: a shaken
-picture, or a title fading off, is still taken for a cut now and then.
-
-Open: nothing listens (a noise in a take, a missing effect, the music); and the reviewer's
-points reach the person as text, not on the timeline.
+**A `review_cut` tool** — built and removed before it was merged. `kuma review`, an MCP tool
+and a route rendered the cut, watched every frame, and reported likely problems (stray
+frames, cut words, repeated shots, text over text) beside a table of shots. It was about
+1,000 lines of checks and a tool in every client's list, for a job `render` and ffmpeg
+already do. The judging was always the agent's. What went with it: nothing now measures a
+word cut mid-syllable or two voices at once, which frames do not show. On the one real video
+it was tried on, about one in six of its `stray_frames` was wrong. If one of those checks is
+missed in practice, add that check to a tool that exists.
 
 ## melt's start-up race, and a mix handed over in 16 bits
 

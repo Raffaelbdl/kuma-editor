@@ -17,7 +17,7 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::PathBuf;
 
-use kuma_core::{BinSource, Clip, OverlayManifest, Project, Track, VarType};
+use kuma_core::{BinSource, Clip, OverlayManifest, Project, VarType};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
 
@@ -147,28 +147,22 @@ pub struct Line {
     words: usize,
 }
 
-/// A clip placed somewhere in a sequence's time, nesting included: how its entry's own time
-/// maps onto the root's, and the stretch of the root it covers.
+/// A clip that shows an overlay entry somewhere in a sequence's time, nesting included:
+/// how the overlay's own time maps onto the root's, and the stretch of the root it shows.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Placement<'p> {
     pub clip: &'p Clip,
-    pub track: &'p Track,
-    /// Root time = `scale` × the entry's time (an overlay's own, a file's source seconds)
-    /// + `shift`. Negative for a reversed clip; a reversed file's `shift` means nothing,
-    /// since where it starts depends on the file's length.
+    /// Root time = `scale` × overlay time + `shift`. Negative for a reversed clip.
     pub scale: f64,
     pub shift: f64,
     /// `[from, to)` of the root's time this placement shows: its own clip, cut to every
     /// clip on the way that places the sequence holding it.
     pub from: f64,
     pub to: f64,
-    /// How long the entry's own time runs: the clip's length × |speed|.
+    /// How long the overlay's own time runs: the clip's length × |speed|.
     pub duration: f64,
     /// On a hidden track, here or on the way.
     pub hidden: bool,
-    /// The clips' volumes multiplied, here and on the way; 0 when one of them, or a track,
-    /// is muted.
-    pub gain: f64,
 }
 
 impl Placement<'_> {
@@ -176,26 +170,11 @@ impl Placement<'_> {
         &self.clip.bin
     }
 
-    /// `[a, b)` of the entry's time in root time, cut to what this placement shows.
+    /// `[a, b)` of overlay time in root time, cut to what this placement shows.
     pub fn map(&self, a: f64, b: f64) -> Option<(f64, f64)> {
         let (x, y) = (self.scale * a + self.shift, self.scale * b + self.shift);
         let (lo, hi) = (x.min(y).max(self.from), x.max(y).min(self.to));
         (hi > lo).then_some((lo, hi))
-    }
-
-    /// The second of its file a media clip plays at `t` of the root; `None` for a reversed
-    /// one, whose `shift` means nothing.
-    pub fn source_at(&self, t: f64) -> Option<f64> {
-        (self.clip.speed > 0.0).then(|| (t - self.shift) / self.scale)
-    }
-
-    /// How far into an overlay clip `t` of the root is, in the clip's own seconds: from its
-    /// start in its sequence, which a clip placing that sequence may cut off.
-    pub fn clip_time(&self, t: f64) -> f64 {
-        let rate = (self.scale * self.clip.speed).abs();
-        // `shift` is where the overlay's time 0 falls: the end of a clip played backwards.
-        let start = if self.clip.speed > 0.0 { self.shift } else { self.shift - rate * self.clip.duration() };
-        (t - start) / rate
     }
 }
 
@@ -204,67 +183,44 @@ impl Placement<'_> {
 /// included and say so: hiding keeps an overlay out of the picture, which is exactly how a
 /// person keeps captions for an SRT alone.
 pub fn overlay_placements<'p>(project: &'p Project, root: &str) -> Vec<Placement<'p>> {
-    let mut out = placements(project, root);
-    out.retain(|pl| project.item(pl.clip).is_some_and(kuma_core::BinItem::is_overlay));
-    out
-}
-
-/// Every clip `root` plays that is not itself a sequence, as [`overlay_placements`] walks
-/// them: a later one is drawn over an earlier one.
-pub fn placements<'p>(project: &'p Project, root: &str) -> Vec<Placement<'p>> {
     let mut out = Vec::new();
     if let Some((root, _)) = project.bin.get_key_value(root) {
-        let whole = Way { map: (1.0, 0.0), window: (f64::NEG_INFINITY, f64::INFINITY), hidden: false, gain: 1.0 };
-        walk(project, root, whole, &mut Vec::new(), &mut out);
+        walk(project, root, (1.0, 0.0), (f64::NEG_INFINITY, f64::INFINITY), false, &mut Vec::new(), &mut out);
     }
     out
 }
 
-/// What the clips on the way to a sequence make of it.
-#[derive(Clone, Copy)]
-struct Way {
-    /// Its time onto the root's, `root = map.0 × t + map.1`: always increasing, since a
-    /// sequence clip plays forwards.
-    map: (f64, f64),
-    /// The stretch of the root it shows.
-    window: (f64, f64),
-    hidden: bool,
-    gain: f64,
-}
-
-/// `seq`'s clips, reached by `way`.
-fn walk<'p>(p: &'p Project, seq: &'p str, way: Way, path: &mut Vec<&'p str>, out: &mut Vec<Placement<'p>>) {
+/// `seq`'s clips, its time mapping onto the root's as `root = map.0 × t + map.1` (always
+/// increasing: a sequence clip plays forwards) and showing only `window` of the root.
+fn walk<'p>(p: &'p Project, seq: &'p str, map: (f64, f64), window: (f64, f64), hidden: bool, path: &mut Vec<&'p str>, out: &mut Vec<Placement<'p>>) {
     // A ring is refused by the validator; the guard keeps a refused document finite.
     if path.contains(&seq) {
         return;
     }
     let Some(s) = p.seq(seq) else { return };
     path.push(seq);
-    let (a, b) = way.map;
+    let (a, b) = map;
     for t in &s.tracks {
         for c in &t.clips {
-            let (from, to) = ((a * c.start + b).max(way.window.0), (a * c.end + b).min(way.window.1));
+            let (from, to) = ((a * c.start + b).max(window.0), (a * c.end + b).min(window.1));
             if to <= from || !c.speed.is_finite() || c.speed == 0.0 {
                 continue;
             }
-            let hidden = way.hidden || t.hidden;
-            let gain = if t.muted || c.muted { 0.0 } else { way.gain * c.volume };
-            let s = c.speed;
+            let hidden = hidden || t.hidden;
             match p.bin.get_key_value(&c.bin) {
                 // Sequence time `v` plays at `c.start + (v − in) / speed` of this one.
-                Some((id, item)) if item.is_sequence() => {
-                    if s > 0.0 {
-                        walk(p, id, Way { map: (a / s, a * (c.start - c.source_in / s) + b), window: (from, to), hidden, gain }, path, out);
-                    }
+                Some((id, item)) if item.is_sequence() && c.speed > 0.0 => {
+                    let s = c.speed;
+                    walk(p, id, (a / s, a * (c.start - c.source_in / s) + b), (from, to), hidden, path, out);
                 }
-                // The entry's time `t` is at `start + (t − in) / speed`, or for a reversed
-                // clip `end − t / |speed|`; only a file has an `in`.
-                Some((_, item)) => {
-                    let first = if item.is_timed_media() { c.source_in / s } else { 0.0 };
-                    let shift = a * if s > 0.0 { c.start - first } else { c.end } + b;
-                    out.push(Placement { clip: c, track: t, scale: a / s, shift, from, to, duration: c.duration() * s.abs(), hidden, gain });
+                // Overlay time `t` is at `start + t / speed`, or for a reversed clip
+                // `end − t / |speed|`; an overlay has no `in`.
+                Some((_, item)) if item.is_overlay() => {
+                    let s = c.speed;
+                    let shift = a * if s > 0.0 { c.start } else { c.end } + b;
+                    out.push(Placement { clip: c, scale: a / s, shift, from, to, duration: c.duration() * s.abs(), hidden });
                 }
-                None => {}
+                _ => {}
             }
         }
     }
@@ -414,11 +370,25 @@ pub fn subtitles(state: &AppState, req: &SubtitlesRequest) -> anyhow::Result<Val
     let sequence = project.sequence_or_master(req.sequence.as_deref()).map_err(|e| anyhow::anyhow!(e))?.clone();
     let mut warnings = Vec::new();
 
-    // A folder that cannot be read is only worth a word when the sequence shows its entry.
+    // Each overlay folder's manifest, read once: entries may share one. A folder that
+    // cannot be read is only worth a word when the sequence shows its entry.
     let shown = overlay_placements(&project, &sequence);
     let placed: BTreeSet<&str> = shown.iter().map(Placement::entry).collect();
-    let (mut captions, unread) = captions_by_entry(state, &project);
-    warnings.extend(unread.iter().filter(|(id, _)| placed.contains(id.as_str())).map(|(id, e)| format!("`{id}`: {e}; any cues it has are not in the SRT")));
+    let mut manifests: HashMap<&str, Result<OverlayManifest, String>> = HashMap::new();
+    let mut captions = BTreeMap::new();
+    for (id, item) in &project.bin {
+        let BinSource::Overlay { overlay, vars } = &item.source else { continue };
+        let manifest = manifests.entry(overlay.as_str()).or_insert_with(|| crate::overlays::resolve(state, overlay).map(|r| r.manifest).map_err(|e| format!("{e:#}")));
+        match manifest {
+            Ok(m) => {
+                if let Some(c) = Captions::of(m, vars) {
+                    captions.insert(id.clone(), c);
+                }
+            }
+            Err(e) if placed.contains(id.as_str()) => warnings.push(format!("`{id}`: {e}; any cues it has are not in the SRT")),
+            Err(_) => {}
+        }
+    }
     if let Some(wanted) = &req.entries {
         for id in wanted {
             anyhow::ensure!(captions.contains_key(id), "`{id}` is not a subtitles entry: its overlay takes no `cues`");
@@ -451,24 +421,6 @@ pub fn subtitles(state: &AppState, req: &SubtitlesRequest) -> anyhow::Result<Val
         return Ok(out);
     }
     answer(state, out, &req.to, &project, &sequence, ".srt", text)
-}
-
-/// The captions of every entry whose overlay takes `cues`, and why the overlay entries
-/// whose folder cannot be read have none.
-pub(crate) fn captions_by_entry(state: &AppState, project: &Project) -> (BTreeMap<String, Captions>, BTreeMap<String, String>) {
-    // Each folder's manifest is read once: entries may share one.
-    let mut manifests: HashMap<&str, Result<OverlayManifest, String>> = HashMap::new();
-    let (mut captions, mut unread) = (BTreeMap::new(), BTreeMap::new());
-    for (id, item) in &project.bin {
-        let BinSource::Overlay { overlay, vars } = &item.source else { continue };
-        match manifests.entry(overlay.as_str()).or_insert_with(|| crate::overlays::resolve(state, overlay).map(|r| r.manifest).map_err(|e| format!("{e:#}"))) {
-            Ok(m) => captions.extend(Captions::of(m, vars).map(|c| (id.clone(), c))),
-            Err(e) => {
-                unread.insert(id.clone(), e.clone());
-            }
-        }
-    }
-    (captions, unread)
 }
 
 /// Two entries' subtitles on screen at once — two languages, or a transcript placed twice —

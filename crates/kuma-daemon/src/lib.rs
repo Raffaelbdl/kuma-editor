@@ -19,7 +19,6 @@ pub mod overlays;
 pub mod plans;
 pub mod preview;
 pub mod proxies;
-pub mod review;
 pub mod running;
 pub mod sound;
 pub mod state;

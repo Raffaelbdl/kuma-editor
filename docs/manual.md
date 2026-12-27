@@ -516,7 +516,7 @@ claude mcp add --scope user    kuma -- kuma mcp --project /abs/path.kuma.json  #
 `kuma mcp` starts the daemon in-process if none is running on the port, so the browser UI
 and the agent always share one state. Tools: `timeline_guide`, `get_project`, `get_schema`, `apply_edits`, `apply_plan`,
 `undo`, `redo`, `list_markers`, `validate_project`, `list_export_presets`, `add_media` (`dry_run` probes without adding), `reprobe_media`, `unused_entries`,
-`transcribe`, **`sample_frames`**, **`review_cut`**, `measure_audio`, `measure_media`, `measure_color`, `sync_audio`, `normalize_audio`, `render`, `export_subtitles`, `export_chapters`, `job_status`, `cancel_job`,
+`transcribe`, **`sample_frames`**, `measure_audio`, `measure_media`, `measure_color`, `sync_audio`, `normalize_audio`, `render`, `export_subtitles`, `export_chapters`, `job_status`, `cancel_job`,
 `prune_cache`, `health`, for libraries `list_libraries`, `add_library`, `remove_library`,
 `apply_design_system` (`list_libraries` lists the design systems), `list_effect_presets`, and for overlays
 `overlay_guide`, `new_overlay`, `check_overlay`, `import_overlay`, `make_overlay_unique`,
@@ -535,8 +535,7 @@ edit, diffed under the edit lock and three-way against the plan last applied fro
 (kept in `.kuma/plans/`, never pruned). One that diffs its own document against
 the stored one puts its own in kuma's form first — `kuma canonical plan.json`, or
 `POST /api/project/canonical` to the daemon, which answers the text the file would hold —
-since kuma leaves out every field at its default (a keyframe's `ease: "linear"`). `review_cut` lays a finished
-cut out to be judged by someone who did not make it (*Reviewing a cut*, below). `measure_audio` meters a sequence's sound (EBU
+since kuma leaves out every field at its default (a keyframe's `ease: "linear"`). `measure_audio` meters a sequence's sound (EBU
 R128, per chapter, loudest moments, silences), rendered through the real graph without
 baking anything; `solo` and `mute` (track ids, nested ones too) hear one part alone for that
 measurement, on the copy that is compiled and never on the project. `measure_media` meters
@@ -553,7 +552,7 @@ it, what is clipped or crushed — and with `match` solves a clip's white balanc
 so its region is neutral or looks like a region elsewhere, measuring the clip without its
 grade on a copy of the project and answering the patch that writes the result
 (`POST /api/color/measure`, `kuma_core::color`). `sync_audio` and `normalize_audio` measure,
-then make one edit (*Sound recorded apart*, below). The tools that start a job (`render`, `review_cut`, `measure_audio`, `measure_media`, `measure_color`, `sync_audio`, `normalize_audio`, `transcribe`,
+then make one edit (*Sound recorded apart*, below). The tools that start a job (`render`, `measure_audio`, `measure_media`, `measure_color`, `sync_audio`, `normalize_audio`, `transcribe`,
 `sample_frames`) wait `wait_seconds` and then return it still running, with
 its id; `job_status` with that id and its own `wait_seconds` waits again, in calls as short
 as the client needs (Claude Code moves a call that runs past 120 s to the background), and
@@ -570,7 +569,7 @@ file, and gone when the daemon stops:
 
 - **Activity.** The daemon keeps the agent's recent tool calls, and owns each record's life.
   Every job says who asked for it, the way an edit does: a job's request (`/api/render`,
-  `/api/bake`, `/api/sample/job`, `/api/transcribe`, `/api/review`, `/api/audio/measure`,
+  `/api/bake`, `/api/sample/job`, `/api/transcribe`, `/api/audio/measure`,
   `/api/media/measure`, `/api/cache/prune`, `/api/blueprints/thumbs`) may carry an
   `origin` — the editor sends `ui: render`, `ui: transcribe`, `ui: prune`, `ui: thumbs`; the
   command line `cli: <command>`; `kuma mcp` `mcp: <tool>` — and `kuma mcp` adds
@@ -645,8 +644,6 @@ kuma sample 0 3 --count 6 --overlay paris          # one overlay entry on its ow
 kuma sample --times 3.2,3.8,41.7,42.3 --tile      # chosen moments, and one captioned contact sheet of them
 kuma sample --times 0.5,1.5,3 --tile --overlay title-a,title-b,title-c   # variants side by side: a row per entry
 kuma sample 0 60 --count 12 --no-overlays          # footage only: no overlay is baked first
-kuma review                                # judge a cut before showing it: report and frame sheets in .kuma/reviews/
-kuma review --range 0,30                   # the opening alone; --video out.mp4 watches a render you already have
 kuma measure-audio                         # loudness (LUFS), true peak, per chapter, loudest moments, silences
 kuma measure-audio --solo va,vb            # the same with only those tracks heard (nested ones too); --mute bed leaves one out
 kuma measure-media voice --range 0,60      # one source: LUFS, range, true peak, a loudness curve, pauses (--silence-db -35 --silence-min 0.15)
@@ -869,31 +866,6 @@ folder serves entries in several languages.
 Effect presets are `<library>/presets/*.json` (Ken Burns, zoom to region, vignette,
 picture-in-picture, dim) and expand to ordinary effects; `$expr` values may use the
 project's `width`/`height`.
-
-## Reviewing a cut
-
-`kuma review` (MCP `review_cut`, `POST /api/review`) answers "what would someone seeing this
-for the first time send back?" as far as a machine can, and prepares the rest for whoever
-judges it. It bakes what is missing, renders the sequence at half size with the `draft`
-preset (in the render queue; `--video` watches a render of the same cut instead), reads
-every frame of it, and reads the document for what was meant to be there. It never edits.
-`.kuma/reviews/<stamp>/` then holds:
-
-- `report.md`: likely problems, things worth a look, and every shot with its source and
-  second, the text on it and the words said over it;
-- `sheet-NN.jpg`: frames from both ends of every shot, and one about every two seconds
-  between, captioned with their time;
-- `findings.json`, and `cut.mp4`, which the next review of an unchanged cut watches again.
-
-The checks (`crates/kuma-daemon/src/review.rs`; what each means is in the skill's
-`references/review.md`) join two sources. The **picture** says where shots really change,
-which is not where the clips do: three frames of a source's next shot at the end of a clip
-are a shot of their own. The **document** says which clip that is, what its source plays and
-what a transcript says there. A finding is a moment to look at: `problem` is rarely meant,
-`look` often is. Words come from entries `transcribe` made (`<bin>-subs`), placed or not.
-
-The judging is an agent's, and best one that did not make the cut: the skill gives the brief
-to hand it. `kuma cache prune` removes reviews.
 
 ## Design systems
 

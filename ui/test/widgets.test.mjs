@@ -159,10 +159,22 @@ describe("a mask: where an effect acts", { skip: why ? `skipping: ${why}` : fals
     assert.deepEqual(await page.eval(`${EFFECTS}.then(e => e[0].mask.keyframes[0])`), { t: 0, x: 80, y: 45, w: 160, h: 90, rotation: 0 });
     await settled(page);
     await page.until(`${where}.textContent.includes("1 key")`);
-    await page.eval(`(() => { const i = ${where}.querySelector(".axis-x input"); i.focus(); i.value = "200"; i.dispatchEvent(new Event("change", { bubbles: true })); i.blur(); return true; })()`);
+    const setX = (v) => page.eval(`(() => { const i = ${where}.querySelector(".axis-x input"); i.focus(); i.value = "${v}"; i.dispatchEvent(new Event("change", { bubbles: true })); i.blur(); return true; })()`);
+    const seek = (key) => page.eval(`window.dispatchEvent(new KeyboardEvent("keydown", { key: "${key}", shiftKey: ${key !== "Home"}, bubbles: true, cancelable: true })), true`);
+    await setX(200);
     await page.until(`${EFFECTS}.then(e => e[0].mask.keyframes[0].x === 200)`);
     assert.equal(await page.eval(`${EFFECTS}.then(e => e[0].mask.x)`), 80);
     await settled(page);
+    // Away from the key, a value makes one there that holds the rest of the shape.
+    await seek("ArrowRight");
+    await setX(100);
+    await page.until(`${EFFECTS}.then(e => e[0].mask.keyframes.length === 2)`);
+    assert.deepEqual(await page.eval(`${EFFECTS}.then(e => e[0].mask.keyframes[1])`), { t: 1, x: 100, y: 45, w: 160, h: 90, rotation: 0 });
+    await settled(page);
+    await page.eval(press("− key"));
+    await page.until(`${EFFECTS}.then(e => e[0].mask.keyframes.length === 1 && e[0].mask.keyframes[0].x === 200)`);
+    await settled(page);
+    await seek("Home");
     await page.eval(press("− key"));
     await page.until(`${EFFECTS}.then(e => !e[0].mask.keyframes)`);
     assert.equal(await page.eval(`${EFFECTS}.then(e => e[0].mask.x)`), 200, "the last key gone, the shape stays where it was");

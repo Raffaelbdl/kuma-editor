@@ -48,7 +48,7 @@ export type Keyframe = { t: number; ease?: Ease } & { [param: string]: number | 
 
 /** What each effect can animate, and what a parameter means when the effect does not state it
  *  (its own default). */
-export const ANIMATABLE: Partial<Record<Effect["type"], Record<string, number>>> = {
+export const ANIMATABLE: Partial<Record<Effect["type"] | "mask", Record<string, number>>> = {
   transform: { x: 0, y: 0, scale: 1, rotation: 0, opacity: 1 },
   crop: { left: 0, right: 0, top: 0, bottom: 0, radius: 0 },
   blur: { radius: 0 },
@@ -56,6 +56,8 @@ export const ANIMATABLE: Partial<Record<Effect["type"], Record<string, number>>>
   volume: { gain: 1 },
   // A grade's light: the rest of it is one LUT for the whole clip.
   grade: { temperature: 0, tint: 0, exposure: 0 },
+  // A mask is part of an effect, with keys of its own (`Mask::KEYED`).
+  mask: { x: 0, y: 0, w: 0, h: 0, rotation: 0 },
 };
 
 /** What a clip can show and sound — what an effect has to act on to do anything. */
@@ -148,17 +150,6 @@ export interface EqBand { freq: number; gain: number; width?: number }
 /** Where an effect acts (`kuma_core::Mask`): the rectangle `region` is, in composition pixels,
  *  or the ellipse inscribed in it. */
 export interface Mask { shape?: "ellipse" | "rectangle"; x: number; y: number; w: number; h: number; rotation?: number; feather?: number; invert?: boolean; keyframes?: Keyframe[] }
-
-/** What a mask's keys may set (`Mask::KEYED`). */
-export const MASK_KEYED = ["x", "y", "w", "h", "rotation"] as const;
-
-/** The shape a mask has `local` seconds into its clip. */
-export function maskAt(m: Mask, local: number): Mask {
-  const keys = m.keyframes ?? [];
-  if (!keys.length) return m;
-  const at = (f: (typeof MASK_KEYED)[number]) => sampleTrack(keys, local, (k) => (k[f] as number | undefined) ?? (m[f] ?? 0));
-  return { ...m, x: at("x"), y: at("y"), w: at("w"), h: at("h"), rotation: at("rotation") };
-}
 
 /** Where `e` acts, when it is limited to a shape (`Effect::mask`). */
 export const maskOf = (e: Effect): Mask | undefined => ("mask" in e ? e.mask : undefined);

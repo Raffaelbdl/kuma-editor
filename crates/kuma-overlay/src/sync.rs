@@ -1,9 +1,7 @@
 //! Where one recording of a scene sits against another.
 
-use std::io::Read;
 use std::path::Path;
-use std::process::{Command, Stdio};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::AtomicBool;
 
 /// The rate both recordings are decoded at: speech has its energy under 2 kHz.
 pub const RATE: u32 = 4000;
@@ -44,39 +42,9 @@ pub fn align(reference: &Path, other: &Path, total: f64, cancel: &AtomicBool) ->
 
 /// The first sound stream of `src` as mono `f32` at `rate`, high-passed at 100 Hz.
 fn decode(src: &Path, rate: u32, cancel: &AtomicBool) -> Result<Vec<f32>, String> {
-    let mut child = Command::new("ffmpeg")
-        .args(["-v", "error", "-nostdin", "-i"])
-        .arg(src)
-        .args(["-map", "0:a:0", "-ac", "1", "-ar", &rate.to_string(), "-af", "highpass=f=100", "-f", "f32le", "-"])
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .map_err(|e| format!("ffmpeg: {e}"))?;
-    let mut stdout = child.stdout.take().expect("piped");
-    // Samples as they come, each read converted; a sample split across reads waits in `buf`.
+    let args = ["-map", "0:a:0", "-ac", "1", "-ar", &rate.to_string(), "-af", "highpass=f=100", "-f", "f32le"];
     let mut samples = Vec::new();
-    let mut buf = vec![0u8; 1 << 16];
-    let mut held = 0;
-    loop {
-        if cancel.load(Ordering::Relaxed) {
-            let _ = child.kill();
-            let _ = child.wait();
-            return Err("cancelled".into());
-        }
-        let n = stdout.read(&mut buf[held..]).map_err(|e| e.to_string())?;
-        if n == 0 {
-            break;
-        }
-        let total = held + n;
-        samples.extend(buf[..total].as_chunks::<4>().0.iter().map(|b| f32::from_le_bytes(*b)));
-        held = total % 4;
-        buf.copy_within(total - held..total, 0);
-    }
-    let done = child.wait_with_output().map_err(|e| e.to_string())?;
-    if !done.status.success() {
-        let err = String::from_utf8_lossy(&done.stderr).trim().to_string();
-        return Err(format!("{}: {}", src.display(), if err.is_empty() { "ffmpeg could not read its sound".into() } else { err }));
-    }
+    crate::media::decode(src, &args, 1 << 16, cancel, |b| samples.extend(b.as_chunks().0.iter().map(|b| f32::from_le_bytes(*b))))?;
     Ok(samples)
 }
 

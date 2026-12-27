@@ -1,7 +1,9 @@
 //! ffmpeg/ffprobe helpers shared by the bake driver and the daemon.
 
+use std::io::{BufReader, Read};
 use std::path::Path;
-use std::process::Command;
+use std::process::{Command, Stdio};
+use std::sync::atomic::AtomicBool;
 
 use kuma_core::{MediaKind, MediaMeta, Fps};
 use serde::Deserialize;
@@ -155,45 +157,62 @@ pub fn rgb24(src: &Path) -> Result<Vec<u8>, String> {
     Ok(out.stdout)
 }
 
+/// Run `cmd`, an ffmpeg reading the sound of `file`, and return what it logged.
+pub(crate) fn run_sound(cmd: Command, stdout: Stdio, file: &Path, cancel: &AtomicBool, on_line: impl Fn(&str)) -> Result<String, String> {
+    let mut log = String::new();
+    let code = kuma_mlt::melt::run_cancellable_into(cmd, stdout, cancel, |line| {
+        on_line(line);
+        log.push_str(line);
+        log.push('\n');
+    })
+    .map_err(|e| match e {
+        kuma_mlt::MeltError::Cancelled => "cancelled".to_string(),
+        e => format!("ffmpeg: {e}"),
+    })?;
+    if code != Some(0) {
+        return Err(format!("ffmpeg could not read the sound of {}: {}", file.display(), tail(&log, 5)));
+    }
+    Ok(log)
+}
+
+/// The last `n` lines of a log.
+pub(crate) fn tail(log: &str, n: usize) -> String {
+    let lines: Vec<&str> = log.lines().collect();
+    lines[lines.len().saturating_sub(n)..].join("\n")
+}
+
+/// Decode the sound of `src` as ffmpeg's `args` say, handing it over `size` bytes at a time (fewer
+/// at the end).
+pub(crate) fn decode(src: &Path, args: &[&str], size: usize, cancel: &AtomicBool, mut on_chunk: impl FnMut(&[u8])) -> Result<(), String> {
+    let mut cmd = Command::new("ffmpeg");
+    cmd.args(["-v", "error", "-nostdin", "-i"]).arg(src).args(args).arg("-");
+    let (sound, stdout) = std::io::pipe().map_err(|e| e.to_string())?;
+    std::thread::scope(|s| {
+        // The runner reads stderr while this thread reads the sound: either pipe, full, stops ffmpeg.
+        let ffmpeg = s.spawn(move || run_sound(cmd, stdout.into(), src, cancel, |_| {}));
+        let mut sound = BufReader::with_capacity(1 << 16, sound);
+        let mut chunk = Vec::with_capacity(size);
+        while sound.by_ref().take(size as u64).read_to_end(&mut chunk).map_err(|e| e.to_string())? > 0 {
+            on_chunk(&chunk);
+            chunk.clear();
+        }
+        ffmpeg.join().unwrap_or_else(|_| Err("reading ffmpeg panicked".into())).map(drop)
+    })
+}
+
 /// Peaks per second of source in a [`peaks`] waveform.
 pub const PEAK_RATE: u32 = 100;
 
 /// A waveform for the timeline: the loudest sample in each `1 / PEAK_RATE` s of `src`, mixed to
 /// mono, scaled to `0..=255`.
 pub fn peaks(src: &Path) -> Result<Vec<u8>, String> {
-    use std::io::Read;
     const RATE: u32 = 8000;
-    let mut child = Command::new("ffmpeg")
-        .args(["-v", "error", "-nostdin", "-i"])
-        .arg(src)
-        .args(["-vn", "-ac", "1", "-ar", &RATE.to_string(), "-f", "s16le", "-"])
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::piped())
-        .spawn()
-        .map_err(|e| format!("ffmpeg: {e}"))?;
-    // Buffered: a read is one bucket, a few hundred bytes, far too small for a syscall each.
-    let mut stdout = std::io::BufReader::with_capacity(1 << 16, child.stdout.take().expect("piped"));
-    let mut buf = vec![0u8; (RATE / PEAK_RATE) as usize * 2];
     let mut out = Vec::new();
-    loop {
-        // One bucket per read, the last one short.
-        let mut n = 0;
-        while n < buf.len() {
-            match stdout.read(&mut buf[n..]).map_err(|e| e.to_string())? {
-                0 => break,
-                k => n += k,
-            }
-        }
-        if n < 2 {
-            break;
-        }
-        let loudest = buf[..n].chunks_exact(2).map(|b| i16::from_le_bytes([b[0], b[1]]).unsigned_abs()).max().unwrap_or(0);
+    let args = ["-vn", "-ac", "1", "-ar", &RATE.to_string(), "-f", "s16le"];
+    decode(src, &args, (RATE / PEAK_RATE) as usize * 2, &AtomicBool::new(false), |bucket| {
+        let loudest = bucket.as_chunks().0.iter().map(|b| i16::from_le_bytes(*b).unsigned_abs()).max().unwrap_or(0);
         out.push(((u32::from(loudest) * 255 + 16384) / 32768) as u8);
-    }
-    let done = child.wait_with_output().map_err(|e| e.to_string())?;
-    if !done.status.success() {
-        return Err(String::from_utf8_lossy(&done.stderr).trim().to_string());
-    }
+    })?;
     Ok(out)
 }
 

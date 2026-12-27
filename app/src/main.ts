@@ -30,8 +30,6 @@ let menuTemplate: MenuItemConstructorOptions[] = [];
 /** Projects with a start in flight, so a double click cannot open two daemons for one. */
 const starting = new Set<string>();
 let quitting = false;
-/** True while a window is being replaced (a daemon restart), so its close is not an exit. */
-let reopening = false;
 
 // ---------------------------------------------------------------- launcher assets
 
@@ -73,7 +71,6 @@ function showLauncher() {
     title: "kuma",
     backgroundColor: BACKGROUND,
     icon: ICON,
-    show: false,
     autoHideMenuBar: true,
     webPreferences: {
       preload: path.join(APP_DIR, "preload", "launcher.cjs"),
@@ -81,17 +78,20 @@ function showLauncher() {
       nodeIntegration: false,
     },
   });
-  launcher.once("ready-to-show", () => launcher?.show());
+  // Closing it with nothing else open quits, as Electron does when the last window closes.
   launcher.on("closed", () => {
     launcher = null;
-    // Closing the launcher with nothing else open means "I am done".
-    if (editors.size === 0 && !quitting) app.quit();
   });
   launcher.loadURL(`${LAUNCHER_ORIGIN}/index.html`);
 }
 
 function hideLauncher() {
   if (launcher && !launcher.isDestroyed()) launcher.hide();
+}
+
+/** With no editor left, the launcher is the way back in. */
+function launcherIfAlone() {
+  if (editors.size === 0 && !quitting) showLauncher();
 }
 
 /** The preload's view of which project a window shows. */
@@ -104,7 +104,7 @@ function editorPreferences(d: Daemon): Electron.WebPreferences {
     additionalArguments: [
       `--kuma-project=${d.projectFile}`,
       `--kuma-daemon=${d.url}`,
-      `--kuma-owned=${d.owned ? "1" : "0"}`,
+      `--kuma-owned=${d.child ? "1" : "0"}`,
       `--kuma-version=${app.getVersion()}`,
     ],
   };
@@ -152,8 +152,7 @@ function editorFor(d: Daemon): BrowserWindow {
     editors.delete(win);
     daemon.stop(d);
     rebuildMenu();
-    // Closing the last project window ends the session.
-    if (editors.size === 0 && !quitting && !reopening) app.quit();
+    launcherIfAlone();
   });
   win.loadURL(d.url);
   return win;
@@ -161,16 +160,11 @@ function editorFor(d: Daemon): BrowserWindow {
 
 // ---------------------------------------------------------------- opening
 
-/** Focus the window already showing `file`, if there is one. */
-function existingWindow(file: string): BrowserWindow | null {
-  const want = path.resolve(file);
-  for (const [win, d] of editors) if (path.resolve(d.projectFile) === want) return win;
-  return null;
-}
-
+/** Open `file` in a window, or focus the one it has. What goes wrong is said here: this never
+ *  rejects. */
 async function openProject(file: string, from?: BrowserWindow): Promise<void> {
-  const target = path.resolve(file);
-  const open = existingWindow(target);
+  const target = daemon.realpath(file);
+  const open = [...editors].find(([, d]) => d.projectFile === target)?.[0];
   if (open) {
     open.show();
     open.focus();
@@ -178,22 +172,16 @@ async function openProject(file: string, from?: BrowserWindow): Promise<void> {
     return;
   }
   if (starting.has(target)) return;
-  if (!kuma) throw new Error(kumaError ?? "kuma is not available");
-
-  projects.checkOpenable(target);
-  // A stale or missing `ui/dist` is not a warning to read later.
-  const uiProblem = uiBuildProblem(kuma.repo);
-  if (uiProblem && !(await confirmStaleUi(uiProblem, from))) return;
   starting.add(target);
   try {
-    const d = await daemon.start({
-      bin: kuma.bin,
-      repo: kuma.repo,
-      projectFile: target,
-      onExit: (dead, code, signal) => reportDaemonExit(dead, code, signal),
-    });
-    const win = editorFor(d);
-    editors.set(win, d);
+    if (!kuma) throw new Error(kumaError ?? "kuma is not available");
+    // The daemon would create it.
+    if (!fs.existsSync(target)) throw new Error(`${target} does not exist.`);
+    // A stale or missing `ui/dist` is not a warning to read later.
+    const uiProblem = uiBuildProblem(kuma.repo);
+    if (uiProblem && !(await confirmStaleUi(uiProblem, from))) return;
+    const d = await daemon.start({ bin: kuma.bin, repo: kuma.repo, projectFile: target, onExit: reportDaemonExit });
+    editors.set(editorFor(d), d);
     recents.touch(target);
     hideLauncher();
     rebuildMenu();
@@ -206,9 +194,9 @@ async function openProject(file: string, from?: BrowserWindow): Promise<void> {
       detail: (e as Error).message,
       buttons: ["OK"],
     }, from);
-    throw e;
   } finally {
     starting.delete(target);
+    launcherIfAlone();
   }
 }
 
@@ -247,21 +235,8 @@ async function reportDaemonExit(dead: Daemon, code: number | null, signal: strin
     defaultId: 0,
     cancelId: 1,
   });
-  editors.delete(win);
-  if (response === 0) {
-    reopening = true;
-    try {
-      win.destroy();
-      await openProject(dead.projectFile);
-    } catch {
-      showLauncher();
-    } finally {
-      reopening = false;
-    }
-  } else {
-    // They chose to close it; the dialog already said what happened.
-    win.destroy();
-  }
+  win.destroy();
+  if (response === 0) await openProject(dead.projectFile);
 }
 
 // ---------------------------------------------------------------- menu
@@ -285,7 +260,7 @@ function rebuildMenu() {
       label: r.missing ? `${r.name} (missing)` : r.name,
       enabled: !r.missing,
       toolTip: r.path,
-      click: () => void openProject(r.path).catch(() => {}),
+      click: () => void openProject(r.path),
     }));
   if (recentItems.length) recentItems.push({ type: "separator" }, { label: "Clear Menu", click: () => { recents.clear(); rebuildMenu(); launcher?.webContents.send("recents:changed"); } });
   else recentItems.push({ label: "No recent projects", enabled: false });
@@ -396,7 +371,7 @@ async function openProjectFlow(parent?: BrowserWindow) {
   const win = parent ?? BrowserWindow.getFocusedWindow() ?? undefined;
   const r = await (win ? dialog.showOpenDialog(win, openOpts()) : dialog.showOpenDialog(openOpts()));
   if (r.canceled || !r.filePaths[0]) return;
-  await openProject(r.filePaths[0], win).catch(() => {});
+  await openProject(r.filePaths[0], win);
 }
 
 function openOpts(): Electron.OpenDialogOptions {
@@ -440,11 +415,11 @@ function wireIpc() {
    *  opened from here is attached to, never doubled (`daemon.start`). */
   ipcMain.handle("running:list", async () => {
     if (!kuma) return [];
-    const open = new Map([...editors.values()].map((d) => [daemon.realpath(d.projectFile), d]));
+    const open = new Map([...editors.values()].map((d) => [d.projectFile, d]));
     return (await daemon.running(kuma.bin)).map((r) => {
       const here = open.get(daemon.realpath(r.project));
       // `open`: in a window of this shell; `owned`: this shell also started it.
-      return { ...r, ...describe(r.project), open: !!here, owned: !!here?.owned };
+      return { ...r, ...describe(r.project), open: !!here, owned: !!here?.child };
     });
   });
 
@@ -465,15 +440,10 @@ function wireIpc() {
 
   ipcMain.handle("project:create", async (_e, spec: projects.NewProject) => {
     if (!kuma) throw new Error(kumaError ?? "kuma is not available");
-    const file = await projects.create(kuma.bin, kuma.repo, spec);
-    await openProject(file);
-    return file;
+    await openProject(await projects.create(kuma.bin, kuma.repo, spec));
   });
 
-  ipcMain.handle("project:open", async (_e, file: string) => {
-    await openProject(file);
-    return true;
-  });
+  ipcMain.handle("project:open", (_e, file: string) => openProject(file));
 
   ipcMain.handle("app:show-launcher", () => showLauncher());
 
@@ -575,7 +545,7 @@ if (!app.requestSingleInstanceLock()) {
 } else {
   app.on("second-instance", (_e, argv) => {
     const file = argv.find((a) => a.endsWith(".json") && fs.existsSync(a));
-    if (file) void openProject(file).catch(() => {});
+    if (file) void openProject(file);
     else showLauncher();
   });
 
@@ -595,17 +565,8 @@ if (!app.requestSingleInstanceLock()) {
 
     // `kuma-app project.kuma.json` opens straight into the editor.
     const arg = process.argv.slice(1).find((a) => a.endsWith(".json") && fs.existsSync(a));
-    if (arg && kuma) void openProject(arg).catch(() => showLauncher());
+    if (arg && kuma) void openProject(arg);
     else showLauncher();
-
-    app.on("activate", () => {
-      if (BrowserWindow.getAllWindows().length === 0) showLauncher();
-    });
-  });
-
-  app.on("open-file", (e, file) => {
-    e.preventDefault();
-    void openProject(file).catch(() => {});
   });
 
   // Every daemon this shell started goes with it.
@@ -613,10 +574,6 @@ if (!app.requestSingleInstanceLock()) {
     quitting = true;
   });
   app.on("will-quit", () => {
-    for (const d of editors.values()) daemon.stop(d);
-    editors.clear();
-  });
-  app.on("window-all-closed", () => {
-    if (process.platform !== "darwin" && quitting) app.quit();
+    daemon.stopAll();
   });
 }

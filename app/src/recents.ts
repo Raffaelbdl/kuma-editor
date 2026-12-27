@@ -3,6 +3,7 @@
 
 import fs from "node:fs";
 import path from "node:path";
+import { realpath } from "./daemon";
 
 export interface Recent {
   /** Absolute path to the `*.kuma.json`. */
@@ -52,11 +53,12 @@ export class Recents {
     return this.items.map((r) => ({ ...r, ...describe(r.path) }));
   }
 
-  /** Record an open. Moves an existing entry to the front rather than duplicating it. */
+  /** Record an open, by real path. Moves an existing entry to the front rather than duplicating
+   *  it. */
   touch(file: string): void {
-    const p = path.resolve(file);
+    const p = realpath(file);
     const { missing: _, ...about } = describe(p);
-    this.items = [{ path: p, openedAt: Date.now(), ...about }, ...this.items.filter((r) => path.resolve(r.path) !== p)].slice(0, MAX);
+    this.items = [{ path: p, openedAt: Date.now(), ...about }, ...this.items.filter((r) => realpath(r.path) !== p)].slice(0, MAX);
     this.save();
   }
 

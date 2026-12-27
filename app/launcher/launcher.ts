@@ -56,8 +56,8 @@ interface LauncherBridge {
   pickProject(): Promise<string | null>;
   pickParent(): Promise<string | null>;
   previewPath(parentDir: string, name: string): Promise<string>;
-  create(spec: NewProject): Promise<string>;
-  open(file: string): Promise<boolean>;
+  create(spec: NewProject): Promise<void>;
+  open(file: string): Promise<void>;
   pathForFile(file: File): string;
   onCommand(fn: (name: string) => void): () => void;
   onRecentsChanged(fn: () => void): () => void;
@@ -498,6 +498,7 @@ function showNew() {
     busy.textContent = "creating the project and starting its daemon…";
     try {
       await launcher.create(s);
+      showRecents();
     } catch (e) {
       fail(message(e));
       createBtn.disabled = false;
@@ -534,14 +535,11 @@ function row(...items: HTMLElement[]): HTMLDivElement {
 
 // ---- opening ----
 
-/** The main process shows its own dialog on failure; here we only need to stay usable. */
+/** The main process says what went wrong; here the list may have changed. */
 async function open(file: string) {
-  try {
-    await launcher.open(file);
-  } catch {
-    recents = await launcher.recents();
-    if (view === "recents") showRecents();
-  }
+  await launcher.open(file);
+  recents = await launcher.recents();
+  if (view === "recents") showRecents();
 }
 
 async function openDialog() {

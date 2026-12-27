@@ -18,13 +18,14 @@ export interface Daemon {
   /** Canonical project file this daemon serves. */
   projectFile: string;
   url: string;
-  /** True when this shell spawned it, and therefore kills it. */
-  owned: boolean;
-  /** Set when `owned` and the process is alive. */
+  /** The process this shell started, and therefore stops; null for a daemon it attached to. */
   child: ChildProcess | null;
   /** Tail of the daemon's stderr, kept so a crash can be reported with its reason. */
   log: string[];
 }
+
+/** The daemons this shell started that are still running, answering or not. */
+const live = new Set<Daemon>();
 
 export interface StartOptions {
   bin: string;
@@ -137,7 +138,7 @@ async function choosePort(): Promise<number> {
 export async function start(opts: StartOptions): Promise<Daemon> {
   const projectFile = path.resolve(opts.projectFile);
   const theirs = await alreadyServing(opts.bin, projectFile);
-  if (theirs) return { projectFile, url: theirs, owned: false, child: null, log: [] };
+  if (theirs) return { projectFile, url: theirs, child: null, log: [] };
   const port = await choosePort();
   const url = `http://127.0.0.1:${port}`;
 
@@ -148,7 +149,8 @@ export async function start(opts: StartOptions): Promise<Daemon> {
     stdio: ["ignore", "pipe", "pipe"],
   });
 
-  const daemon: Daemon = { projectFile, url, owned: true, child, log: [] };
+  const daemon: Daemon = { projectFile, url, child, log: [] };
+  live.add(daemon);
   const record = (chunk: Buffer) => {
     for (const line of chunk.toString().split("\n")) {
       if (!line.trim()) continue;
@@ -161,12 +163,11 @@ export async function start(opts: StartOptions): Promise<Daemon> {
 
   let settled = false;
   child.on("exit", (code, signal) => {
-    daemon.child = null;
-    if (settled) opts.onExit(daemon, code, signal);
+    if (live.delete(daemon) && settled) opts.onExit(daemon, code, signal);
   });
   child.on("error", (e) => {
     daemon.log.push(`spawn failed: ${e.message}`);
-    daemon.child = null;
+    live.delete(daemon);
   });
 
   // The daemon loads and validates the project before it binds.
@@ -176,7 +177,7 @@ export async function start(opts: StartOptions): Promise<Daemon> {
       settled = true;
       return daemon;
     }
-    if (daemon.child === null) {
+    if (!live.has(daemon)) {
       throw new Error(`The kuma daemon exited while starting.\n\n${daemon.log.join("\n") || "(no output)"}`);
     }
     if (Date.now() > deadline) {
@@ -190,15 +191,15 @@ export async function start(opts: StartOptions): Promise<Daemon> {
 /** Stop a daemon this shell started. Attached daemons are left alone. */
 export function stop(d: Daemon): void {
   const child = d.child;
-  if (!d.owned || !child || child.exitCode !== null) return;
-  d.child = null;
-  child.removeAllListeners("exit");
+  if (!child || !live.delete(d)) return;
   child.kill("SIGTERM");
   // The daemon's own shutdown is a ctrl-c handler; give it a moment before insisting.
-  const timer = setTimeout(() => {
-    if (child.exitCode === null) child.kill("SIGKILL");
-  }, KILL_GRACE_MS);
+  const timer = setTimeout(() => child.kill("SIGKILL"), KILL_GRACE_MS);
   child.once("exit", () => clearTimeout(timer));
+}
+
+export function stopAll(): void {
+  for (const d of live) stop(d);
 }
 
 /** The reason an owned daemon is gone, for the dialog that offers to restart it. */

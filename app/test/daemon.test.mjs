@@ -80,8 +80,7 @@ describe("start", () => {
     const kuma = fakeKuma("joins", JSON.stringify([{ url, project: file, pid: 1, started: 1, revision: 0, answering: true }]));
     const d = await daemon.start({ bin: kuma.bin, repo: tmp, projectFile: file, onExit: () => {} });
     assert.equal(d.url, url);
-    assert.equal(d.owned, false, "a daemon found running is left running when its window closes");
-    assert.equal(d.child, null);
+    assert.equal(d.child, null, "a daemon found running is left running when its window closes");
     assert.equal(kuma.served(), false, "no second writer was started");
   });
 

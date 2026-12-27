@@ -7,8 +7,21 @@ use crate::model::Project;
 /// Parse a project file, upgrading it to the current format on the way in.
 pub fn parse_project(text: &str) -> serde_json::Result<Project> {
     let mut v: Value = serde_json::from_str(text)?;
-    upgrade(&mut v).map_err(serde::de::Error::custom)?;
+    recognise(&v).and_then(|()| upgrade(&mut v)).map_err(serde::de::Error::custom)?;
     serde_json::from_value(v)
+}
+
+/// Refuse a document that is no kuma project: serde would fill in what is missing, and the first
+/// edit save a project over it.
+fn recognise(v: &Value) -> Result<(), String> {
+    if v.get("bin").is_some_and(Value::is_object) {
+        return Ok(());
+    }
+    Err(match v.get("tracks") {
+        Some(_) => "this project is in the format from before the `bin`, with `tracks` of its own, which kuma no longer reads",
+        None => "this is not a kuma project: it has no `bin`",
+    }
+    .into())
 }
 
 /// The text of a project file, as every writer of one writes it.
@@ -98,6 +111,17 @@ mod tests {
         assert!(!once.contains("\"group\""), "nor is an empty group: {once}");
         assert_eq!(v["version"], crate::PROJECT_VERSION);
         assert_eq!(stored(&once), once);
+    }
+
+    #[test]
+    fn what_is_no_project_is_refused_in_words() {
+        for text in ["{}", "[]", "null", r#"{ "name": "app", "version": "1.0.0" }"#, r#"{ "bin": "x", "master": "main" }"#] {
+            let e = parse_project(text).expect_err(text).to_string();
+            assert!(e.contains("not a kuma project"), "{text}: {e}");
+        }
+        let e = parse_project(r#"{ "version": 1, "tracks": [], "assets": {} }"#).unwrap_err().to_string();
+        assert!(e.contains("before the `bin`"), "{e}");
+        assert!(parse_project(r#"{ "bin": {} }"#).is_ok(), "a script may leave out what has a default");
     }
 
     #[test]

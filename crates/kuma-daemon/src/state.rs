@@ -1,5 +1,6 @@
 //! Project state, persistence, undo, blueprints and event broadcast.
 
+use anyhow::Context;
 use std::collections::BTreeMap;
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
@@ -382,7 +383,7 @@ impl AppState {
             let text = std::fs::read_to_string(&config.project_file)?;
             // Through `parse_project`, so a file an older kuma wrote is brought forward rather than
             // refused by the validator for its version alone.
-            kuma_core::parse_project(&text)?
+            kuma_core::parse_project(&text).with_context(|| format!("cannot open {}", config.project_file.display()))?
         } else {
             Project::new_default(Project::name_from_path(&config.project_file), 1920, 1080, kuma_core::Fps::default())
         };

@@ -88,14 +88,10 @@ fn scalar_text(v: &Value) -> String {
     }
 }
 
-/// What a value always lost: anything that could close the declaration or the block.
-fn css_safe(s: &str) -> String {
-    s.replace([';', '{', '}', '<', '>', '\n'], " ")
-}
-
-/// A var's value as the right-hand side of its custom property.
-pub fn css_value(s: &str) -> String {
-    let c: Vec<char> = css_safe(s).replace(['\r', '\x0c'], " ").chars().collect();
+/// A var's value as the right-hand side of its custom property: nothing in it can close the
+/// declaration or the block.
+fn css_value(s: &str) -> String {
+    let c: Vec<char> = s.replace([';', '{', '}', '<', '>', '\n', '\r', '\x0c'], " ").chars().collect();
     // The index of the quote closing a string opened just before `from`, skipping escapes.
     let closing = |from: usize, q: char| {
         let mut j = from;
@@ -132,19 +128,6 @@ pub fn css_value(s: &str) -> String {
         }
     }
     out
-}
-
-/// The declarations `css_value` writes differently from how kuma wrote them before it repaired
-/// unclosed quotes, for the bake key.
-pub fn repaired_css(vars: &Map<String, Value>, font_vars: &[String]) -> String {
-    scalars(vars)
-        .filter(|(name, _)| !font_vars.contains(name))
-        .filter_map(|(name, v)| {
-            let s = scalar_text(v);
-            let written = css_value(&s);
-            (written != css_safe(&s)).then(|| format!("\n{name}: {written}"))
-        })
-        .collect()
 }
 
 /// An opening tag (or comment/doctype) in the markup: its name and byte span.
@@ -442,16 +425,5 @@ mod tests {
         let c = |lang| Contract { vars: &none, fps: Fps::new(30, 1), width: 1920, height: 1080, duration: 2.0, speed: 1.0, bake: true, clip: None, head_extra: "", fonts: FontCss::default(), lang };
         assert!(c(Some("ja")).apply(page).starts_with("<!doctype html><html lang=\"ja\"><head>"));
         assert!(c(None).apply(page).starts_with("<!doctype html><html lang=\"en\"><head>"));
-    }
-
-    /// Only a var the repair changed moves its bake key.
-    #[test]
-    fn only_a_repaired_var_needs_a_new_bake() {
-        let repaired = |v: serde_json::Value, fonts: &[String]| repaired_css(v.as_object().unwrap(), fonts);
-        assert_eq!(repaired(json!({ "label": "Hello", "at": { "x": 0.5 }, "cues": [{ "text": "it's" }] }), &[]), "");
-        assert_eq!(repaired(json!({ "label": "a; b { c }" }), &[]), "", "what was always replaced is not a repair");
-        assert_eq!(repaired(json!({ "label": "Let's go" }), &[]), "\nlabel: Let\\'s go");
-        assert_eq!(repaired(json!({ "at": { "x": "it's" } }), &[]), "\nat-x: it\\'s");
-        assert_eq!(repaired(json!({ "font": "Rock 'n' Roll One's" }), &["font".into()]), "");
     }
 }

@@ -26,19 +26,22 @@ fn rgba_at(png: &std::path::Path, x: u32, y: u32) -> [u8; 4] {
     <[u8; 4]>::try_from(rgba(png, Some(&format!("crop=1:1:{x}:{y}"))).as_slice()).unwrap()
 }
 
+/// A baker over the shipped library, or `None`, having said so, where a page cannot be baked.
+fn baker(cache: &std::path::Path) -> Option<Baker> {
+    let root = repo_root();
+    let baker = Baker::discover(&root, cache.to_path_buf()).with_library(vec![root.join("library/blueprints/_vendor")], Vec::new());
+    if baker.available().is_err() || (baker.browser.is_none() && std::env::var_os("KUMA_ALLOW_BROWSER_DOWNLOAD").is_none()) {
+        eprintln!("hyperframes or a browser is unavailable; skipping");
+        return None;
+    }
+    Some(baker)
+}
+
 #[test]
 fn bakes_location_tag_with_alpha_and_caches() {
     let root = repo_root();
     let tmp = tempfile::tempdir().unwrap();
-    let baker = Baker::discover(&root, tmp.path().join("cache")).with_library(vec![root.join("library/blueprints/_vendor")], Vec::new());
-    if baker.available().is_err() {
-        eprintln!("hyperframes unavailable; skipping bake test");
-        return;
-    }
-    if baker.browser.is_none() && std::env::var_os("KUMA_ALLOW_BROWSER_DOWNLOAD").is_none() {
-        eprintln!("no headless browser found; skipping bake test");
-        return;
-    }
+    let Some(baker) = baker(&tmp.path().join("cache")) else { return };
     let dir = root.join("library/blueprints/location-tag");
     let manifest = OverlayManifest::load(&dir).unwrap();
     let mut vars = Map::new();
@@ -98,11 +101,7 @@ fn bakes_location_tag_with_alpha_and_caches() {
 fn previews_an_overlay_as_an_animated_webp_with_alpha() {
     let root = repo_root();
     let tmp = tempfile::tempdir().unwrap();
-    let baker = Baker::discover(&root, tmp.path().join("cache")).with_library(vec![root.join("library/blueprints/_vendor")], Vec::new());
-    if baker.available().is_err() || (baker.browser.is_none() && std::env::var_os("KUMA_ALLOW_BROWSER_DOWNLOAD").is_none()) {
-        eprintln!("hyperframes or a browser is unavailable; skipping preview test");
-        return;
-    }
+    let Some(baker) = baker(&tmp.path().join("cache")) else { return };
     if std::process::Command::new("ffmpeg").arg("-version").output().is_err() {
         eprintln!("ffmpeg unavailable; skipping preview test");
         return;
@@ -119,19 +118,15 @@ fn previews_an_overlay_as_an_animated_webp_with_alpha() {
     assert!(count(b"ANIM") >= 1, "not an animated WebP");
     assert!(count(b"ANMF") > 10, "only {} frames — the preview is barely moving", count(b"ANMF"));
     assert!(count(b"ALPH") > 10, "frames carry no alpha: the preview would be a black rectangle");
-    assert!(!out.with_extension("webp.tmp").exists());
+    let left: Vec<_> = std::fs::read_dir(tmp.path()).unwrap().flatten().map(|e| e.file_name()).filter(|n| kuma_overlay::is_in_flight(&n.to_string_lossy())).collect();
+    assert!(left.is_empty(), "scratch left beside the preview: {left:?}");
 }
 
 #[test]
 fn a_drawn_overlay_bakes_the_same_pixels_twice() {
     let root = repo_root();
     let tmp = tempfile::tempdir().unwrap();
-    let baker = |cache: &str| Baker::discover(&root, tmp.path().join(cache)).with_library(vec![root.join("library/blueprints/_vendor")], Vec::new());
-    let (a, b) = (baker("a"), baker("b"));
-    if a.available().is_err() || (a.browser.is_none() && std::env::var_os("KUMA_ALLOW_BROWSER_DOWNLOAD").is_none()) {
-        eprintln!("hyperframes or a browser is unavailable; skipping drawn-overlay bake test");
-        return;
-    }
+    let (Some(a), Some(b)) = (baker(&tmp.path().join("a")), baker(&tmp.path().join("b"))) else { return };
     let dir = root.join("library/blueprints/paint-wipe");
     let manifest = OverlayManifest::load(&dir).unwrap();
     let vars = Map::new();
@@ -156,13 +151,8 @@ fn a_drawn_overlay_bakes_the_same_pixels_twice() {
 
 #[test]
 fn an_apostrophe_in_a_var_leaves_the_vars_after_it_alone() {
-    let root = repo_root();
     let tmp = tempfile::tempdir().unwrap();
-    let baker = Baker::discover(&root, tmp.path().join("cache")).with_library(vec![root.join("library/blueprints/_vendor")], Vec::new());
-    if baker.available().is_err() || (baker.browser.is_none() && std::env::var_os("KUMA_ALLOW_BROWSER_DOWNLOAD").is_none()) {
-        eprintln!("hyperframes or a browser is unavailable; skipping");
-        return;
-    }
+    let Some(baker) = baker(&tmp.path().join("cache")) else { return };
     let dir = tmp.path().join("swatch");
     std::fs::create_dir_all(&dir).unwrap();
     std::fs::write(dir.join("overlay.json"), r##"{ "name": "Swatch", "static": true, "vars": {
@@ -186,13 +176,8 @@ fn an_apostrophe_in_a_var_leaves_the_vars_after_it_alone() {
 /// Two things the renderer must see as the preview does.
 #[test]
 fn an_entry_bakes_in_its_own_language_with_shared_files_from_beside_it() {
-    let root = repo_root();
     let tmp = tempfile::tempdir().unwrap();
-    let baker = Baker::discover(&root, tmp.path().join("cache")).with_library(vec![root.join("library/blueprints/_vendor")], Vec::new());
-    if baker.available().is_err() || (baker.browser.is_none() && std::env::var_os("KUMA_ALLOW_BROWSER_DOWNLOAD").is_none()) {
-        eprintln!("hyperframes or a browser is unavailable; skipping");
-        return;
-    }
+    let Some(baker) = baker(&tmp.path().join("cache")) else { return };
     let shared = tmp.path().join("overlays/_vendor");
     std::fs::create_dir_all(&shared).unwrap();
     std::fs::write(shared.join("house.css"), "#fill { position: absolute; inset: 0; background: #0000ff; } :lang(ja) #fill { background: #ff0000; }").unwrap();
@@ -312,12 +297,6 @@ fn an_opaque_first_frame_keeps_the_sequence_alpha() {
     assert_eq!(pix_fmt(&r.resource), "rgba", "the sequence reads without alpha");
     assert_eq!(rgba_at(&r.dir.join("frames/frame_000001.png"), 5, 5), [255, 255, 255, 255], "the first frame is still opaque white");
     assert_eq!(rgba_at(&r.dir.join("frames/frame_000002.png"), 5, 5)[3], 0, "later frames are untouched");
-
-    std::fs::copy(src.join("f1.png"), r.dir.join("frames/frame_000001.png")).unwrap();
-    assert_eq!(pix_fmt(&r.resource), "rgb24");
-    let cached = baker.bake(&req).expect("cached bake");
-    assert!(cached.cached);
-    assert_eq!(pix_fmt(&cached.resource), "rgba", "the cached sequence was not repaired");
 }
 
 #[test]
@@ -336,13 +315,8 @@ fn a_clip_between_frames_bakes_the_frames_it_is_placed_on() {
 
 #[test]
 fn on_frames_bakes_what_on_frame_does() {
-    let root = repo_root();
     let tmp = tempfile::tempdir().unwrap();
-    let baker = Baker::discover(&root, tmp.path().join("cache")).with_library(vec![root.join("library/blueprints/_vendor")], Vec::new());
-    if baker.available().is_err() || (baker.browser.is_none() && std::env::var_os("KUMA_ALLOW_BROWSER_DOWNLOAD").is_none()) {
-        eprintln!("hyperframes or a browser is unavailable; skipping");
-        return;
-    }
+    let Some(baker) = baker(&tmp.path().join("cache")) else { return };
     let bake = |name: &str, driver: &str| {
         let dir = tmp.path().join(name);
         std::fs::create_dir_all(&dir).unwrap();

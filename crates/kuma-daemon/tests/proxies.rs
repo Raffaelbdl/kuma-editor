@@ -4,8 +4,9 @@ use std::path::Path;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use kuma_daemon::{preview, proxies};
-use kuma_daemon::{AppState, Config, Libraries};
+use kuma_daemon::{preview, proxies, AppState};
+
+mod common;
 
 const PROJECT: &str = r##"{
   "version": 1, "name": "t", "master": "main",
@@ -22,27 +23,17 @@ const PROJECT: &str = r##"{
   }
 }"##;
 
-fn ffmpeg(dir: &Path, out: &str, size: &str, codec: &[&str]) {
-    let mut args: Vec<String> = ["-f", "lavfi", "-i", &format!("testsrc2=size={size}:rate=30:duration=2")].iter().map(|s| s.to_string()).collect();
-    args.extend(codec.iter().map(|s| s.to_string()));
-    args.push(dir.join(out).to_string_lossy().into_owned());
-    kuma_overlay::media::ffmpeg(&args).expect("ffmpeg");
-}
-
 fn fixture() -> Option<(Arc<AppState>, tempfile::TempDir)> {
     if !preview::has_bin("ffmpeg") || !preview::has_bin("ffprobe") {
         eprintln!("ffmpeg missing; skipping");
         return None;
     }
     let dir = tempfile::tempdir().unwrap();
-    ffmpeg(dir.path(), "phone.mp4", "1920x1080", &["-c:v", "libx264", "-preset", "ultrafast", "-g", "60", "-pix_fmt", "yuv420p"]);
-    ffmpeg(dir.path(), "intra.mov", "1920x1080", &["-c:v", "mjpeg", "-q:v", "8"]);
-    ffmpeg(dir.path(), "small.mp4", "1280x720", &["-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p"]);
-    let project_file = dir.path().join("t.kuma.json");
-    std::fs::write(&project_file, PROJECT).unwrap();
-    let repo = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
-    let config = Config { project_file, repo_root: repo, libraries: Libraries::new(dir.path().join("empty-library")), bind: "127.0.0.1:0".parse().unwrap() };
-    Some((Arc::new(AppState::load(config).unwrap()), dir))
+    let footage = |name: &str, size: &str, codec: &[&str]| common::lavfi(&format!("testsrc2=size={size}:rate=30:duration=2"), codec, &dir.path().join(name));
+    footage("phone.mp4", "1920x1080", &["-c:v", "libx264", "-preset", "ultrafast", "-g", "60", "-pix_fmt", "yuv420p"]);
+    footage("intra.mov", "1920x1080", &["-c:v", "mjpeg", "-q:v", "8"]);
+    footage("small.mp4", "1280x720", &["-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p"]);
+    Some((Arc::new(common::load(dir.path(), PROJECT)), dir))
 }
 
 fn settle(state: &AppState, n: usize) {

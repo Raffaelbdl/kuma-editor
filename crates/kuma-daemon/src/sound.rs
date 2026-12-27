@@ -2,13 +2,13 @@
 
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use kuma_core::{BinSource, Clip, MediaKind, Project, Track, TrackKind};
 use kuma_overlay::sync::Alignment;
 use serde::{Deserialize, Serialize};
 
-use crate::jobs::{bin_op, bin_remove_op, bin_replace_op, db, default_origin, resolve_path, scan_sound, secs};
+use crate::jobs::{bin_op, bin_remove_op, bin_replace_op, db, default_origin, pool, resolve_path, scan_sound, secs, Step};
 use crate::state::{read, AppState};
 
 /// How many pairs are decoded and correlated at once.
@@ -106,24 +106,14 @@ pub fn sync(state: &AppState, req: &SyncRequest, progress: &dyn Fn(u8, &str), ca
     let distinct: Vec<&Work> = work.iter().filter(|w| seen.insert((&w.camera, &w.mic))).collect();
     let total = distinct.len();
     progress(0, &format!("listening to {total} pair{}", if total == 1 { "" } else { "s" }));
-    let mut found: HashMap<(&PathBuf, &PathBuf), Result<Alignment, String>> = HashMap::new();
-    let next = AtomicUsize::new(0);
-    std::thread::scope(|s| {
-        let (tx, rx) = std::sync::mpsc::channel();
-        for _ in 0..SYNC_AT_ONCE.min(total) {
-            let (tx, next, distinct) = (tx.clone(), &next, &distinct);
-            s.spawn(move || {
-                while let Some(w) = distinct.get(next.fetch_add(1, Ordering::Relaxed)) {
-                    let _ = tx.send((*w, kuma_overlay::sync::align(&w.camera, &w.mic, w.camera_len.unwrap_or(0.0) + w.mic_len, cancel)));
-                }
-            });
+    let mut done = 0;
+    let aligned = pool(&distinct, SYNC_AT_ONCE, Some(cancel), |w, _| kuma_overlay::sync::align(&w.camera, &w.mic, w.camera_len.unwrap_or(0.0) + w.mic_len, cancel), |_, step| {
+        if let Step::Done = step {
+            done += 1;
+            progress((done * 90 / total) as u8, &format!("lined up {done} of {total}"));
         }
-        drop(tx);
-        for (n, (w, alignment)) in rx.into_iter().enumerate() {
-            found.insert((&w.camera, &w.mic), alignment);
-            progress(((n + 1) * 90 / total) as u8, &format!("lined up {} of {total}", n + 1));
-        }
-    });
+    })?;
+    let found: HashMap<_, _> = distinct.iter().map(|w| (&w.camera, &w.mic)).zip(aligned).collect();
     anyhow::ensure!(!cancel.load(Ordering::Relaxed), "cancelled");
     let measured: Vec<(&Work, &Result<Alignment, String>)> = work.iter().map(|w| (w, &found[&(&w.camera, &w.mic)])).collect();
     let matched: Vec<(&Work, Alignment)> = measured.iter().filter_map(|&(w, a)| hit(a).map(|a| (w, a))).collect();

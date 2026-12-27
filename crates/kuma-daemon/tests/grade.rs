@@ -3,8 +3,11 @@
 use std::path::Path;
 use std::sync::Arc;
 
-use kuma_daemon::{AppState, Config, Libraries};
+use kuma_daemon::AppState;
 use serde_json::{json, Value};
+
+mod common;
+use common::{edit, lavfi, load};
 
 /// A grey and a cool, slightly desaturated clip, a second each.
 const PROJECT: &str = r##"{
@@ -28,16 +31,7 @@ fn fixture() -> Option<(Arc<AppState>, tempfile::TempDir)> {
         return None;
     }
     let dir = tempfile::tempdir().unwrap();
-    let project_file = dir.path().join("t.kuma.json");
-    std::fs::write(&project_file, PROJECT).unwrap();
-    let repo_root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-    let config = Config { project_file, repo_root, libraries: Libraries::new(dir.path().join("library")), bind: "127.0.0.1:0".parse().unwrap() };
-    Some((Arc::new(AppState::load(config).unwrap()), dir))
-}
-
-fn apply(state: &AppState, patch: Value) {
-    let ops: Vec<json_patch::PatchOperation> = serde_json::from_value(patch).unwrap();
-    state.apply_patch(&ops, None, "test", &[]).unwrap();
+    Some((Arc::new(load(dir.path(), PROJECT)), dir))
 }
 
 fn sample(state: &AppState, mut req: Value) -> anyhow::Result<Value> {
@@ -75,7 +69,7 @@ fn a_sample_compares_before_and_after() {
     assert_eq!(serde_json::to_string(&*state.project.read().unwrap()).unwrap(), doc, "a comparison is not an edit");
 
     let r = state.project.read().unwrap().revision;
-    apply(&state, json!([{ "op": "replace", "path": "/bin/grey/source/color", "value": "#ff0000" }]));
+    edit(&state, json!([{ "op": "replace", "path": "/bin/grey/source/color", "value": "#ff0000" }])).unwrap();
     let out = sample(&state, json!({ "times": [0.5], "before": { "revision": r } })).unwrap();
     let (b, a) = (middle(&out["before"][0]), middle(&out["samples"][0]));
     assert!((b[0] - b[1]).abs() < 4 && a[0] > 240 && a[1] < 15, "before grey {b:?}, after red {a:?}");
@@ -95,9 +89,9 @@ fn a_sample_compares_before_and_after() {
 #[test]
 fn a_keyed_grade_moves_its_light_in_the_render() {
     let Some((state, _dir)) = fixture() else { return };
-    apply(&state, json!([{ "op": "add", "path": "/bin/main/source/tracks/0/clips/0/effects", "value": [
+    edit(&state, json!([{ "op": "add", "path": "/bin/main/source/tracks/0/clips/0/effects", "value": [
         { "type": "grade", "keyframes": [{ "t": 0, "exposure": -1 }, { "t": 0.5, "exposure": 1 }] }
-    ] }]));
+    ] }])).unwrap();
     let (start, end) = (pixel(&state, 0.0)[0], pixel(&state, 0.9)[0]);
     assert!(start < 110 && end > 150, "darker than mid grey, then brighter: {start} → {end}");
 }
@@ -107,14 +101,14 @@ fn a_keyed_grade_moves_its_light_in_the_render() {
 fn an_entrys_grade_is_what_its_clips_start_from() {
     let Some((state, dir)) = fixture() else { return };
     let card = dir.path().join("card.png");
-    kuma_overlay::media::ffmpeg(&["-f", "lavfi", "-i", "color=c=0x808080:s=64x36", "-frames:v", "1", &card.to_string_lossy()].map(String::from)).unwrap();
-    apply(&state, json!([
+    lavfi("color=c=0x808080:s=64x36", &["-frames:v", "1"], &card);
+    edit(&state, json!([
         { "op": "add", "path": "/bin/card", "value": { "name": "Card", "source": { "path": "card.png", "kind": "image" }, "effects": [{ "type": "grade", "exposure": -1 }] } },
         { "op": "replace", "path": "/bin/main/source/tracks/0/clips/0/bin", "value": "card" },
-    ]));
+    ])).unwrap();
     let entry = pixel(&state, 0.5)[0];
     assert!(entry < 110, "a stop under mid grey: {entry}");
-    apply(&state, json!([{ "op": "add", "path": "/bin/main/source/tracks/0/clips/0/effects", "value": [{ "type": "grade", "exposure": 1 }] }]));
+    edit(&state, json!([{ "op": "add", "path": "/bin/main/source/tracks/0/clips/0/effects", "value": [{ "type": "grade", "exposure": 1 }] }])).unwrap();
     let both = pixel(&state, 0.5)[0];
     assert!((both - 128).abs() < 5, "and the clip's stop brings it back: {both}");
 }

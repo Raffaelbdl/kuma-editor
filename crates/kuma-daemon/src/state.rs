@@ -313,7 +313,7 @@ pub struct AppState {
     pub cache_users: RwLock<()>,
     /// Every revision made and patch refused, and recent documents to restore.
     pub history: Mutex<History>,
-    /// The agent's recent tool calls, as the MCP server reports them.
+    /// Which markers are done, and by whom.
     answers: Mutex<crate::markers::Answers>,
 }
 
@@ -702,49 +702,32 @@ impl AppState {
 
     fn swap(&self, redo: bool, by: Option<&str>) -> anyhow::Result<Option<u64>> {
         let _guard = lock(&self.edit);
-        // The undo stack is only ever changed under the edit lock.
-        let popped = {
-            let mut u = lock(&self.undo);
-            if redo { u.future.pop() } else { u.past.pop() }
-        };
-        let Some((snap, origin)) = popped else { return Ok(None) };
+        // Only changed under the edit lock, so the step taken once it has landed is this one.
+        let last = |u: &UndoStack| if redo { &u.future } else { &u.past }.last().cloned();
+        let Some((snap, origin)) = last(&lock(&self.undo)) else { return Ok(None) };
         let verb = if redo { "redo" } else { "undo" };
         let label = format!("{verb}:{origin}");
+        let mut restored = history::parse(&snap)?;
         // Worked out against the current document in place (as `edit` does), then committed.
-        let ready = (|| {
-            let current = read(&self.project);
-            let mut restored = history::parse(&snap)?;
-            restored.revision = current.revision + 1;
-            let (targets, changes) = history::diff(&current, &restored);
-            let moves = crate::markers::moves(&current, &restored);
-            drop(current);
-            anyhow::Ok((history::snapshot(&restored)?, restored, targets, changes, moves))
-        })();
-        let (next, restored, targets, changes, moves) = match ready {
-            Ok(r) => r,
-            Err(e) => return Err(self.unpop(redo, snap, origin, e)),
-        };
-        let rev = restored.revision;
-        let now = match self.commit(restored, &label) {
-            Ok(now) => self.kept(&now),
-            // A failed save changed nothing; the history step must survive it.
-            Err(e) => return Err(self.unpop(redo, snap, origin, e)),
-        };
+        let current = read(&self.project);
+        restored.revision = current.revision + 1;
+        let (targets, changes) = history::diff(&current, &restored);
+        let moves = crate::markers::moves(&current, &restored);
+        drop(current);
+        let (rev, next) = (restored.revision, history::snapshot(&restored)?);
+        let now = self.kept(&self.commit(restored, &label)?);
         let entry = history::Entry {
             author: by.map(history::author).unwrap_or("other").to_string(),
             summary: format!("{verb}: {}", history::summary(&origin)),
             changes,
             ..history::Entry::new(if redo { Kind::Redo } else { Kind::Undo }, &label, Some(rev), &targets)
         };
-        self.landed(rev, next, entry, moves, |u| if redo { &mut u.past } else { &mut u.future }.push((now, origin)));
+        self.landed(rev, next, entry, moves, |u| {
+            let (from, to) = if redo { (&mut u.future, &mut u.past) } else { (&mut u.past, &mut u.future) };
+            from.pop();
+            to.push((now, origin));
+        });
         Ok(Some(rev))
-    }
-
-    /// Put a step that did not land back where it was popped from, and pass its error on.
-    fn unpop(&self, redo: bool, snap: Snapshot, origin: String, e: anyhow::Error) -> anyhow::Error {
-        let mut u = lock(&self.undo);
-        if redo { &mut u.future } else { &mut u.past }.push((snap, origin));
-        e
     }
 }
 

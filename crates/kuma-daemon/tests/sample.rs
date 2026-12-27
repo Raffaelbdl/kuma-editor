@@ -2,8 +2,10 @@
 
 use std::sync::Arc;
 
-use kuma_daemon::jobs::{overlay_project, sample_frames, SampleRequest};
-use kuma_daemon::{AppState, Config, Libraries};
+use kuma_daemon::jobs::{overlay_project, sample, SampleRequest};
+use kuma_daemon::AppState;
+
+mod common;
 
 const PROJECT: &str = r##"{
   "version": 7, "name": "t", "master": "main",
@@ -22,21 +24,8 @@ const PROJECT: &str = r##"{
 
 fn fixture() -> (Arc<AppState>, tempfile::TempDir) {
     let dir = tempfile::tempdir().unwrap();
-    let project_file = dir.path().join("t.kuma.json");
-    std::fs::write(&project_file, PROJECT).unwrap();
-
-    let tpl = dir.path().join("overlays/probe");
-    std::fs::create_dir_all(&tpl).unwrap();
-    std::fs::write(tpl.join("overlay.json"), r#"{ "name": "Probe", "duration_default": 3 }"#).unwrap();
-    std::fs::write(tpl.join("index.html"), "<html><body data-composition-id=\"root\"></body></html>").unwrap();
-
-    let config = Config {
-        project_file,
-        repo_root: std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../.."),
-        libraries: Libraries::new(dir.path().join("library")),
-        bind: "127.0.0.1:0".parse().unwrap(),
-    };
-    (Arc::new(AppState::load(config).unwrap()), dir)
+    common::overlay(&dir.path().join("overlays/probe"), r#"{ "name": "Probe", "duration_default": 3 }"#);
+    (Arc::new(common::load(dir.path(), PROJECT)), dir)
 }
 
 fn req(overlay: Option<&str>, sequence: Option<&str>) -> SampleRequest {
@@ -49,7 +38,7 @@ fn req(overlay: Option<&str>, sequence: Option<&str>) -> SampleRequest {
 fn sampling_an_overlay_entry_leaves_the_document_alone() {
     let (state, _dir) = fixture();
     let before = serde_json::to_string(&*state.project.read().unwrap()).unwrap();
-    let _ = sample_frames(&state, &req(Some("tag"), None), &|_, _| {}, None);
+    let _ = sample(&state, &req(Some("tag"), None), &|_, _| {}, None);
     let after = serde_json::to_string(&*state.project.read().unwrap()).unwrap();
     assert_eq!(before, after, "sampling an entry changed the project");
 }
@@ -57,7 +46,7 @@ fn sampling_an_overlay_entry_leaves_the_document_alone() {
 #[test]
 fn an_entry_sample_refuses_what_it_cannot_mean() {
     let (state, _dir) = fixture();
-    let why = |r: &SampleRequest| format!("{:#}", sample_frames(&state, r, &|_, _| {}, None).expect_err("should have been refused"));
+    let why = |r: &SampleRequest| format!("{:#}", sample(&state, r, &|_, _| {}, None).expect_err("should have been refused"));
 
     assert!(why(&req(Some("nope"), None)).contains("no bin entry"), "{}", why(&req(Some("nope"), None)));
     assert!(why(&req(Some("navy"), None)).contains("not an overlay entry"));
@@ -69,8 +58,8 @@ fn an_entry_sample_refuses_what_it_cannot_mean() {
 #[test]
 fn a_valid_entry_sample_reaches_the_renderer() {
     let (state, _dir) = fixture();
-    match sample_frames(&state, &req(Some("tag"), None), &|_, _| {}, None) {
-        Ok(samples) => assert_eq!(samples.len(), 1, "one time asked for, one frame back"),
+    match sample(&state, &req(Some("tag"), None), &|_, _| {}, None) {
+        Ok(got) => assert_eq!(got["samples"].as_array().unwrap().len(), 1, "one time asked for, one frame back"),
         Err(e) => {
             let msg = format!("{e:#}");
             assert!(
@@ -136,7 +125,7 @@ fn frames_at_chosen_times_tile_into_one_sheet() {
     }
     let (state, _dir) = fixture();
     let req = SampleRequest { times: Some(vec![1.5, 0.5, 1.0]), tile: true, ..Default::default() };
-    let out = kuma_daemon::jobs::sample(&state, &req, &|_, _| {}, None).expect("sample");
+    let out = sample(&state, &req, &|_, _| {}, None).expect("sample");
     let samples = out["samples"].as_array().unwrap();
     assert_eq!(samples.iter().map(|s| s["frame"].as_i64().unwrap()).collect::<Vec<_>>(), [45, 15, 30], "in the order asked: {out}");
     let sheet = std::path::PathBuf::from(out["sheet"].as_str().expect("a sheet"));
@@ -148,18 +137,27 @@ fn frames_at_chosen_times_tile_into_one_sheet() {
     }
     assert!(!navy(pixel(&sheet, 720, 660)), "the cell after the last frame is empty");
 
-    let plain = kuma_daemon::jobs::sample(&state, &SampleRequest { times: Some(vec![0.5]), ..Default::default() }, &|_, _| {}, None).unwrap();
+    let plain = sample(&state, &SampleRequest { times: Some(vec![0.5]), ..Default::default() }, &|_, _| {}, None).unwrap();
     assert!(plain["sheet"].is_null() && plain["samples"].as_array().unwrap().len() == 1);
     for times in [vec![], vec![-1.0], vec![0.1; 33]] {
-        assert!(sample_frames(&state, &SampleRequest { times: Some(times.clone()), ..Default::default() }, &|_, _| {}, None).is_err(), "{times:?}");
+        assert!(sample(&state, &SampleRequest { times: Some(times.clone()), ..Default::default() }, &|_, _| {}, None).is_err(), "{times:?}");
     }
+}
+
+#[test]
+fn a_cancelled_sample_renders_nothing() {
+    let (state, dir) = fixture();
+    let req = SampleRequest { times: Some(vec![0.5, 1.0]), ..Default::default() };
+    let err = sample(&state, &req, &|_, _| {}, Some(&true.into())).expect_err("cancelled");
+    assert_eq!(err.to_string(), "cancelled");
+    assert_eq!(std::fs::read_dir(dir.path().join(".kuma/samples")).unwrap().count(), 0);
 }
 
 #[test]
 fn several_entries_sample_as_rows_of_one_sheet() {
     let (state, dir) = fixture();
     let several = |entries: &[&str]| SampleRequest { entries: entries.iter().map(|e| e.to_string()).collect(), times: Some(vec![0.5, 1.5]), tile: true, ..Default::default() };
-    let why = |r: &SampleRequest| format!("{:#}", kuma_daemon::jobs::sample(&state, r, &|_, _| {}, None).expect_err("should have been refused"));
+    let why = |r: &SampleRequest| format!("{:#}", sample(&state, r, &|_, _| {}, None).expect_err("should have been refused"));
     assert!(why(&SampleRequest { overlay: Some("tag".into()), ..several(&["tag", "tag2"]) }).contains("leave out `overlay`"));
     assert!(why(&SampleRequest { sequence: Some("main".into()), ..several(&["tag", "tag2"]) }).contains("leave out `overlay`"));
     assert!(why(&SampleRequest { times: Some(vec![0.1; 17]), ..several(&["tag", "tag2"]) }).contains("at most 32"), "34 frames in all");
@@ -171,7 +169,7 @@ fn several_entries_sample_as_rows_of_one_sheet() {
     }
     // A page with no animation says so, or hyperframes waits for a timeline that never comes.
     std::fs::write(dir.path().join("overlays/probe/index.html"), "<html><body data-composition-id=\"root\" data-no-timeline></body></html>").unwrap();
-    let out = match kuma_daemon::jobs::sample(&state, &several(&["tag", "tag2", "tag"]), &|_, _| {}, None) {
+    let out = match sample(&state, &several(&["tag", "tag2", "tag"]), &|_, _| {}, None) {
         Ok(out) => out,
         Err(e) => return eprintln!("no overlay renderer on this machine, so only the request was checked: {e:#}"),
     };

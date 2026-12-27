@@ -270,11 +270,6 @@ fn entry_value(e: &BinItem) -> Option<Value> {
 
 /// What changed between two whole documents, for a step that swaps one for the other (undo, redo,
 /// restore).
-pub fn diff_targets(before: &Project, after: &Project) -> Vec<Target> {
-    targets_between(before, after, &clips_by_id(before, None), &clips_by_id(after, None))
-}
-
-/// [`diff_targets`] and the [`changes`] on them, for a step that swaps documents.
 pub fn diff(before: &Project, after: &Project) -> (Vec<Target>, Vec<Change>) {
     let (a, b) = (clips_by_id(before, None), clips_by_id(after, None));
     let targets = targets_between(before, after, &a, &b);
@@ -383,12 +378,12 @@ mod tests {
     fn two_documents_are_diffed_by_clip_id() {
         let before = project(json!([clip("c1", 0.0, 2.0), clip("c2", 2.0, 4.0)]));
         let after = project(json!([clip("c2", 2.0, 3.0), clip("c3", 3.0, 4.0)]));
-        let t = diff_targets(&before, &after);
+        let (t, changed) = diff(&before, &after);
         assert_eq!(ids(&t), ["c1", "c2", "c3"]);
         let ch = [Change { target: "c2".into(), field: "end".into(), from: json!(4.0), to: json!(3.0) }];
+        assert_eq!(changed, ch);
         assert_eq!(changes(&before, &after, &t), ch);
-        assert_eq!(diff(&before, &after), (t, ch.to_vec()), "one index for both says the same");
-        assert!(diff_targets(&before, &before).is_empty());
+        assert!(diff(&before, &before).0.is_empty());
     }
 
     #[test]

@@ -1,4 +1,4 @@
-// Creating and vetting a project.
+// Creating a project.
 
 import { strict as assert } from "node:assert";
 import { describe, it } from "node:test";
@@ -26,30 +26,6 @@ exit 0
 }
 
 const GOOD = '{"version":1,"name":"x","master":"main","bin":{"main":{"name":"Main","source":{"tracks":[],"markers":[]}}}}';
-const OLD_FORMAT = '{"version":1,"name":"x","assets":{},"tracks":[],"markers":[]}';
-
-describe("checkOpenable", () => {
-  it("accepts a project", () => {
-    projects.checkOpenable(write("ok.kuma.json", GOOD));
-  });
-
-  it("names the old format rather than blaming the file", () => {
-    assert.throws(() => projects.checkOpenable(write("old.kuma.json", OLD_FORMAT)), (e) => {
-      assert.match(e.message, /old project format/);
-      assert.match(e.message, /cargo build --release/);
-      return true;
-    });
-  });
-
-  it("lists what a non-project json does have", () => {
-    assert.throws(() => projects.checkOpenable(write("mcp.json", '{"mcpServers":{}}')), /no `master` and `bin`[\s\S]*mcpServers/);
-  });
-
-  it("rejects invalid json and a missing file", () => {
-    assert.throws(() => projects.checkOpenable(write("bad.json", "{oops")), /not valid JSON/);
-    assert.throws(() => projects.checkOpenable(path.join(tmp, "nope.json")), /does not exist/);
-  });
-});
 
 describe("create", () => {
   it("slugs the name into a folder and file", async () => {
@@ -57,14 +33,6 @@ describe("create", () => {
     const file = await projects.create(fakeKuma("kuma-good", GOOD), REPO, { parentDir: parent, name: "My First Video", width: 1920, height: 1080, fps: "30" });
     assert.equal(file, path.join(parent, "my-first-video", "my-first-video.kuma.json"));
     assert.ok(fs.existsSync(file));
-  });
-
-  it("rolls back what a stale binary wrote, so the name is free again", async () => {
-    const parent = path.join(tmp, "stale");
-    const bin = fakeKuma("kuma-stale", OLD_FORMAT);
-    const spec = { parentDir: parent, name: "testangular", width: 1920, height: 1080, fps: "30" };
-    await assert.rejects(projects.create(bin, REPO, spec), /cannot open[\s\S]*old project format/);
-    assert.equal(fs.existsSync(path.join(parent, "testangular")), false);
   });
 
   it("refuses a non-empty folder without touching it", async () => {

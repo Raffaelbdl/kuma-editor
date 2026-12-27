@@ -1,66 +1,21 @@
 // The launcher page.
 
-interface Recent {
-  path: string;
-  name: string;
-  openedAt: number;
-  width?: number;
-  height?: number;
-  fps?: string;
-  missing?: boolean;
-}
-
-/** A daemon already serving a project on this machine (`kuma servers`). */
-interface Running {
-  url: string;
-  project: string;
-  name: string;
-  pid: number | null;
-  /** Seconds since the epoch. */
-  started: number | null;
-  answering: boolean;
-  width?: number;
-  height?: number;
-  fps?: string;
-  missing?: boolean;
-  /** Already in a window of this app. */
-  open: boolean;
-  /** This app started it, rather than an agent's `kuma mcp` or a terminal's `kuma serve`. */
-  owned: boolean;
-}
-
-interface AppInfo {
-  version: string;
-  kuma: { bin: string; repo: string; version: string } | null;
-  error: string | null;
-  warnings: string[];
-  /** Set when no template library is installed and the checkout's starter set is used. */
-  libraryFallback: string | null;
-  defaultParent: string;
-}
-
-interface NewProject {
-  parentDir: string;
-  name: string;
-  width: number;
-  height: number;
-  fps: string;
-}
+import type { AppInfo, NewProject, Recent, RunningRow } from "../src/types";
 
 interface LauncherBridge {
   info(): Promise<AppInfo>;
   recents(): Promise<Recent[]>;
-  running(): Promise<Running[]>;
+  running(): Promise<RunningRow[]>;
   forget(file: string): Promise<Recent[]>;
   clearRecents(): Promise<Recent[]>;
   pickProject(): Promise<string | null>;
   pickParent(): Promise<string | null>;
   previewPath(parentDir: string, name: string): Promise<string>;
-  create(spec: NewProject): Promise<string>;
-  open(file: string): Promise<boolean>;
+  create(spec: NewProject): Promise<void>;
+  open(file: string): Promise<void>;
   pathForFile(file: File): string;
-  onCommand(fn: (name: string) => void): () => void;
-  onRecentsChanged(fn: () => void): () => void;
+  onCommand(fn: (name: string) => void): void;
+  onRecentsChanged(fn: () => void): void;
 }
 
 declare const launcher: LauncherBridge;
@@ -112,13 +67,11 @@ const dropHint = document.getElementById("drop-hint")!;
 
 let info: AppInfo;
 let recents: Recent[] = [];
-let running: Running[] = [];
+let running: RunningRow[] = [];
 let filter = "";
 let view: "recents" | "new" = "recents";
 /** Redraw the projects page's two lists in place, set by `showRecents`. */
 let redrawLists = () => {};
-
-const MOD = navigator.platform.startsWith("Mac") ? "⌘" : "Ctrl ";
 
 /** A page: the one column the launcher reads in, with what is wrong with kuma on top. */
 function page(): HTMLElement {
@@ -135,7 +88,7 @@ function renderChrome() {
   const ready = !!info.kuma;
   const key = (label: string, k: string) => {
     const b = el("button");
-    b.append(label, el("kbd", "", `${MOD}${k}`));
+    b.append(label, el("kbd", "", `Ctrl ${k}`));
     return b;
   };
   const openBtn = key("open…", "O");
@@ -165,15 +118,7 @@ function renderChrome() {
 function notices(): HTMLElement | null {
   const box = el("div", "notices");
   if (!info.kuma) box.appendChild(el("div", "notice bad", info.error ?? "kuma binary not found"));
-  else {
-    if (info.libraryFallback) {
-      const note = el("div", "notice");
-      note.append("No template library is installed, so the checkout's starter set is used. ", el("code", "", "kuma library"), " installs it properly.");
-      note.title = info.libraryFallback;
-      box.appendChild(note);
-    }
-    for (const w of info.warnings) box.appendChild(el("div", "notice", w));
-  }
+  for (const w of info.warnings) box.appendChild(el("div", "notice", w));
   return box.childElementCount ? box : null;
 }
 
@@ -329,7 +274,7 @@ function uptime(started: number): string {
 }
 
 /** What the running list shows, uptimes included: a redraw is due when this changes. */
-const shownOf = (l: Running[]) => JSON.stringify(l.map((r) => [r, r.started ? uptime(r.started) : ""]));
+const shownOf = (l: RunningRow[]) => JSON.stringify(l.map((r) => [r, r.started ? uptime(r.started) : ""]));
 /** `shownOf` the list as last drawn. */
 let drawn = "";
 
@@ -498,6 +443,7 @@ function showNew() {
     busy.textContent = "creating the project and starting its daemon…";
     try {
       await launcher.create(s);
+      showRecents();
     } catch (e) {
       fail(message(e));
       createBtn.disabled = false;
@@ -534,14 +480,11 @@ function row(...items: HTMLElement[]): HTMLDivElement {
 
 // ---- opening ----
 
-/** The main process shows its own dialog on failure; here we only need to stay usable. */
+/** The main process says what went wrong; here the list may have changed. */
 async function open(file: string) {
-  try {
-    await launcher.open(file);
-  } catch {
-    recents = await launcher.recents();
-    if (view === "recents") showRecents();
-  }
+  await launcher.open(file);
+  recents = await launcher.recents();
+  if (view === "recents") showRecents();
 }
 
 async function openDialog() {

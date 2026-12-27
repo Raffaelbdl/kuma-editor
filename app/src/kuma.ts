@@ -118,27 +118,6 @@ function staleBinary(repo: string, version: string): string | null {
   return `the kuma binary is ${behind} commit${behind === "1" ? "" : "s"} behind this checkout — \`cargo build --release\` (an old binary writes projects this version cannot open)`;
 }
 
-/** The user library `kuma` itself would read, by the rule the manual (docs/manual.md) documents. */
-function userLibraryDir(): string | null {
-  const base = process.env.XDG_DATA_HOME || (process.env.HOME ? path.join(process.env.HOME, ".local", "share") : null);
-  return base ? path.join(base, "kuma") : null;
-}
-
-/** The checkout's starter library a daemon falls back on, or null when it reads the user's. */
-export function libraryFallback(repo: string): string | null {
-  if (process.env.KUMA_LIBRARY) return null;
-  const user = userLibraryDir();
-  if (user && isDir(path.join(user, "blueprints"))) {
-    try {
-      if (fs.readdirSync(path.join(user, "blueprints")).length) return null;
-    } catch {
-      return null;
-    }
-  }
-  const shipped = path.join(repo, "library");
-  return isDir(path.join(shipped, "blueprints")) ? shipped : null;
-}
-
 /** Newest mtime under `root`, or 0 if it does not exist. Directories are walked. */
 function newestMtime(root: string, depth = 6): number {
   let stat;

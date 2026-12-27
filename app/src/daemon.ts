@@ -5,12 +5,12 @@ import net from "node:net";
 import fs from "node:fs";
 import path from "node:path";
 import { promisify } from "node:util";
+import type { Running } from "./types";
 
 const run = promisify(execFile);
 
 /** Where a hand-run `kuma serve` and `kuma mcp` look by default. */
 const DEFAULT_PORT = 7455;
-const DEFAULT_URL = `http://127.0.0.1:${DEFAULT_PORT}`;
 const START_TIMEOUT_MS = 30_000;
 const KILL_GRACE_MS = 4_000;
 
@@ -18,13 +18,14 @@ export interface Daemon {
   /** Canonical project file this daemon serves. */
   projectFile: string;
   url: string;
-  /** True when this shell spawned it, and therefore kills it. */
-  owned: boolean;
-  /** Set when `owned` and the process is alive. */
+  /** The process this shell started, and therefore stops; null for a daemon it attached to. */
   child: ChildProcess | null;
   /** Tail of the daemon's stderr, kept so a crash can be reported with its reason. */
   log: string[];
 }
+
+/** The daemons this shell started that are still running, answering or not. */
+const live = new Set<Daemon>();
 
 export interface StartOptions {
   bin: string;
@@ -64,21 +65,7 @@ async function serves(url: string, projectFile: string): Promise<boolean> {
   return typeof h?.project === "string" && sameFile(h.project, projectFile);
 }
 
-/** One daemon as `kuma servers --json` reports it. */
-export interface Running {
-  /** Where its editor is: `http://127.0.0.1:<port>`. */
-  url: string;
-  /** The project file it serves, absolute. */
-  project: string;
-  /** Null for a daemon on 7455 that left no note (one from before notes). */
-  pid: number | null;
-  /** Seconds since the epoch. */
-  started: number | null;
-  /** False when its port is held but `/api/health` did not answer in time: busy, or hung. */
-  answering: boolean;
-}
-
-/** Every kuma daemon on this machine, by `kuma servers --json`. */
+/** Every kuma daemon on this machine, by `kuma servers --json`, which asks each what it serves. */
 export async function running(bin: string, timeoutMs = 10_000): Promise<Running[]> {
   let parsed: unknown;
   try {
@@ -96,15 +83,6 @@ export async function running(bin: string, timeoutMs = 10_000): Promise<Running[
       started: typeof x.started === "number" ? x.started : null,
       answering: x.answering !== false,
     }));
-}
-
-/** The daemon already serving `projectFile`, wherever it listens, or null. */
-async function alreadyServing(bin: string, projectFile: string): Promise<string | null> {
-  if (await serves(DEFAULT_URL, projectFile)) return DEFAULT_URL;
-  const mine = realpath(projectFile);
-  const candidates = (await running(bin)).filter((r) => r.url !== DEFAULT_URL && r.answering && realpath(r.project) === mine);
-  for (const r of candidates) if (await serves(r.url, projectFile)) return r.url;
-  return null;
 }
 
 async function portFree(port: number): Promise<boolean> {
@@ -136,19 +114,19 @@ async function choosePort(): Promise<number> {
 
 export async function start(opts: StartOptions): Promise<Daemon> {
   const projectFile = path.resolve(opts.projectFile);
-  const theirs = await alreadyServing(opts.bin, projectFile);
-  if (theirs) return { projectFile, url: theirs, owned: false, child: null, log: [] };
+  const theirs = (await running(opts.bin)).find((r) => r.answering && sameFile(r.project, projectFile));
+  if (theirs) return { projectFile, url: theirs.url, child: null, log: [] };
   const port = await choosePort();
   const url = `http://127.0.0.1:${port}`;
 
-  // Which library it reads is the daemon's rule (`library_dirs`); the launcher only reports it.
   const child = spawn(opts.bin, ["serve", "--project", projectFile, "--bind", `127.0.0.1:${port}`], {
     cwd: path.dirname(projectFile),
     env: { ...process.env, KUMA_REPO: opts.repo },
     stdio: ["ignore", "pipe", "pipe"],
   });
 
-  const daemon: Daemon = { projectFile, url, owned: true, child, log: [] };
+  const daemon: Daemon = { projectFile, url, child, log: [] };
+  live.add(daemon);
   const record = (chunk: Buffer) => {
     for (const line of chunk.toString().split("\n")) {
       if (!line.trim()) continue;
@@ -161,12 +139,11 @@ export async function start(opts: StartOptions): Promise<Daemon> {
 
   let settled = false;
   child.on("exit", (code, signal) => {
-    daemon.child = null;
-    if (settled) opts.onExit(daemon, code, signal);
+    if (live.delete(daemon) && settled) opts.onExit(daemon, code, signal);
   });
   child.on("error", (e) => {
     daemon.log.push(`spawn failed: ${e.message}`);
-    daemon.child = null;
+    live.delete(daemon);
   });
 
   // The daemon loads and validates the project before it binds.
@@ -176,7 +153,7 @@ export async function start(opts: StartOptions): Promise<Daemon> {
       settled = true;
       return daemon;
     }
-    if (daemon.child === null) {
+    if (!live.has(daemon)) {
       throw new Error(`The kuma daemon exited while starting.\n\n${daemon.log.join("\n") || "(no output)"}`);
     }
     if (Date.now() > deadline) {
@@ -190,15 +167,15 @@ export async function start(opts: StartOptions): Promise<Daemon> {
 /** Stop a daemon this shell started. Attached daemons are left alone. */
 export function stop(d: Daemon): void {
   const child = d.child;
-  if (!d.owned || !child || child.exitCode !== null) return;
-  d.child = null;
-  child.removeAllListeners("exit");
+  if (!child || !live.delete(d)) return;
   child.kill("SIGTERM");
   // The daemon's own shutdown is a ctrl-c handler; give it a moment before insisting.
-  const timer = setTimeout(() => {
-    if (child.exitCode === null) child.kill("SIGKILL");
-  }, KILL_GRACE_MS);
+  const timer = setTimeout(() => child.kill("SIGKILL"), KILL_GRACE_MS);
   child.once("exit", () => clearTimeout(timer));
+}
+
+export function stopAll(): void {
+  for (const d of live) stop(d);
 }
 
 /** The reason an owned daemon is gone, for the dialog that offers to restart it. */

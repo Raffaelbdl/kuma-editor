@@ -3,19 +3,8 @@
 
 import fs from "node:fs";
 import path from "node:path";
-
-export interface Recent {
-  /** Absolute path to the `*.kuma.json`. */
-  path: string;
-  name: string;
-  /** ms since epoch, last time this shell opened it. */
-  openedAt: number;
-  width?: number;
-  height?: number;
-  fps?: string;
-  /** Filled in when listing: the file is no longer where we left it. */
-  missing?: boolean;
-}
+import { realpath } from "./daemon";
+import type { About, Recent } from "./types";
 
 const MAX = 24;
 
@@ -52,11 +41,11 @@ export class Recents {
     return this.items.map((r) => ({ ...r, ...describe(r.path) }));
   }
 
-  /** Record an open. Moves an existing entry to the front rather than duplicating it. */
+  /** Record an open, by real path. Moves an existing entry to the front rather than duplicating
+   *  it. */
   touch(file: string): void {
-    const p = path.resolve(file);
-    const { missing: _, ...about } = describe(p);
-    this.items = [{ path: p, openedAt: Date.now(), ...about }, ...this.items.filter((r) => path.resolve(r.path) !== p)].slice(0, MAX);
+    const p = realpath(file);
+    this.items = [{ path: p, openedAt: Date.now(), ...describe(p) }, ...this.items.filter((r) => realpath(r.path) !== p)].slice(0, MAX);
     this.save();
   }
 
@@ -77,9 +66,6 @@ export class Recents {
 export function nameOf(file: string): string {
   return path.basename(file).replace(/\.kuma\.json$/i, "").replace(/\.json$/i, "");
 }
-
-/** What a project row shows about a file: its name, size and rate, or that it is gone. */
-export type About = Pick<Recent, "name" | "width" | "height" | "fps"> & { missing: boolean };
 
 /** Each file's `About`, by its mtime and size. */
 const described = new Map<string, { mtimeMs: number; size: number; about: About }>();

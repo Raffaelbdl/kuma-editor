@@ -118,6 +118,31 @@ async fn undo_walks_back_through_many_edits() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_step_that_cannot_be_saved_is_still_there_to_take() {
+    let (state, addr, dir) = daemon().await;
+    post(&addr, "/api/project/patch", json!({ "patch": [{ "op": "replace", "path": "/bin/black/name", "value": "Ink" }] }));
+    let now = || (revision(&state), state.project.read().unwrap().bin["black"].name.clone());
+    let (file, aside) = (dir.path().join("t.kuma.json"), dir.path().join("aside"));
+    // A folder where the project file goes, which nothing can be renamed over.
+    let refused = |step: &dyn Fn() -> anyhow::Result<Option<u64>>| {
+        let before = now();
+        std::fs::rename(&file, &aside).unwrap();
+        std::fs::create_dir(&file).unwrap();
+        assert!(step().is_err());
+        assert_eq!(now(), before, "a failed step changes nothing");
+        std::fs::remove_dir(&file).unwrap();
+        std::fs::rename(&aside, &file).unwrap();
+        assert_eq!(step().unwrap(), Some(before.0 + 1), "and can be taken again");
+    };
+    refused(&|| state.undo(None));
+    assert_eq!(now().1, "Black");
+    assert_eq!(state.undo(None).unwrap(), None);
+    refused(&|| state.redo(None));
+    assert_eq!(now().1, "Ink");
+    assert_eq!(state.redo(None).unwrap(), None);
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn the_lists_read_as_they_always_did() {
     let (state, addr, _dir) = daemon().await;
     post(&addr, "/api/project/patch", json!({ "patch": [{ "op": "replace", "path": "/bin/black/name", "value": "Ink" }], "origin": "mcp: rename", "answers": ["main@8.600"] }));

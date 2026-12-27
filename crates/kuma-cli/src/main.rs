@@ -3,6 +3,7 @@ use std::path::{Path, PathBuf};
 
 use clap::{Parser, Subcommand};
 use kuma_daemon::{locate_repo_root, user_library, Config, Libraries, RepoRoot};
+use kuma_mcp::Client;
 
 mod skill;
 
@@ -69,7 +70,7 @@ enum Cmd {
         #[command(subcommand)]
         what: ExportCmd,
     },
-    /// Bake all overlay clips (or the given clip ids).
+    /// Bake all overlay clips (or the given clip ids), and print how many.
     Bake { clips: Vec<String> },
     /// Sample composited frames as PNGs.
     Sample {
@@ -188,14 +189,6 @@ enum Cmd {
     },
     /// Validate the project and print issues (exit 1 on errors).
     Validate,
-    /// Print a project document in the form kuma stores it: upgraded, with every field at
-    /// its default left out. A script that builds a project canonicalises its own document
-    /// before diffing it against the stored one, so only real differences show.
-    Canonical {
-        /// The document to read; `-` (the default) is stdin.
-        #[arg(default_value = "-")]
-        file: PathBuf,
-    },
     /// Print the JSON Patch that makes the project the one a document describes: for a
     /// script that builds the whole project. Apply it with `apply_edits` (`patch_path`)
     /// at the revision printed on stderr; run again afterwards, it prints `[]`.
@@ -213,8 +206,8 @@ enum Cmd {
     },
     /// Make the project the document a script wrote, as one undoable edit: diffed against
     /// the live project (three-way against the plan last applied from this path, so what was
-    /// changed in the editor since stays), validated, applied. Through the daemon when one
-    /// serves the project. Prints what it did as JSON; `kuma diff` is the same diff, printed.
+    /// changed in the editor since stays), validated, applied. Prints what it did as JSON;
+    /// `kuma diff` is the same diff, printed.
     Apply {
         /// The plan: a project document in a file inside the project, e.g. `build/plan.json`.
         file: PathBuf,
@@ -266,7 +259,7 @@ enum Cmd {
     /// `overlay.json`) or blueprint ids; with none, every blueprint and every folder the bin uses.
     /// Exit 1 on errors.
     Lint { targets: Vec<String> },
-    /// Generate `thumb.png` for blueprints (all, or the given ids).
+    /// Generate `thumb.png` and `preview.webp` for blueprints (all, or the given ids).
     Thumbs { blueprints: Vec<String> },
     /// Copy a design system into the project for the agent to read (`design-system/`).
     /// With no id, list what is installed.
@@ -428,7 +421,7 @@ fn config(cli: &Cli) -> anyhow::Result<Config> {
     Ok(Config { project_file: absolute(&cli.project)?, libraries: Libraries::from_env(&repo_root), repo_root, bind: cli.bind })
 }
 
-/// Load the project state for one-shot commands (no server).
+/// The project's state, for a command that only reads it or writes beside it.
 fn open(cli: &Cli) -> anyhow::Result<std::sync::Arc<kuma_daemon::AppState>> {
     Ok(std::sync::Arc::new(kuma_daemon::AppState::load(config(cli)?)?))
 }
@@ -438,27 +431,52 @@ fn serves(health: &serde_json::Value, project: &Path) -> bool {
     health["project"].as_str().and_then(|p| Path::new(p).canonicalize().ok()).is_some_and(|p| p == project)
 }
 
-/// The running daemon for *this* project at `--bind`, if any.
-async fn running_daemon(cli: &Cli) -> Option<String> {
-    let url = format!("http://{}", cli.bind);
-    let h = kuma_mcp::client::health(&url).await?;
-    serves(&h, &absolute(&cli.project).ok()?).then_some(url)
+/// The daemon serving *this* project, with its `/api/health`: the one on `--bind`, else one noted
+/// on any other port (the desktop app's later windows, a `kuma mcp`'s private one). Only notes
+/// naming the project are asked, all at once; the answer decides, since a note is a claim and its
+/// port may have been reused.
+async fn running_daemon(cli: &Cli) -> Option<(String, serde_json::Value)> {
+    let project = absolute(&cli.project).ok()?;
+    let bind = kuma_daemon::running::url_for(cli.bind);
+    let notes = tokio::task::spawn_blocking(kuma_daemon::running::notes).await.unwrap_or_default();
+    let noted = notes.into_iter().map(|(_, n)| n).filter(|n| n.url != bind && n.project.canonicalize().is_ok_and(|p| p == project)).map(|n| n.url);
+    let probes: Vec<_> = std::iter::once(bind.clone()).chain(noted).map(|url| tokio::spawn(async move { (kuma_mcp::client::health(&url).await, url) })).collect();
+    for probe in probes {
+        if let Ok((Some(h), url)) = probe.await {
+            if serves(&h, &project) {
+                return Some((url, h));
+            }
+        }
+    }
+    None
 }
 
-/// Run a job on the daemon serving this project, when one does, so it shows in the editor's
-/// queue and waits its turn there, stamped `cli: <command>`: progress on stderr, Ctrl-C
-/// cancels it. Its result, or `None` when no daemon serves the project and the caller runs
-/// the job itself.
-async fn on_daemon(cli: &Cli, path: &str, command: &str, mut body: serde_json::Value) -> anyhow::Result<Option<serde_json::Value>> {
-    let Some(url) = running_daemon(cli).await else { return Ok(None) };
-    let c = kuma_mcp::client::Client::new(&url);
+/// The daemon serving this project; when none does, one started here for this command alone.
+async fn daemon(cli: &Cli) -> anyhow::Result<Client> {
+    if let Some((url, _)) = running_daemon(cli).await {
+        return Ok(Client::new(url));
+    }
+    let own = Config { bind: "127.0.0.1:0".parse()?, ..config(cli)? };
+    let (_, addr) = kuma_daemon::serve_unlisted(own).await?;
+    Ok(Client::new(kuma_daemon::running::url_for(addr)))
+}
+
+/// Run a job on `c`, stamped `cli: <command>`, and return its result: progress on stderr, Ctrl-C
+/// cancels it.
+async fn job(c: &Client, path: &str, command: &str, mut body: serde_json::Value) -> anyhow::Result<serde_json::Value> {
     body["origin"] = serde_json::json!(origin(command));
-    let id = c.post(path, &body).await?["job"].as_u64().ok_or_else(|| anyhow::anyhow!("the daemon at {url} started no job"))?;
-    eprintln!("job {id} on the daemon at {url}");
-    let j = tokio::select! {
-        j = follow(&c, id) => j?,
+    let id = c.post(path, &body).await?["job"].as_u64().ok_or_else(|| anyhow::anyhow!("the daemon started no job"))?;
+    eprintln!("job {id}");
+    let mut j = tokio::select! {
+        j = follow(c, id) => j?,
         _ = tokio::signal::ctrl_c() => {
-            c.post(&format!("/api/jobs/{id}/cancel"), &serde_json::json!({})).await?;
+            // One that cannot be cancelled goes on in another process's daemon, and must not hold
+            // this process when the daemon is its own.
+            if let Err(e) = c.post(&format!("/api/jobs/{id}/cancel"), &serde_json::json!({})).await {
+                eprintln!("Error: {e:#}");
+                std::process::exit(1);
+            }
+            // The runtime, dropped on the way out, waits for a job of this process to have stopped.
             anyhow::bail!("cancelled job {id}");
         }
     };
@@ -466,7 +484,7 @@ async fn on_daemon(cli: &Cli, path: &str, command: &str, mut body: serde_json::V
         return Err(e);
     }
     anyhow::ensure!(j["state"] == "done", "job {id} was {}", j["state"]);
-    Ok(Some(j["result"].clone()))
+    Ok(j["result"].take())
 }
 
 /// Who a command's edits and jobs are from, for the history, the queue and the
@@ -499,7 +517,7 @@ fn report_diff(removed: &[String], kept: &[String], lost_markers: usize, keeps: 
 }
 
 /// Job `id` once it has ended, its progress on stderr as it changes.
-async fn follow(c: &kuma_mcp::client::Client, id: u64) -> anyhow::Result<serde_json::Value> {
+async fn follow(c: &Client, id: u64) -> anyhow::Result<serde_json::Value> {
     let mut said = String::new();
     let each = |j: serde_json::Value| {
         let line = format!("[{:3}%] {}", j["percent"].as_u64().unwrap_or(0), j["message"].as_str().unwrap_or(""));
@@ -516,12 +534,8 @@ async fn follow(c: &kuma_mcp::client::Client, id: u64) -> anyhow::Result<serde_j
 async fn main() -> anyhow::Result<()> {
     let mut cli = Cli::parse();
     let filter = tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| "info,hyper=warn,tower_http=warn".into());
-    let builder = tracing_subscriber::fmt().with_env_filter(filter).with_target(false);
-    if matches!(cli.cmd, Cmd::Mcp { .. }) {
-        builder.with_writer(std::io::stderr).init();
-    } else {
-        builder.init();
-    }
+    // Stdout is a command's answer, and `kuma mcp`'s protocol.
+    tracing_subscriber::fmt().with_env_filter(filter).with_target(false).with_writer(std::io::stderr).init();
 
     // The `.mcp.json` of a project folder that has moved names where it was.
     let mut opened = None;
@@ -576,34 +590,21 @@ async fn main() -> anyhow::Result<()> {
         Cmd::Servers { json } => servers(&cli, *json).await?,
         Cmd::Render { preset, output, sequence } => {
             let req = kuma_daemon::jobs::RenderRequest { preset: preset.clone(), output: output.as_deref().map(absolute).transpose()?, sequence: sequence.clone(), ..Default::default() };
-            let out = match on_daemon(&cli, "/api/render", "render", serde_json::to_value(&req)?).await? {
-                Some(out) => out,
-                None => {
-                    let state = open(&cli)?;
-                    tokio::task::spawn_blocking(move || kuma_daemon::jobs::render(&state, &req, &|p, m| eprintln!("[{p:3}%] {m}"), &Default::default())).await??
-                }
-            };
+            let out = job(&daemon(&cli).await?, "/api/render", "render", serde_json::to_value(&req)?).await?;
             println!("{}", serde_json::to_string_pretty(&out)?);
         }
         Cmd::Export { what } => {
-            use kuma_daemon::export::{self, ChaptersRequest, Output, SubtitlesRequest};
+            use kuma_daemon::export::{ChaptersRequest, Output, SubtitlesRequest};
             let to = |output: &Option<PathBuf>, write: bool| anyhow::Ok(Output { output: output.as_deref().map(absolute).transpose()?, write });
-            // The daemon serving this project holds the latest document; else it is read here.
-            let daemon = running_daemon(&cli).await.map(|url| kuma_mcp::client::Client::new(&url));
+            let c = daemon(&cli).await?;
             let out = match what {
                 ExportCmd::Srt { sequence, output, write, entries, words_per_line } => {
                     let req = SubtitlesRequest { sequence: sequence.clone(), entries: (!entries.is_empty()).then(|| entries.clone()), words_per_line: *words_per_line, to: to(output, *write)? };
-                    match &daemon {
-                        Some(c) => c.post("/api/export/subtitles", &serde_json::to_value(&req)?).await?,
-                        None => export::subtitles(&*open(&cli)?, &req)?,
-                    }
+                    c.post("/api/export/subtitles", &serde_json::to_value(&req)?).await?
                 }
                 ExportCmd::Chapters { sequence, output, write } => {
                     let req = ChaptersRequest { sequence: sequence.clone(), to: to(output, *write)? };
-                    match &daemon {
-                        Some(c) => c.post("/api/export/chapters", &serde_json::to_value(&req)?).await?,
-                        None => export::chapters(&*open(&cli)?, &req)?,
-                    }
+                    c.post("/api/export/chapters", &serde_json::to_value(&req)?).await?
                 }
             };
             for w in out["warnings"].as_array().into_iter().flatten() {
@@ -615,23 +616,12 @@ async fn main() -> anyhow::Result<()> {
             }
         }
         Cmd::Bake { clips } => {
-            let only = (!clips.is_empty()).then(|| clips.clone());
-            if let Some(out) = on_daemon(&cli, "/api/bake", "bake", serde_json::json!({ "clips": only })).await? {
-                for b in out["bakes"].as_array().into_iter().flatten() {
-                    println!("{}\t{}", b["clip"].as_str().unwrap_or(""), b["resource"].as_str().unwrap_or(""));
-                }
-                return Ok(());
+            let only = (!clips.is_empty()).then_some(clips);
+            let out = job(&daemon(&cli).await?, "/api/bake", "bake", serde_json::json!({ "clips": only })).await?;
+            println!("baked {} overlay clip(s)", out["baked"]);
+            for w in out["warnings"].as_array().into_iter().flatten() {
+                eprintln!("kuma: {}", w["message"].as_str().unwrap_or_default());
             }
-            let state = open(&cli)?;
-            let (bakes, warnings) = tokio::task::spawn_blocking(move || {
-                let project = state.project.read().unwrap().clone();
-                kuma_daemon::jobs::bake_all(&state, &project, only.as_deref(), &|p, m| eprintln!("[{p:3}%] {m}"), None)
-            })
-            .await??;
-            for (k, b) in bakes {
-                println!("{k}\t{}", b.resource.display());
-            }
-            warnings.iter().for_each(|w| eprintln!("kuma: {}", w.message));
         }
         Cmd::Sample { t0, t1, count, rect, width, sequence, overlay, duration, backdrop, frame, times, tile, columns, no_overlays } => {
             let rect = rect
@@ -668,26 +658,14 @@ async fn main() -> anyhow::Result<()> {
                 overlays: (!*no_overlays).into(),
                 ..Default::default()
             };
-            let out = match on_daemon(&cli, "/api/sample/job", "sample", serde_json::to_value(&req)?).await? {
-                Some(out) => out,
-                None => {
-                    let state = open(&cli)?;
-                    tokio::task::spawn_blocking(move || kuma_daemon::jobs::sample(&state, &req, &|_, _| {}, None)).await??
-                }
-            };
+            let out = job(&daemon(&cli).await?, "/api/sample/job", "sample", serde_json::to_value(&req)?).await?;
             // The list of frames, as it always printed; with a sheet, the sheet beside it.
             let out = if *tile { out } else { out["samples"].clone() };
             println!("{}", serde_json::to_string_pretty(&out)?);
         }
         Cmd::MeasureAudio { sequence, range, mute, solo } => {
             let req = kuma_daemon::jobs::MeasureRequest { sequence: sequence.clone(), range: range.as_deref().map(|r| (r[0], r[1])), sections: None, mute: mute.clone(), solo: solo.clone() };
-            let out = match on_daemon(&cli, "/api/audio/measure", "measure-audio", serde_json::to_value(&req)?).await? {
-                Some(out) => out,
-                None => {
-                    let state = open(&cli)?;
-                    tokio::task::spawn_blocking(move || kuma_daemon::jobs::measure_audio(&state, &req, &|p, m| eprintln!("[{p:3}%] {m}"), &Default::default())).await??
-                }
-            };
+            let out = job(&daemon(&cli).await?, "/api/audio/measure", "measure-audio", serde_json::to_value(&req)?).await?;
             println!("{}", serde_json::to_string_pretty(&out)?);
         }
         Cmd::MeasureMedia { bin, path, range, curve, step, silence_db, silence_min } => {
@@ -700,13 +678,7 @@ async fn main() -> anyhow::Result<()> {
                 silence_db: *silence_db,
                 silence_min: *silence_min,
             };
-            let out = match on_daemon(&cli, "/api/media/measure", "measure-media", serde_json::to_value(&req)?).await? {
-                Some(out) => out,
-                None => {
-                    let state = open(&cli)?;
-                    tokio::task::spawn_blocking(move || kuma_daemon::jobs::measure_media(&state, &req, &|p, m| eprintln!("[{p:3}%] {m}"), &Default::default())).await??
-                }
-            };
+            let out = job(&daemon(&cli).await?, "/api/media/measure", "measure-media", serde_json::to_value(&req)?).await?;
             println!("{}", serde_json::to_string_pretty(&out)?);
         }
         Cmd::SyncAudio { pairs, dry_run } => {
@@ -718,40 +690,19 @@ async fn main() -> anyhow::Result<()> {
                 })
                 .collect::<anyhow::Result<Vec<_>>>()?;
             let req = kuma_daemon::sound::SyncRequest { pairs, dry_run: *dry_run, origin: origin("sync-audio") };
-            let out = match on_daemon(&cli, "/api/audio/sync", "sync-audio", serde_json::to_value(&req)?).await? {
-                Some(out) => out,
-                None => {
-                    let state = open(&cli)?;
-                    tokio::task::spawn_blocking(move || kuma_daemon::sound::sync(&state, &req, &|p, m| eprintln!("[{p:3}%] {m}"), &Default::default())).await??
-                }
-            };
+            let out = job(&daemon(&cli).await?, "/api/audio/sync", "sync-audio", serde_json::to_value(&req)?).await?;
             println!("{}", serde_json::to_string_pretty(&out)?);
         }
         Cmd::NormalizeAudio { bin, target } => {
             let req = kuma_daemon::sound::NormalizeRequest { bin: bin.clone(), target: *target, origin: origin("normalize-audio") };
-            let out = match on_daemon(&cli, "/api/audio/normalize", "normalize-audio", serde_json::to_value(&req)?).await? {
-                Some(out) => out,
-                None => {
-                    let state = open(&cli)?;
-                    tokio::task::spawn_blocking(move || kuma_daemon::sound::normalize(&state, &req, &|p, m| eprintln!("[{p:3}%] {m}"), &Default::default())).await??
-                }
-            };
+            let out = job(&daemon(&cli).await?, "/api/audio/normalize", "normalize-audio", serde_json::to_value(&req)?).await?;
             println!("{}", serde_json::to_string_pretty(&out)?);
         }
         Cmd::Cache { action } => {
-            // Through a running daemon, so the prune waits for its renders.
-            let daemon = running_daemon(&cli).await.map(kuma_mcp::client::Client::new);
-            let out = match (action, &daemon) {
-                (None, Some(c)) => c.get("/api/cache").await?,
-                (None, None) => serde_json::to_value(kuma_daemon::cache::usage(&*open(&cli)?)?)?,
-                (Some(CacheCmd::Prune { all }), Some(c)) => {
-                    let v = c.post("/api/cache/prune", &serde_json::json!({ "all": all, "origin": origin("cache prune") })).await?;
-                    c.wait_job(v["job"].as_u64().unwrap_or_default(), std::time::Duration::from_secs(24 * 3600)).await?["result"].take()
-                }
-                (Some(CacheCmd::Prune { all }), None) => {
-                    let (state, all) = (open(&cli)?, *all);
-                    serde_json::to_value(tokio::task::spawn_blocking(move || kuma_daemon::cache::prune(&state, all, &|_, m| eprintln!("{m}"))).await??)?
-                }
+            let c = daemon(&cli).await?;
+            let out = match action {
+                None => c.get("/api/cache").await?,
+                Some(CacheCmd::Prune { all }) => job(&c, "/api/cache/prune", "cache prune", serde_json::json!({ "all": all })).await?,
             };
             println!("{}", serde_json::to_string_pretty(&out)?);
         }
@@ -784,11 +735,6 @@ async fn main() -> anyhow::Result<()> {
                 std::process::exit(1);
             }
         }
-        Cmd::Canonical { file } => {
-            // A document, not the project: no repository, no daemon, nothing loaded.
-            let text = if file.as_os_str() == "-" { std::io::read_to_string(std::io::stdin())? } else { std::fs::read_to_string(file)? };
-            println!("{}", kuma_core::canonical(&text).map_err(|e| anyhow::anyhow!("{}: {e}", file.display()))?);
-        }
         Cmd::Diff { file, keep, base } => {
             // The file the daemon saves on every edit: no daemon needed, none disturbed.
             let live = kuma_core::parse_project(&std::fs::read_to_string(&cli.project)?)?;
@@ -800,8 +746,8 @@ async fn main() -> anyhow::Result<()> {
             report_diff(&out.removed, &out.kept, out.lost_markers, "`--base <last applied document>`");
         }
         Cmd::Wait { id } => {
-            let url = running_daemon(&cli).await.ok_or_else(|| anyhow::anyhow!("no daemon serves {} at {}: jobs live in the daemon", cli.project.display(), cli.bind))?;
-            let j = follow(&kuma_mcp::client::Client::new(&url), *id).await?;
+            let (url, _) = running_daemon(&cli).await.ok_or_else(|| anyhow::anyhow!("no daemon serves {}: jobs live in the daemon", cli.project.display()))?;
+            let j = follow(&Client::new(&url), *id).await?;
             println!("{}", serde_json::to_string_pretty(&j)?);
             anyhow::ensure!(j["state"] == "done", "job {id} was {}{}", j["state"], j["message"].as_str().map(|m| format!(": {m}")).unwrap_or_default());
         }
@@ -809,17 +755,7 @@ async fn main() -> anyhow::Result<()> {
             let path = absolute(file)?.to_string_lossy().into_owned();
             let origin = origin(note.as_deref().unwrap_or("apply"));
             let req = kuma_daemon::plans::PlanRequest { path, keep: *keep, exact: *exact, dry_run: *dry_run, origin: Some(origin), answers: answers.clone() };
-            let out = if let Some(url) = running_daemon(&cli).await {
-                kuma_mcp::client::Client::new(&url).post("/api/project/plan", &serde_json::to_value(&req)?).await?
-            } else {
-                let state = open(&cli)?;
-                let applied = kuma_daemon::plans::apply(&state, &req).map_err(|e| match e.downcast_ref::<kuma_core::EditError>() {
-                    // The daemon's 422 lists the issues; in-process, say them too.
-                    Some(kuma_core::EditError::Invalid(issues)) => anyhow::anyhow!("validation failed:\n{}", issues.iter().map(|i| format!("  {:?} {}: {}", i.severity, i.path, i.message)).collect::<Vec<_>>().join("\n")),
-                    _ => e,
-                })?;
-                serde_json::to_value(applied)?
-            };
+            let out = daemon(&cli).await?.post("/api/project/plan", &serde_json::to_value(&req)?).await?;
             let strings = |k: &str| out[k].as_array().into_iter().flatten().filter_map(|v| v.as_str().map(String::from)).collect::<Vec<_>>();
             eprintln!(
                 "kuma: {} ops{}, revision {} (diffed against {})",
@@ -845,18 +781,10 @@ async fn main() -> anyhow::Result<()> {
             }
         }
         Cmd::ImportOverlay { path, id } => {
-            // Absolute and through the daemon when one runs, as `add-media` does.
-            let path = absolute(Path::new(path))?.to_string_lossy().into_owned();
-            let (id, rev) = if let Some(url) = running_daemon(&cli).await {
-                let body = serde_json::json!({ "path": path, "id": id, "origin": origin("import overlay") });
-                let v = kuma_mcp::client::Client::new(&url).post("/api/overlays/import", &body).await?;
-                (v["id"].as_str().unwrap_or_default().to_string(), v["revision"].as_u64().unwrap_or_default())
-            } else {
-                let state = open(&cli)?;
-                let (id, rev, _) = kuma_daemon::overlays::import_overlay(&state, &path, kuma_daemon::overlays::Import { id: id.clone(), ..Default::default() }, None, "cli")?;
-                (id, rev)
-            };
-            println!("added bin entry `{id}` (revision {rev})");
+            let path = absolute(Path::new(path))?;
+            let body = serde_json::json!({ "path": path, "id": id, "origin": origin("import overlay") });
+            let v = daemon(&cli).await?.post("/api/overlays/import", &body).await?;
+            println!("added bin entry `{}` (revision {})", v["id"].as_str().unwrap_or_default(), v["revision"]);
         }
         Cmd::Lint { targets } => {
             let state = open(&cli)?;
@@ -887,13 +815,17 @@ async fn main() -> anyhow::Result<()> {
             }
         }
         Cmd::Thumbs { blueprints } => {
-            let state = open(&cli)?;
-            let all = state.blueprints.read().unwrap().loaded.clone();
-            let empty = serde_json::Map::new();
-            for (id, (dir, manifest)) in all.iter().filter(|(id, _)| blueprints.is_empty() || blueprints.contains(id)) {
-                let out = dir.join("thumb.png");
-                state.baker.thumbnail(dir, manifest, &empty, &out).map_err(|e| anyhow::anyhow!("{id}: {e}"))?;
-                println!("{id:16} {}", out.display());
+            let c = daemon(&cli).await?;
+            // Named, since asked for none the job does the project's overlays too.
+            let all = c.get("/api/libraries").await?["blueprints"].take();
+            let ids: Vec<&str> = all.as_array().into_iter().flatten().filter_map(|b| b["id"].as_str()).filter(|id| blueprints.is_empty() || blueprints.iter().any(|b| b == id)).collect();
+            let out = job(&c, "/api/blueprints/thumbs", "thumbs", serde_json::json!({ "blueprints": ids })).await?;
+            for t in out["thumbs"].as_array().into_iter().flatten() {
+                let id = t["blueprint"].as_str().unwrap_or_default();
+                println!("{id:16} {}", t["thumb"].as_str().unwrap_or_default());
+                if let Some(e) = t["preview_error"].as_str() {
+                    eprintln!("kuma: no moving preview for {id}: {e}");
+                }
             }
         }
         Cmd::DesignSystem { id, force } => {
@@ -915,35 +847,23 @@ async fn main() -> anyhow::Result<()> {
             println!("The agent reads `design-system/DESIGN.md`; overlays copy the `:root` block from `tokens.css`.");
         }
         Cmd::Library { action: Some(action), .. } => {
-            // Through the daemon serving the project when one does, else the project is opened here.
-            let daemon = running_daemon(&cli).await.map(|url| kuma_mcp::client::Client::new(&url));
-            let edit = |route: &'static str, path: PathBuf, what: &str| (route, serde_json::json!({ "path": path, "origin": origin(what) }));
-            let (route, body) = match action {
+            let c = daemon(&cli).await?;
+            let (route, path, what) = match action {
                 LibraryCmd::List => {
-                    let listed = match &daemon {
-                        Some(c) => c.get("/api/libraries").await?["libraries"].take(),
-                        None => serde_json::to_value(open(&cli)?.library_infos())?,
-                    };
-                    for l in listed.as_array().into_iter().flatten() {
+                    for l in c.get("/api/libraries").await?["libraries"].as_array().into_iter().flatten() {
                         let missing = if l["missing"] == true { "  (missing)" } else { "" };
                         println!("{:<8} {}{missing}", l["source"].as_str().unwrap_or_default(), l["path"].as_str().unwrap_or_default());
                     }
                     return Ok(());
                 }
-                LibraryCmd::Add { path } => edit("/api/libraries", absolute(path)?, "library add"),
+                LibraryCmd::Add { path } => ("/api/libraries", absolute(path)?, "added"),
                 // A path to the folder, or the name the project gives it.
-                LibraryCmd::Remove { path } => edit("/api/libraries/remove", if path.exists() { absolute(path)? } else { path.clone() }, "library remove"),
+                LibraryCmd::Remove { path } => ("/api/libraries/remove", if path.exists() { absolute(path)? } else { path.clone() }, "removed"),
             };
-            let (path, origin) = (body["path"].as_str().unwrap_or_default().to_string(), body["origin"].as_str().unwrap_or_default());
-            let revision = match &daemon {
-                Some(c) => c.post(route, &body).await?["revision"].as_u64(),
-                None if matches!(action, LibraryCmd::Add { .. }) => kuma_daemon::libraries::add(&*open(&cli)?, Path::new(&path), origin)?.1,
-                None => Some(kuma_daemon::libraries::remove(&*open(&cli)?, &path, origin)?),
-            };
-            match (revision, action) {
-                (None, _) => println!("{path} is already one of this project's libraries"),
-                (Some(rev), LibraryCmd::Add { .. }) => println!("added {path} (revision {rev})"),
-                (Some(rev), _) => println!("removed {path} (revision {rev})"),
+            let origin = origin(if what == "added" { "library add" } else { "library remove" });
+            match c.post(route, &serde_json::json!({ "path": path, "origin": origin })).await?["revision"].as_u64() {
+                None => println!("{} is already one of this project's libraries", path.display()),
+                Some(rev) => println!("{what} {} (revision {rev})", path.display()),
             }
         }
         Cmd::Library { force, action: None } => {
@@ -953,16 +873,9 @@ async fn main() -> anyhow::Result<()> {
             println!("installed {n} entries into {}", dst.display());
         }
         Cmd::AddMedia { paths, id, parent, recursive } => {
-            // The daemon owns the project while it runs.
             let paths = paths.iter().map(|p| absolute(p)).collect::<anyhow::Result<Vec<_>>>()?;
-            let v = if let Some(url) = running_daemon(&cli).await {
-                let body = serde_json::json!({ "paths": paths, "id": id, "parent": parent, "recursive": recursive, "origin": origin("add media") });
-                kuma_mcp::client::Client::new(&url).post("/api/bin", &body).await?
-            } else {
-                let state = open(&cli)?;
-                let how = kuma_daemon::media::AddHow { id: id.clone(), parent: parent.clone(), recursive: *recursive, files_only: false };
-                serde_json::to_value(kuma_daemon::media::add(&state, &paths, how, None, "cli")?)?
-            };
+            let body = serde_json::json!({ "paths": paths, "id": id, "parent": parent, "recursive": recursive, "origin": origin("add media") });
+            let v = daemon(&cli).await?.post("/api/bin", &body).await?;
             for s in v["skipped"].as_array().into_iter().flatten() {
                 eprintln!("skipped {}: {}", s["path"].as_str().unwrap_or_default(), s["reason"].as_str().unwrap_or_default());
             }
@@ -974,14 +887,8 @@ async fn main() -> anyhow::Result<()> {
             }
         }
         Cmd::Reprobe { bins } => {
-            let bins = (!bins.is_empty()).then(|| bins.clone());
-            let v = if let Some(url) = running_daemon(&cli).await {
-                let body = serde_json::json!({ "bins": bins, "origin": origin("reprobe") });
-                kuma_mcp::client::Client::new(&url).post("/api/bin/reprobe", &body).await?
-            } else {
-                let state = open(&cli)?;
-                serde_json::to_value(kuma_daemon::media::reprobe(&state, bins.as_deref(), None, "cli")?)?
-            };
+            let bins = (!bins.is_empty()).then_some(bins);
+            let v = daemon(&cli).await?.post("/api/bin/reprobe", &serde_json::json!({ "bins": bins, "origin": origin("reprobe") })).await?;
             for c in v["changed"].as_array().into_iter().flatten() {
                 for (field, change) in c["changes"].as_object().into_iter().flatten() {
                     println!("{}: {field} {} → {}", c["id"].as_str().unwrap_or_default(), change["from"], change["to"]);
@@ -1000,16 +907,8 @@ async fn main() -> anyhow::Result<()> {
             println!("{}", serde_json::to_string_pretty(&kuma_daemon::media::unused(&project))?);
         }
         Cmd::Transcribe { bin, clip, id, replace, language, max_chars, model, split, no_snap } => {
-            let options = kuma_overlay::TranscribeOptions { language: language.clone(), max_chars: Some(*max_chars), model: model.clone(), snap: no_snap.then_some(false), ..Default::default() };
-            let body = serde_json::json!({ "bin": bin, "clip": clip, "id": id, "replace": replace, "split": split, "language": options.language, "max_chars": options.max_chars, "model": options.model, "snap": options.snap });
-            let out = match on_daemon(&cli, "/api/transcribe", "transcribe", body).await? {
-                Some(out) => out,
-                None => {
-                    let state = open(&cli)?;
-                    let req = kuma_daemon::jobs::TranscribeRequest { bin: bin.clone(), clip: clip.clone(), id: id.clone(), replace: *replace, split: *split, options, origin: origin("transcribe") };
-                    tokio::task::spawn_blocking(move || kuma_daemon::jobs::transcribe(&state, &req, &|p, m| eprintln!("[{p:3}%] {m}"))).await??
-                }
-            };
+            let body = serde_json::json!({ "bin": bin, "clip": clip, "id": id, "replace": replace, "split": split, "language": language, "max_chars": max_chars, "model": model, "snap": no_snap.then_some(false) });
+            let out = job(&daemon(&cli).await?, "/api/transcribe", "transcribe", body).await?;
             println!("{}", serde_json::to_string_pretty(&out)?);
         }
         Cmd::McpConfig { print } => {
@@ -1256,24 +1155,19 @@ fn since(secs: u64) -> String {
 }
 
 /// Decide which daemon the MCP server talks to:
-/// 1. a running daemon on `--bind` that serves *this* project → use it;
-/// 2. a daemon noted as serving it on any other port (the desktop app's second and later
-///    windows, another `kuma mcp`'s private one) → use it, rather than be a second writer;
-/// 3. a daemon serving another project, a busy port, or a lost bind race → a private
+/// 1. one that serves *this* project, on any port → use it, rather than be a second writer;
+/// 2. `--bind` holding another project's daemon, a busy port, or a lost bind race → a private
 ///    daemon on a free port;
-/// 4. nothing there → start our own on `--bind`.
+/// 3. nothing there → start our own on `--bind`.
 async fn resolve_daemon(cli: &Cli) -> anyhow::Result<(String, Option<String>)> {
     let mut cfg = config(cli)?;
-    let url = format!("http://{}", cfg.bind);
+    if let Some((url, h)) = running_daemon(cli).await {
+        let note = stale(&h, &url);
+        return Ok((url, note));
+    }
+    let url = kuma_daemon::running::url_for(cfg.bind);
     let wanted = cfg.project_file.clone();
-    let on_bind = kuma_mcp::client::health(&url).await;
-    if let Some(h) = on_bind.as_ref().filter(|h| serves(h, &wanted)) {
-        return Ok((url.clone(), stale(h, &url)));
-    }
-    if let Some((theirs, h)) = noted_daemon(&wanted, &kuma_daemon::running::url_for(cfg.bind)).await {
-        return Ok((theirs.clone(), stale(&h, &theirs)));
-    }
-    let note = match on_bind {
+    let note = match kuma_mcp::client::health(&url).await {
         Some(h) => {
             let theirs = h["project"].as_str().unwrap_or("?");
             format!("This MCP server is connected to a PRIVATE daemon for {} because the daemon at {url} (the one behind the browser UI) serves a different project, {theirs}. Edits here will not show in that UI. To unify: run `kuma mcp-config --project {theirs}` and reconnect, or restart `kuma serve -p {}`.", wanted.display(), wanted.display())
@@ -1304,27 +1198,6 @@ async fn resolve_daemon(cli: &Cli) -> anyhow::Result<(String, Option<String>)> {
     cfg.bind = "127.0.0.1:0".parse().unwrap();
     let (_state, addr) = kuma_daemon::serve(cfg).await.map_err(|e| anyhow::anyhow!("starting private daemon: {e:#}"))?;
     Ok((format!("http://{addr}"), Some(format!("{note} Its own UI is at http://{addr}."))))
-}
-
-/// The daemon serving `project` on some address other than `skip`, found by the note it
-/// left (`kuma servers` reads the same ones), with its `/api/health`. Only notes naming
-/// this project are asked, all at once, oldest first; the answer decides, since a note is a
-/// claim and its port may have been reused.
-async fn noted_daemon(project: &Path, skip: &str) -> Option<(String, serde_json::Value)> {
-    let notes = tokio::task::spawn_blocking(kuma_daemon::running::notes).await.ok()?;
-    let probes: Vec<_> = notes
-        .into_iter()
-        .filter(|(_, n)| n.url != skip && n.project.canonicalize().is_ok_and(|p| p == project))
-        .map(|(_, n)| tokio::spawn(async move { let h = kuma_mcp::client::health(&n.url).await; (n.url, h) }))
-        .collect();
-    for probe in probes {
-        if let Ok((url, Some(h))) = probe.await {
-            if serves(&h, project) {
-                return Some((url, h));
-            }
-        }
-    }
-    None
 }
 
 /// The note for an agent when the daemon this MCP server attaches to was started by another

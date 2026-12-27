@@ -224,7 +224,7 @@ fn job_summaries(all: &[Value]) -> Value {
 /// A job as a tool returns it, with how to keep waiting when it has not finished.
 fn resumable(mut j: Value) -> Value {
     if let (false, Some(id)) = (client::is_final(&j), j["id"].as_u64()) {
-        j["next"] = json!(format!("still {}: call job_status with id {id} and wait_seconds (up to about 100) to keep waiting; for a long one (a render, a transcription) run `kuma wait {id}` as a background shell command instead, which ends when the job does; or cancel_job", j["state"].as_str().unwrap_or("running")));
+        j["next"] = json!(format!("still {}: call job_status with id {id} and wait_seconds (up to about 100) to keep waiting; for a long one (a render, a transcription) run `kuma -p <project file> wait {id}` as a background shell command instead, which ends when the job does; or cancel_job", j["state"].as_str().unwrap_or("running")));
     }
     j
 }
@@ -665,10 +665,6 @@ pub struct AddMedia {
     pub parent: Option<String>,
     #[serde(default)]
     pub base_revision: Option<u64>,
-    /// Probe the named files (`path`, `paths`) and say what each is — kind, duration, size,
-    /// fps, audio — adding nothing: to decide what to add, or where a clip can read to.
-    #[serde(default)]
-    pub dry_run: Option<bool>,
 }
 
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
@@ -682,8 +678,8 @@ pub struct Transcribe {
     /// Bin id for the subtitles entry (several pieces are `<id>-1`, `<id>-2`…). Defaults to `<bin>-subs`.
     #[serde(default)]
     pub id: Option<String>,
-    /// Overwrite the transcript of an entry that already exists (keeping its styling and
-    /// its placement) instead of failing. Re-running otherwise refuses.
+    /// Overwrite the transcript that is there (`id`, else `<bin>-subs`), keeping its styling
+    /// and placement. Otherwise a second run adds another entry, or refuses an `id` that is taken.
     #[serde(default)]
     pub replace: Option<bool>,
     /// ISO 639-1 language code, or `auto` (default).
@@ -852,17 +848,8 @@ impl KumaServer {
         self.get("/api/presets").await
     }
 
-    #[tool(description = "Probe media and add it to the bin as one undoable edit: a file (`path`), a list (`paths`) or a folder (its media files; `recursive` for subfolders). What is skipped is said, and a file already in the bin is skipped, so adding a folder again adds what is new. Returns `ids` to reference from clips. `dry_run` probes the files and adds nothing. More in `timeline_guide`.")]
+    #[tool(description = "Probe media and add it to the bin as one undoable edit: a file (`path`), a list (`paths`) or a folder (its media files; `recursive` for subfolders). What is skipped is said, and a file already in the bin is skipped, so adding a folder again adds what is new. Returns `ids` to reference from clips. More in `timeline_guide`.")]
     async fn add_media(&self, Parameters(p): Parameters<AddMedia>) -> Result<CallToolResult, McpError> {
-        if p.dry_run.unwrap_or(false) {
-            let mut probed = Vec::new();
-            for path in p.path.iter().chain(p.paths.iter().flatten()) {
-                let mut one = self.client.get_query("/api/media/probe", &[("path", path)]).await.map_err(|e| err(anyhow::anyhow!("`{path}`: {e:#} (a dry run probes files, not folders)")))?;
-                one["path"] = json!(path);
-                probed.push(one);
-            }
-            return Ok(ok_json(&json!({ "probed": probed })));
-        }
         let body = json!({ "path": p.path, "paths": p.paths.unwrap_or_default(), "recursive": p.recursive.unwrap_or(false), "id": p.id, "parent": p.parent, "base_revision": p.base_revision, "origin": "mcp: add media" });
         self.post("/api/bin", &body).await
     }
@@ -1187,6 +1174,7 @@ mod tests {
     fn an_unfinished_job_says_how_to_resume() {
         let running = resumable(json!({ "id": 3, "state": "queued" }));
         assert!(running["next"].as_str().unwrap().contains("job_status with id 3"), "{running}");
+        assert!(running["next"].as_str().unwrap().contains("kuma -p <project file> wait 3"), "without its project, kuma opens another: {running}");
         assert!(resumable(json!({ "id": 3, "state": "done" })).get("next").is_none());
     }
 

@@ -156,6 +156,15 @@ fn frames_at_chosen_times_tile_into_one_sheet() {
 }
 
 #[test]
+fn a_cancelled_sample_renders_nothing() {
+    let (state, dir) = fixture();
+    let req = SampleRequest { times: Some(vec![0.5, 1.0]), ..Default::default() };
+    let err = kuma_daemon::jobs::sample(&state, &req, &|_, _| {}, Some(&true.into())).expect_err("cancelled");
+    assert_eq!(err.to_string(), "cancelled");
+    assert_eq!(std::fs::read_dir(dir.path().join(".kuma/samples")).unwrap().count(), 0);
+}
+
+#[test]
 fn several_entries_sample_as_rows_of_one_sheet() {
     let (state, dir) = fixture();
     let several = |entries: &[&str]| SampleRequest { entries: entries.iter().map(|e| e.to_string()).collect(), times: Some(vec![0.5, 1.5]), tile: true, ..Default::default() };

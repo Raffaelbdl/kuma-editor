@@ -1587,7 +1587,8 @@ pub(crate) fn sample_frames_of(state: &AppState, doc: Project, req: &SampleReque
         for _ in 0..workers {
             let (tx, next, frames, one) = (tx.clone(), &next, &frames, &one);
             s.spawn(move || {
-                while let Some(&frame) = frames.get(next.fetch_add(1, Ordering::SeqCst)) {
+                while !cancel.is_some_and(|c| c.load(Ordering::SeqCst)) {
+                    let Some(&frame) = frames.get(next.fetch_add(1, Ordering::SeqCst)) else { break };
                     let _ = tx.send((frame, one(frame)));
                 }
             });
@@ -1598,6 +1599,7 @@ pub(crate) fn sample_frames_of(state: &AppState, doc: Project, req: &SampleReque
             rendered.insert(frame, path);
         }
     });
+    anyhow::ensure!(rendered.len() == frames.len(), "cancelled");
     let paths: HashMap<i64, PathBuf> = rendered.into_iter().map(|(f, p)| Ok((f, p?))).collect::<anyhow::Result<_>>()?;
     Ok((times.iter().map(|&t| (t, project.fps.frame(t))).map(|(t, frame)| Sample { t, frame, path: paths[&frame].clone(), overlay: req.overlay.clone() }).collect(), warnings))
 }

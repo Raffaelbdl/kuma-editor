@@ -254,6 +254,11 @@ async fn an_entry_is_made_unique_and_an_overlay_saved_as_a_blueprint() {
     assert!(state.blueprint_infos().iter().any(|b| b.id == "twin"), "not listed after saving");
     assert!(save(r#"{ "bin": "twin", "id": "twin" }"#).contains("400"), "replaced without asking");
     assert!(save(r#"{ "bin": "twin", "id": "twin", "force": true }"#).contains("200"));
+
+    std::fs::remove_dir_all(dir.path().join("overlays/twin")).unwrap();
+    assert!(save(r#"{ "bin": "twin", "id": "twin", "force": true }"#).contains("400"), "there is nothing to save");
+    assert!(dir.path().join("library/blueprints/twin/index.html").is_file(), "the blueprint saved before is lost");
+    assert!(std::fs::read_dir(dir.path().join("library/blueprints")).unwrap().all(|e| !e.unwrap().file_name().to_string_lossy().starts_with('.')), "scratch left behind");
 }
 
 #[tokio::test(flavor = "multi_thread")]

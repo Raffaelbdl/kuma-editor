@@ -46,6 +46,8 @@ describe("playback", { skip: why ? `skipping: ${why}` : false }, () => {
     await page.onNewDocument(FAKE_ENGINE);
     await page.eval(`(location.reload(), true)`);
     await page.until(`!!window.__engine && document.querySelectorAll("#library .bin-row").length === 3`);
+    // The panels are drawn before the engine's socket opens, and Space before that is refused.
+    await page.until(`document.querySelector(".stage .badge").textContent.startsWith("engine")`);
   });
 
   after(() => {
@@ -78,6 +80,8 @@ describe("playback", { skip: why ? `skipping: ${why}` : false }, () => {
     await page.eval(`[...document.querySelectorAll("#editor-tabs .etab")].find(t => t.textContent.includes("Main")).click()`);
     await page.until(`fetch("/api/sequence").then(r => r.json()).then(j => j.current === "main")`);
     await page.until(`${SENT} === "play pause" && ${PLAYING} === "false"`);
+    // Open here too, not only at the daemon: a sequence arriving later stops the next play.
+    await page.until(`document.querySelector("#editor-tabs .etab.on")?.textContent.includes("Main")`);
   });
 
   // Play used to flip the button to "pause" over a still picture for as long as the engine

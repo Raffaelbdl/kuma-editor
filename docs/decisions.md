@@ -1620,16 +1620,8 @@ panel uses (`animationOf` builds it for both), so a key moved on the clip and a 
 in the strip go through one set of rules. Values stay the panel's — the clip has no room
 to say what a key is worth, and the strip and the graph do.
 
-*Auto-key is Godot's record button, and it lives in the transport strip.* While it is on,
-a change to any animatable value writes a key at the playhead, starting the animation if
-the effect had none; the statics are left alone. It is in the strip rather than the
-inspector because it is about every edit that follows, not about one panel, and it is read
-at the moment of the write rather than when the row is built, so switching it needs no
-re-render. The button goes red and so does the top edge of the inspector: the whole page
-should say it is recording, not one control.
-
-*Superseded in part:* the button left the strip in the timeline usability pass (below) and
-auto-key is on `R` until it has a better home — see *Still open*.
+*Auto-key*, Godot's record button, was built and removed: it ended with a key and no button,
+and nobody found it. Keying is the ◇ in an effect's head.
 
 *The curve view is a graph you can drag points on, not a curve editor.* It draws one
 parameter over the clip with the same sampler the preview and the compiler agree on, so
@@ -1682,55 +1674,6 @@ which is the question worth recording: nothing about this editor's no-framework 
 one out. Three icons do not pay for a dependency and a build step that has none, and every
 caller goes through `icon(name)`, so the day this wants a dozen the pack goes in behind
 that function and no panel changes.
-
-## Themes
-
-**A theme is the editor's chrome, in this browser's storage** — built, with one alternative
-theme to prove the mechanism is a mechanism.
-
-The palette was 20 tokens in one `:root` block and every other colour was a literal spread
-through `style.css`, so "another theme" meant a second stylesheet or a sweep. It is now one
-block of tokens per theme in `ui/src/themes.css`, selected by a `data-theme` on the root;
-`style.css` names tokens and nothing else. Switching is one attribute write — no reload, no
-second sheet, no rebuild — and `ui/src/theme.ts` holds the list the picker shows, the top
-bar's button and the shell's *View → Theme…*, which are the same command.
-
-**Which theme is not a project value.** It goes in `localStorage` beside the transcribe
-language, never into the document: two people opening one file may want different answers,
-and an editor's appearance is not an edit. Putting it in the project would also make
-choosing a theme a revision-checked, undoable patch that saves the file and hands an agent
-a `409` — the same argument that keeps the open sequence out of the document.
-
-The cost is that storage is per origin and a daemon's origin is its port: a project opened
-on 7456 starts at the default while the one on 7455 is themed. The transcribe language has
-always had this, and the fix — if it becomes annoying — is the desktop shell carrying the
-choice across its windows through the bridge, not a value in the project file.
-
-**A theme is not a design system, and the distinction is the whole point.** A design system
-is a document copied into the project and applied by editing a template or an entry's vars;
-it is about the *video*. A theme is about the *window*, and it stops at the editor's chrome
-— it reaches no template, no bake and no render, so the video looks identical whichever one
-is on. The section above records why a project-level theme injected into overlays was turned
-down; this is not that returning by another door.
-
-**Tokyo Night, and what a second theme is for.** The default is unchanged, and proven so: a
-screenshot of the editor before and after the token sweep differs in zero pixels below the
-top bar, where the only difference is the new button. The second is retro neon on deep
-indigo — hot pink playhead, violet overlay clips, teal audio — and it earns its place by
-being far enough from the default to catch anything the sweep missed. It also carries the
-one token that is not a colour, `--glow`, which is `none` in the default and a soft neon on
-the playhead and the Render button in Tokyo Night: the two things you look *for* rather than
-at. A theme that could only change hues would be a palette, not a theme; one that can change
-anything is a second stylesheet by instalments.
-
-**What holds the two halves together** is `ui/test/theme.test.mjs`, which reads the CSS and
-the TypeScript as text and needs no browser, daemon or build — so unlike its neighbours in
-`ui/test/`, it never skips. It fails if a palette has no entry in `THEMES` (a theme nobody
-can choose) or an entry has no palette (a picker that appears to do nothing), if a theme
-leaves a token out — the silent one, where that theme quietly keeps one of the default's
-colours — if a colour literal comes back into `style.css`, or if any palette sets
-`color-scheme`, which is the one property that would take the overlay-compositing bug out
-of retirement.
 
 ## Overlay authoring: checked, scaffolded, and shown moving
 
@@ -3205,29 +3148,20 @@ encoder), `renders_reference_project_with_melt` ("melt reported no progress"), t
 `the render queue` (which waits for the same missing progress) and `titles from the bin`'s
 font picker, all of which fail the same way on the commit before this work.
 
-## Den and power: the editor around the agent
+## The dock, the history and the markers
 
-The editor was redesigned from a design handoff (a written spec and a mock-up, not kept in
-the repository) around the agent that edits beside you over MCP. Two modes over
-one set of panels: **power**, every panel docked, styled as an IDE (a rail of letters, ⌘K, a
-status line); and **den**, the frame full-bleed with what the agent did and where it looked
-on it, and panels summoned over it.
+**A panel is a module; where it is is view state** — adopted. `panelhost.ts` holds the panels as
+elements that are never rebuilt, so their subscriptions and scroll positions live on, and a
+panel never knows where it is. The arrangement is `localStorage`: a layout is not an edit and
+no agent or render reads it. Den, floating panels, panel windows and themes were built beside
+it and removed since (*The December 2026 trim*).
 
-**A panel is a module; the container is view state** — adopted. `panelhost.ts` holds the
-panels (bin, blueprints, fonts, markers, history, render queue, inspector, timeline, agent) as
-elements that move between containers — a dock slot, the floating layer, the parking lot —
-and are never rebuilt, so their subscriptions and scroll positions live on. A panel never
-knows where it is. Mode, which panels are summoned and where they float are `localStorage`,
-per mode, beside the theme: a layout is not an edit and no agent or render reads it.
-
-**Power is a dock, not slots** — adopted, superseding the first cut, which docked the side
+**A dock, not slots** — adopted, superseding the first cut, which docked the side
 panels, the inspector and the timeline into three fixed slots of a grid (with the rail choosing
-which side panel the side slot showed). Power is now a tree (`ui/src/dock.ts`) of **splits**
+which side panel the side slot showed). It is now a tree (`ui/src/dock.ts`) of **splits**
 (a row or a column) and **groups** (panels as tabs, one in front), with the frame as the one
 leaf that is not a panel and cannot be closed. Dragging a tab onto a group's middle joins it;
-onto an edge of a group, of the frame or of the whole dock splits the space there; off the
-dock it floats; past the window's edge it gets a window of its own. A floating panel dragged
-onto the dock docks. Closing a panel remembers its group, so its letter puts it back there,
+onto an edge of a group, of the frame or of the whole dock splits the space there. Closing a panel remembers its group, so its letter puts it back there,
 or where its kind lives when that group has gone.
 
 Sizes are pixels along the parent's axis. In the split that holds the frame, the frame's
@@ -3248,72 +3182,26 @@ on screen.
 
 **Moving panels is an option, off by default** — adopted, at the user's asking. A dock that
 rearranges on any drag of a tab rearranges on an accidental one too, and most sessions want
-power's layout as it is. So the dock is locked until the padlock at the foot of the rail (⌘K's
+the layout as it is. So the dock is locked until the padlock at the foot of the rail (⌘K's
 *Movable panels*, a tab's right-click) unlocks it: locked, a tab only switches, the seams
-still resize, × and the drop targets are gone, and a floating panel cannot dock. The choice is
+still resize, and × and the drop targets are gone. The choice is
 view state, beside the arrangement it protects.
 
-**Den does not move the frame** — adopted, against the obvious implementation. Moving
-`#stages` into den's own container would reparent the overlay iframes, and an iframe that
-leaves the document reloads. Den is a class: the power chrome is hidden, the centre takes the
-window, and den's HUD and rail are drawn over it. Switching modes reloads nothing.
-
-**A panel's window is the same page** — adopted. `?panel=<id>` boots the editor with that
-panel alone; a browser opens it with `window.open`, the shell with a frameless
-`BrowserWindow` through the bridge (`openPanel`), which closes with its editor and is not a
-child window, so it can go to another screen. Each window has its own store; `viewsync.ts`
-sends the view state panels read (selection, playhead, open sequence and tabs, zoom) over a
-`BroadcastChannel`, and a command the panel's window does not have — play, reload — is run
-by the editor window. The document is never synced: every window reads it from the daemon.
-A panel's window says nothing until the editor window has told it where things are, or its
-defaults would overwrite the editor's selection and playhead.
-
-**Letters are commands** — adopted. `B I T A H M R` are `panel.<id>` commands and `P` is
-"marker at playhead", so the rail, den's keys, ⌘K and the shell's menus reach a panel one way,
-and ⌘K is the registry rather than a second list. Two keys moved to make room: **auto-key**
-is `Shift+R` (R is the render queue's letter; still R for record), and **`M`** shows the markers
+**Letters are commands** — adopted. `B I T H M R` are `panel.<id>` commands and `P` is
+"marker at playhead", so the rail, ⌘K and the shell's menus reach a panel one way,
+and ⌘K is the registry rather than a second list. `M` shows the markers
 rather than opening the marker dialog — a comment is `P` and an inline field in the markers panel;
-the ruler's right-click and a flag's double-click still open the dialog. The backquote
-switches modes. Undo, redo, the theme, the shortcut list and the sequence picker left the top
-bar: they are commands, so ⌘K and the keys have them, and a sequence opens from the bin (or
-⌘K's *Open sequence*).
+the ruler's right-click and a flag's double-click still open the dialog. Undo, redo, the shortcut
+list and the sequence picker left the top bar: they are commands, so ⌘K and the keys have them,
+and a sequence opens from the bin (or ⌘K's *Open sequence*).
 
-**The agent's activity is reported by the MCP server, not inferred** — adopted. The UI used
-to see only the patches an agent landed. Now the daemon keeps every tool call `kuma mcp`
-serves (`crate::activity`), with its arguments trimmed and its result reduced to what the
-editor draws: a lint verdict, an edit's revision, a sample's frames and rect. The bear's
-states, the status line and den's viewfinder are read off that feed (`ui/src/agent.ts`), with
-a clock for "asleep after a minute": what the agent was told it is doing, never a model of it.
-
-**A call's record is the daemon's, and follows its job** — adopted, superseding the first
-cut, in which `kuma mcp` reported each call as it started and as it ended. That left records
-`running` for good whenever the end never came — the client cancelled the call (rmcp drops
-it before the end is sent), `kuma mcp` died, the report was lost, or the start's one-second
-wait for its id timed out after the daemon had recorded it — and the bear never slept; and
-every call waited up to a second on bookkeeping before it ran. The daemon runs every long
-call's work anyway, as a job, so the record now lives there: a call that starts a job stamps
-the job's request (`call`, kept as the job's `asked_by`), the record starts when the job is
-created and ends where every job ends (`jobs::spawn_inner`: done, failed, cancelled — a panic
-counts as failed), and a call the agent abandons leaves a job, and a record, that truly is
-still running. Every other call is quick and is reported once, after it has answered, as an
-already-finished record; one cancelled midway is not reported at all. Nothing is sent before
-a call runs, so there is nothing left for anyone to finish. Rejected: a timeout that
-marks old running records failed (a long render would be called failed while it encodes)
-and a heartbeat from `kuma mcp` (it would still lie about a job whose call was abandoned).
-An old `kuma mcp` speaking start/end is refused (422) and only loses its feed entries.
-
-**The stamp is every job's; the record is the agent's.** A job's request says who asked the
-way an edit does — an `origin`, `ui: …` from the editor, `cli: …` from the command line,
-`mcp: <tool>` from `kuma mcp` (which also adds its `call`) — and the job keeps it as
+**Every job says who asked** — adopted. A job's request says who asked the way an edit does —
+an `origin`, `ui: …` from the editor, `cli: …` from the command line, `mcp: <tool>` from
+`kuma mcp` (which also adds its `call`) — and the job keeps it as
 `asked_by: {author, origin, tool, client}`, the author read off the origin by the same
-`history::author` an edit's is, so the queue can say whose render it is whoever asked. The
-activity feed follows only a job whose author is `agent`: whether a record opens is decided
-by who asked, not by whether a `call` came along, so an agent's origin without a call is
-still followed (under the job's kind) and the editor's job never is. A request with neither
-is `asked_by: null`, as an old client's always was. `kuma mcp` stamps `mcp`, not `claude`:
-the origin names the surface that sent it, as `ui` and `cli` do, and the client behind it
-is `call.client`; `claude` was dropped pre-release, so an older `kuma mcp`'s edits read as
-`other`.
+`history::author` an edit's is, so the queue can say whose render it is whoever asked. A request
+with neither is `asked_by: null`. `kuma mcp` stamps `mcp`, not `claude`: the origin names the
+surface that sent it, as `ui` and `cli` do, and the client behind it is `call.client`.
 
 **History is the daemon's undo stack with authors** — adopted. Every revision the daemon
 makes, and every patch it refuses, is an entry recorded where it happens (under the edit
@@ -3381,8 +3269,8 @@ that nests its acts, a person's comments inside the acts were invisible from the
 taken for deleted, while the agent kept reading them as waiting. Now the panel lists the
 open sequence's markers first, then every other sequence's under its name, in the daemon's
 order; a click on one opens its sequence at its moment, its ✕ removes it from the sequence
-it is on, and the rail's `m` has its dot for a comment waiting anywhere. The timeline, the
-den's rail and ⌘K still show the open sequence's only: they are places on this timeline, and
+it is on, and the rail's `m` has its dot for a comment waiting anywhere. The timeline
+and ⌘K still show the open sequence's only: they are places on this timeline, and
 a nested sequence's time is not this one's. Drawing a nested marker on the master's ruler,
 at each placement of its sequence, was rejected for now: a sequence placed twice, or cut
 inside its placement, gives one marker several moments or none.
@@ -3397,12 +3285,9 @@ drifted. Now `app/scripts/copy-assets.mjs` copies `themes.css`, `fonts.css`, `ch
 faces, the scrollbars, the top bar and the status line, which the editor's `style.css` imports
 too), the fonts and the bear from `ui/src` into `dist/launcher` at build time. The page is the
 editor's shapes: the top bar with the bear and the wordmark, square corners, pixel-face labels,
-the orange status line saying which `kuma` it will run. It always shows the default theme — the theme you picked
-is the editor's view state, in another origin's storage.
+the orange status line saying which `kuma` it will run.
 
-Still open here: the render queue cannot say a render was "asked by kuma" (a job does not
-record who asked for it); the agent panel's thumbnails are the sample's own PNGs, so a pruned
-cache leaves them blank; a marker that is dragged starts over unanswered (its id is where it is).
+Still open here: a marker that is dragged starts over unanswered (its id is where it is).
 
 ## Field report: a fifty-two-minute generated course
 
@@ -3491,39 +3376,9 @@ curves, hue/luma/saturation curves (hue as the vectorscope's angle, in Rec. 709 
 grey has nothing to move) — are each skipped while neutral, so older grades compute the same
 table. Not done: an HSL qualifier; the hue curves cover most of its use.
 
-**The editor's curve is a pinned copy of the compiler's** (`ui/src/curve.ts`, `grade.rs`):
-the curve field needs it every frame of a drag, and both sides pin the same values. Colour
-fields are kuma's own picker, since `<input type="color">` drops alpha.
-
-**`measure_color` answers in the grade's own units, and a match is solved** — adopted. A
-region's `exposure` is stops from mid grey and its `balance` the `temperature`/`tint` that
-would make a grey its colour, so two shots compare as numbers. A match measures the clip
-without its grade (a copy of the document, never stored), solves exposure, temperature and
-tint through the whole grade, and answers the patch; the rest of the grade is the look and
-stays. The reference is neutral, a colour, or a region elsewhere in the video. Overlays are
-left out of a measurement by default.
-
-**Before and after** — `sample_frames` and `measure_color` take `before`: the document at an
+**Before and after** — `sample_frames` takes `before`: the document at an
 earlier revision (from the history), or the current one `without` some effects. Both
 versions go through the same compile and melt, so the pair differs only by the edit.
-
-**The grade previews live while dragged** — the daemon renders the frame without that effect
-(a `before` version) and serves the grade as a 33³ byte table (`/api/grade/table`); the
-browser applies it with WebGL, through the effect's mask. The picture is the compiler's, not
-a client copy of it. It covers the whole frame, so a clip that does not fill it previews
-wrong until the edit lands. **Scopes** count the preview's own pixels in the browser, so they
-follow a drag; `measure_color` stays the agent's.
-
-**A camera log is a file** — `logs/<id>.json`, found in the libraries and then the project's
-own `logs/` (which wins), as fonts are; the grade's `log` names it. A file holds the maker's
-decode curve as pieces of the shapes makers publish (linear, log, power, constant, each
-`below`/`upto` a bound) and the gamut's primaries, citing the maker's document — or names the
-maker's `.cube` when only that is published (DJI's D-Log M), which the grade then takes as its
-input. Adding a camera is adding a file. Conversion: decode to scene light, gamut to Rec. 709
-(SMPTE RP 177), tone map with ITU-R BT.2390's EETF on max(R, G, B) (peak capped at 4000 nits
-so the knee stays above mid grey), bring out-of-gamut colours in towards their luminance
-(kuma's own step), encode. A grade takes `log` or `input_lut`, not both. Open: exposure
-before the tone map, which would recover more highlight on log footage.
 
 **A `mask` is a field of the effect it limits** — `grade`, `color` and `blur` take
 `mask: {shape, x, y, w, h, rotation, feather, invert, keyframes}`, the rectangle in the same
@@ -3539,11 +3394,11 @@ the LUT. Its keys move it in straight lines, which is all `rotoscoping` does, so
 gain per channel, on light and so on display values. A keyed grade compiles to its input LUT,
 an animated `avfilter.colorchannelmixer`, then the rest as a LUT (`Grade::keyed_parts`). The
 parts round and clip between them, and MLT interpolates gains rather than stops (half way
-from 0 to 2 EV is about 1.1). A match on a keyed grade answers a key. Rejected: blending two
+from 0 to 2 EV is about 1.1). Rejected: blending two
 LUTs over time (no MLT filter does it) and a LUT per frame.
 
 **A grade on the source** — a video or image bin entry carries `effects` (a `grade`, still
-and whole-picture), applied before every placement's own: a camera log is a fact about the
+and whole-picture), applied before every placement's own: a log conversion is a fact about the
 file. `volume` on the entry is the precedent. Looking at an entry on its own is the subject
 pipeline below, not done.
 
@@ -3844,6 +3699,37 @@ Neither cause was in the test, and neither was threads meeting in a filter.
   onto another, equally valid, for some 25 ms. In float they agree to 3e-11, so the test now
   allows 1e-6, on the seed that was furthest out.
 
+## The December 2026 trim
+
+The editor had grown to about 57 000 tracked lines of source and tests. The question was what
+a person and an agent use, and what an agent can do from its own shell. The evidence was every
+session's tool calls (about 1 500 outside work on kuma itself), the 27 project files on disk, the
+editor's stored view state, and what the user asked for in words.
+
+**Removed**, each with nothing on record that used it:
+
+- **The colour lab**: `measure_color`, its match, the scopes, the live WebGL preview of a grade, and
+  the drawn curve and wheels. No call, and no scope was ever opened. An agent crops a sampled frame
+  and averages it, then changes `temperature`, `tint` and `exposure`. Grades themselves stay: 236 are
+  in real projects.
+- **Camera logs** (`grade.log`, `logs/<id>.json`). None of the 27 projects sets one. `input_lut` takes
+  the maker's `.cube`. A project that did set `log` is refused with an unknown field error. There is no
+  upgrade step, because none was found that needs one.
+- **Den, floating panels, panel windows and themes.** The stored state shows den tried and left, and no
+  theme chosen. One dock and one palette remain.
+- **The agent's activity feed.** The terminal already shows what the agent does. Jobs keep `asked_by`,
+  and the history keeps authors.
+- **Auto-key**, and four MCP tools with another route: `prune_cache` (`kuma cache prune`),
+  `reprobe_media` (`kuma reprobe`), `unused_entries` (`kuma unused`) and `remove_library`
+  (`kuma library remove`, or an edit of `/libraries`).
+
+**Kept though rarely or never called**: `undo` and `redo` (a person's request with no other route),
+`save_blueprint`, `normalize_audio` (built at the user's asking for a chain that has yet to meet its
+first shoot), and the sound effects a user preset names.
+
+**The check** was the compiler: every real project validates, canonicalises and compiles to the same
+bytes before and after.
+
 ## Still open
 
 Nested sequences are done and the editor is an application now, so this list is the whole
@@ -4119,14 +4005,6 @@ because it is the part deliberately left out.
 - Overlays bake at full frame size; there is no per-overlay bake region.
 - Export presets are a `const` table in Rust and are not pluggable. Effect presets, being
   JSON on the library search path, already are.
-- **Auto-key needs a home a person finds** — open. It was a red button in the transport
-  strip and was taken out with Split and Marker: a record toggle beside play reads as a
-  recorder, and most people never want it. For now it is `Shift+R` (`R` is the render
-  queue's letter), listed in the shortcuts,
-  with the inspector's red edge and a toast saying it is on. What it should become is not
-  decided: a toggle in the inspector's keyframe row (where it acts), a per-effect record
-  state, or Blender's model — keying is explicit (`I`) and auto-key a preference. Whichever
-  it is has to keep the property that the whole page says when it is recording.
 - **Live overlay iframes only near the playhead** — open, measured, the largest cost left
   in the editor. The preview keeps one `<iframe>` per overlay clip on the open sequence for
   as long as it is open (`preview.ts`, `syncOverlays`), and one off the playhead is hidden
@@ -4155,7 +4033,7 @@ because it is the part deliberately left out.
   165 ms of style recalc, of which repainting 276 waveform canvases (≈ 1.3 Mpx, one
   `fillRect` per pixel column in `clipmedia.ts`) is a third and 1,560 strip-tile `div`s
   most of the rest. Out of sight it no longer runs at all (`panels.lazily`); on screen,
-  in power, it is most of an edit's 400 ms.
+  it is most of an edit's 400 ms.
 
   The direction: key clip elements by id (transitions by track and the clip pair) and
   keep an element whose clip did not change — compared on what draws it (times, `in`,

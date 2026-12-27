@@ -82,10 +82,6 @@ const BINDINGS: Binding[] = [
   { when: (e) => e.key === "End", action: () => store.seek(store.duration), preventDefault: true },
   { when: (e) => e.key.toLowerCase() === "s" && !mod(e) && !e.altKey, action: Cmd.split,
     list: { where: "Editing", keys: "S", what: "Split the selected clips at the playhead" } },
-  // Auto-key gave R to the render queue (the letters are the panels' now) and kept it with
-  // Shift: still R for record, as Kdenlive and Blender have it.
-  { when: (e) => e.key.toLowerCase() === "r" && e.shiftKey && !mod(e) && !e.altKey && !onEntry(), action: Cmd.autoKey,
-    list: { where: "Editing", keys: "Shift + R", what: "Auto-key: while on, changing an effect's value writes a keyframe at the playhead" } },
   { when: (e) => e.key === "Delete" || e.key === "Backspace", action: Cmd.deleteClip,
     list: { where: "Editing", keys: "Del", what: "Delete the selected clips" } },
   // The clipboard is the timeline's, so it is bound off the workbench and the viewer: they

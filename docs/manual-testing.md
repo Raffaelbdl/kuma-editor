@@ -55,18 +55,16 @@ const errors = [];
 p.on("pageerror", (e) => errors.push(e.message));
 p.on("console", (m) => m.type() === "error" && errors.push(m.text()));
 await p.goto("http://127.0.0.1:7611/");
-await p.evaluate(() => localStorage.clear()); await p.reload();   // the default dock, mode, panels
+await p.evaluate(() => localStorage.clear()); await p.reload();   // the default dock
 await p.waitForTimeout(1500);
-await p.screenshot({ path: "power.png" });
-await p.keyboard.press("Backquote");                   // den
-await p.keyboard.press("h");                            // summon the history
-await p.screenshot({ path: "den.png" });
+await p.screenshot({ path: "editor.png" });
+await p.keyboard.press("h");                            // the history, to the front
+await p.screenshot({ path: "history.png" });
 console.log(errors);                                    // read them: a 404 for a missing thumbnail is
 await b.close();                                        // expected, a TypeError is not
 ```
 
-- **Clear `localStorage` first.** The dock, the mode, what floats and where are kept per
-  origin (`kuma.dock`, `kuma.mode`, `kuma.panels.*`); an earlier run's arrangement
+- **Clear `localStorage` first.** The dock is kept per origin (`kuma.dock`, `kuma.panels.home`); an earlier run's arrangement
   otherwise leaks into this one.
 - **Look at the screenshots.** Most of what went wrong in this work showed there first:
   a group squeezed to nothing, a tab row overflowing, a style lost to a bad CSS merge.
@@ -89,13 +87,6 @@ loads (`page.addInitScript`, or `harness.mjs`' `page.onNewDocument`): a fake `We
 `{ready: true}` and binary frames (8 bytes of little-endian frame number, then a JPEG) at
 25 a second. `ui/test/playback.test.mjs` has one.
 
-### Panel windows
-
-A panel's own window is the same page at `?panel=<id>`. Two pages in one browser share the
-`BroadcastChannel`, so open the editor and `/?panel=agent` side by side to test view sync
-and the way back. To test a window that vanishes without a goodbye, play its side from a
-second channel inside the editor's own page (`ui/test/panels.test.mjs`).
-
 ## 4. Measure
 
 When a change is about speed, measure before and after on the same machine, interleaved,
@@ -107,7 +98,7 @@ a desktop with a GPU; the ratios hold.
   rebuild during the run cannot change what is measured.
 - **CDP metrics** (`Performance.getMetrics`): `TaskDuration`, `ScriptDuration`,
   `LayoutCount`, `RecalcStyleCount`, `JSHeapUsedSize` — deltas over a fixed scenario
-  (ten seconds of playback at 25 frames a second; twenty edits; fifty agent calls; thirty
+  (ten seconds of playback at 25 frames a second; twenty edits; thirty
   resize steps).
 - **`store.set` time**: wrap the store's `set` in the served bundle (the minified method
   is findable by its body) to time every state change and what changed in it.
@@ -115,14 +106,12 @@ a desktop with a GPU; the ratios hold.
   elements per tick or per edit.
 - **Hotspots**: `Profiler.start/stop` around the scenario, self time per function, mapped
   back to `ui/src` through the bundle's source map.
-- **Leaks**: heap after `HeapProfiler.collectGarbage` before and after a few hundred mode
-  switches, panel toggles, edits and activity events; the store's listener count should
+- **Leaks**: heap after `HeapProfiler.collectGarbage` before and after a few hundred
+  panel switches and edits; the store's listener count should
   stay flat.
 - **Edits from outside** — the agent's path — are a `POST /api/project/patch` with an
   `origin` of `mcp: …`; the UI's own go through `store.patch`. Time both: they refresh
   differently.
-- **Agent activity** without an agent: `POST /api/activity` with
-  `{phase: "call", tool, client, args, ok, result, revision, started_at}`.
 - **The daemon** is measured separately, with a throwaway release-mode bench that depends
   on `kuma-core` and `kuma-daemon` by path (edit, undo, restore latency; RSS after a few
   hundred edits). Keep it out of the workspace.

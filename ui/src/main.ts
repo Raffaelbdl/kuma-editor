@@ -54,15 +54,6 @@ function projectCommands() {
   command(Cmd.group, "Group Clips", () => groupSelection());
   command(Cmd.ungroup, "Ungroup Clips", () => ungroupSelection());
   command(Cmd.addTrack, "Add Track", (kind) => addTrack(kind as TrackKind));
-  // Record mode lost its button (see *Auto-key* in `docs/decisions.md`); a key keeps it
-  // reachable until it has a better home — Shift+R now, R being the render queue's letter. The whole page says it is on: a red edge on the
-  // panel where the recording edits are made.
-  command(Cmd.autoKey, "Toggle Auto-key", () => {
-    const on = !store.state.autoKey;
-    store.set({ autoKey: on });
-    toast(on ? "Auto-key on: changing an effect's value writes a keyframe at the playhead" : "Auto-key off", "");
-  });
-  store.select((s) => [s.autoKey], (s) => document.body.classList.toggle("autokey", s.autoKey));
 }
 
 /** The panels, as modules: each draws into one element of its own, and the panel host

@@ -219,19 +219,13 @@ Values that go together are one row wearing their axis colours (a transform's **
 field. The shapes live in `ui/src/props.ts`, so an effect, an overlay var and a clip's own
 fields are edited the same way; an effect declares which shape each of its fields is, in
 one table in `ui/src/panels/inspector.ts`, and the bounds there are the model's own, so the
-panel cannot offer a value the daemon would refuse. Three shapes are drawn rather than typed.
+panel cannot offer a value the daemon would refuse. One shape is drawn rather than typed.
 A **colour** (a colour entry, an overlay's colour var) is a swatch and its hex, opening into
 a saturation/value square, a hue strip and an alpha strip, with **Pick from screen** where the
 browser has an eyedropper (`colorfield.ts`); it keeps `#rrggbbaa`, which the browser's own
-colour input drops, and stays open across the edits it makes. A grade's **wheels** put lift,
-gamma and gain on three colour discs: the puck is their colour, the **Y** under each the
-brightness all three channels share, and a double-click takes the colour out; the R/G/B rows
-under them give the exact numbers. A grade's **curve** is drawn as it bends the picture
-(`curvefield.ts`, the compiler's own monotone cubic, `curve.ts`): press to add a point, drag
-it, double-click to take it out; the ends move up and down only. Its tabs hold the grade's
-other curves on the same plot: red's, green's and blue's own, then saturation, hue and luma
-against hue (which wrap round, with the hues along the foot), and saturation against luma and
-against saturation, each an amount about a level line at none. **Where**, under a grade, a
+colour input drops, and stays open across the edits it makes. A grade's lift,
+gamma and gain are rows of R/G/B numbers. Its curves are lists of points, written by whoever
+grades (an agent, mostly), and show as JSON once they are set. **Where**, under a grade, a
 colour correction or a blur, limits it to a shape: an ellipse or rectangle in composition
 pixels, turned, feathered or inverted, placed by its numbers or by **Draw** (drag it over the
 frame); **+ window** adds another of the same effect inside a shape of its own, since a clip
@@ -239,8 +233,8 @@ takes one of each over the whole picture and any number masked. **+ key** keys t
 the playhead is; once it has keys its fields (and Draw) write into the key at the playhead, and
 it moves in straight lines between them. A grade's light — temperature, tint, exposure —
 takes keys the way any animated effect's fields do, from the diamond in its head. A video
-or image **bin entry** has **On the source** in its inspector: a grade there (its camera log,
-the grade that matches it to the rest) applies to every clip that places it, before the
+or image **bin entry** has **On the source** in its inspector: a grade there (the conversion of its
+log, the grade that matches it to the rest) applies to every clip that places it, before the
 clip's own effects.
 
 **Effects are offered where they can act.** Each effect acts on the picture (transform,
@@ -261,9 +255,7 @@ add), `‹ ›` step between them, `+ key` / `− key` add and remove one where 
 the diamond, filled **◆** now, stops animating while keeping the value you are looking at. The same keys are
 drawn along the bottom of the clip in the timeline, so an animated clip says so at a glance
 and you watch them go past while scrubbing — and can be dragged there too, or clicked to
-jump to. **Auto-key** (`Shift+R`, a red edge on the inspector while it is on) is record mode:
-while it is on, changing any animatable value writes a key at the playhead, starting the
-animation if there was none. **curve** in the keys row opens a graph of one parameter over the clip, the shape
+jump to. **curve** in the keys row opens a graph of one parameter over the clip, the shape
 between keys drawn as the render will produce it, with the keys as points you drag in both
 axes at once. With the playhead outside the clip there is no
 "now" to write to, so the fields read the nearest end and say so rather than pretending.
@@ -364,50 +356,30 @@ in the captions, and `words_per_line` makes captions longer than the burned-in l
 Chapters are the sequence's clips that place another sequence, one `M:SS Title` line each.
 Both warn where YouTube would not read them as you meant.
 
-**Den and power.** The editor has two modes over one set of panels; the backquote key, the
-top bar's toggle or the status line's first cell switches between them, keeping the playhead
-and the selection. **Power** docks everything round the frame. The dock starts with the side panels as tabs on
-the left, the inspector on the right and the timeline along the bottom, and holds still until
-you let it move: the padlock at the foot of the rail (or ⌘K's *Movable panels*, or a tab's
-right-click) unlocks it, and it stays as you left it. Locked, a tab only switches and the seams
-still resize. Unlocked, it is yours to rearrange: drag a panel's tab (or its group's head) onto the middle of another group to join
-it, onto an edge of a group or of the frame to split the space there, or onto the dock's own
-edge to run the whole length of it; the hint shows where it will land. Drag a seam to share
-the space differently, × closes a panel, and its letter brings it back where it was. Dropped
-off the dock (over the top bar), or *Float* on its tab's right-click, it floats; a floating
-panel dragged onto the dock docks again. *Reset the dock* (⌘K, or a tab's right-click) puts
-everything back. The rail of letters on the left (`b` bin, `p` blueprints, `f` fonts, `m`
-markers — the open sequence's, then every other sequence's under its name, as the agent's
-`list_markers` reads them —, `h` history, `r` render queue) brings a panel to the front, and a status line along the
-bottom says the mode, the revision, the selection, the playhead, the frame and what the agent
-is doing. **Den** gives the frame the whole window and shows what the agent
-did and where it looked: the bear (asleep after a minute without a call, looking while it
-samples, at work while it edits), orange corners round the region its last `sample_frames`
-looked at, its last edit's summary as a caption, and a rail with its revisions placed where
-they edited and your markers. Panels are summoned there with the same letters (`B I T A H M
-R`), float, and dock to an edge dropped within 24 px of it. Any panel opens in a **window of
-its own** with ⧉ or by dragging it past the window's edge — in a browser a popup on
-`?panel=<id>`, in the app a frameless window — and keeps in step with the editor window: a
-clip selected in one is selected in the other. Which mode, which panels and where they float
-are this browser's, never the project's. **⌘K** (Ctrl+K) runs any command by name.
+**The dock.** The panels sit round the frame: the side panels as tabs on the left, the
+inspector on the right and the timeline along the bottom. It holds still until you let it move:
+the padlock at the foot of the rail (or ⌘K's *Movable panels*, or a tab's right-click) unlocks
+it, and it stays as you left it. Locked, a tab only switches and the seams still resize.
+Unlocked, drag a panel's tab (or its group's head) onto the middle of another group to join it,
+onto an edge of a group or of the frame to split the space there, or onto the dock's own edge to
+run the whole length of it; the hint shows where it will land. × closes a panel, and its letter
+brings it back where it was. *Reset the dock* (⌘K, or a tab's right-click) puts everything back.
+The rail of letters on the left (`b` bin, `p` blueprints, `f` fonts, `m` markers — the open
+sequence's, then every other sequence's under its name, as the agent's `list_markers` reads
+them —, `h` history, `r` render queue) brings a panel to the front, and a status line along the
+bottom says the revision, the selection, the playhead and the frame. The arrangement is this
+browser's, never the project's. **⌘K** (Ctrl+K) runs any command by name.
 
 The editor has no chat: you talk to the agent in your terminal. The one thing the editor
 writes to it is a **marker** — `P`, then type: a comment on the frame under the playhead,
 which the agent reads (`list_markers`) and can say it answered (`apply_edits`' `answers`).
 The agent leaves markers too — a moment to look at, a TODO, a zone's two edges — and each
 marker says who left it, so its own are never read back to it as your requests. The markers
-panel shows yours as open, being read, or done in the revision that answered it; you can
+panel shows yours as open, or done in the revision that answered it; you can
 tick one by hand. The **history** panel (`h`) is the one undo stack you
 and the agent share, newest first, with who made each step — ⟲ goes back to a revision as a
 new edit you can undo — and the patches the daemon refused, greyed. The inspector ends with
 the history of the clip or entry it shows.
-
-**Themes.** ⌘K's *Theme…* (or *View → Theme…* in the app) swaps the
-editor's colours: **Kuma**, the default, and **Tokyo Night**, retro neon on deep indigo.
-The choice lives in the browser, not the project, and stops at the editor's chrome — no
-overlay, bake or render sees it, so the video looks the same whichever one is on. Styling
-the *video* is what a design system is for, below. A new theme is a block of tokens in
-`ui/src/themes.css` plus a line in `ui/src/theme.ts`; a test fails if either half is missing.
 
 ### Desktop app
 
@@ -515,9 +487,9 @@ claude mcp add --scope user    kuma -- kuma mcp --project /abs/path.kuma.json  #
 
 `kuma mcp` starts the daemon in-process if none is running on the port, so the browser UI
 and the agent always share one state. Tools: `timeline_guide`, `get_project`, `get_schema`, `apply_edits`, `apply_plan`,
-`undo`, `redo`, `list_markers`, `validate_project`, `list_export_presets`, `add_media` (`dry_run` probes without adding), `reprobe_media`, `unused_entries`,
-`transcribe`, **`sample_frames`**, `measure_audio`, `measure_media`, `measure_color`, `sync_audio`, `normalize_audio`, `render`, `export_subtitles`, `export_chapters`, `job_status`, `cancel_job`,
-`prune_cache`, `health`, for libraries `list_libraries`, `add_library`, `remove_library`,
+`undo`, `redo`, `list_markers`, `validate_project`, `list_export_presets`, `add_media` (`dry_run` probes without adding),
+`transcribe`, **`sample_frames`**, `measure_audio`, `measure_media`, `sync_audio`, `normalize_audio`, `render`, `export_subtitles`, `export_chapters`, `job_status`, `cancel_job`,
+`health`, for libraries `list_libraries`, `add_library`,
 `apply_design_system` (`list_libraries` lists the design systems), `list_effect_presets`, and for overlays
 `overlay_guide`, `new_overlay`, `check_overlay`, `import_overlay`, `make_overlay_unique`,
 `list_blueprints`, `add_blueprint`, `save_blueprint`. An agent scaffolds an overlay with `new_overlay`, checks it with
@@ -527,9 +499,9 @@ and with `times` and `tile` a contact sheet of chosen moments.
 `apply_edits` takes a patch inline or, with `patch_path`, from a file in the project, so a
 script's patch of any size is one exact edit. `add_media` takes a list of paths or a folder
 (its media files, by extension; `recursive` for subfolders) as one edit and says what it
-skipped; `reprobe_media` reads replaced files again and writes only what changed;
-`unused_entries` lists entries no clip places, and those placed only where the master never
-reaches. A script that builds the whole project writes it to a file and `apply_plan` (or
+skipped. From the shell, `kuma reprobe` reads replaced files again and writes only what
+changed, `kuma unused` lists entries no clip places and those placed only where the master
+never reaches, and `kuma cache prune` empties what the cache no longer needs. A script that builds the whole project writes it to a file and `apply_plan` (or
 `kuma apply plan.json`, `POST /api/project/plan`) makes the project that document as one
 edit, diffed under the edit lock and three-way against the plan last applied from that path
 (kept in `.kuma/plans/`, never pruned). One that diffs its own document against
@@ -541,18 +513,12 @@ baking anything; `solo` and `mute` (track ids, nested ones too) hear one part al
 measurement, on the copy that is compiled and never on the project. `measure_media` meters
 one source instead, a media entry or a file in the project: loudness, range and true peak, a
 loudness curve over time and its quiet stretches (pauses, gaps between takes, the onset of a
-sound), in the file's own seconds; nothing is stored. `sample_frames` and `measure_color`
-take `before` to compare: the same moments of the document at an earlier `revision` (the
+sound), in the file's own seconds; nothing is stored. `sample_frames`
+takes `before` to compare: the same moments of the document at an earlier `revision` (the
 history keeps 200), or as it is `without` some effects (by kind, by clip), sampled as a copy
 that is never stored; frames come back as before/after pairs, and a sheet as a row a moment,
-before on the left. `measure_color` reads a region of the
-picture (overlays left out unless asked) as numbers in the grade's own terms — luma levels,
-`exposure` in stops from mid grey, the cast as the `temperature` and `tint` that would make
-it, what is clipped or crushed — and with `match` solves a clip's white balance and exposure
-so its region is neutral or looks like a region elsewhere, measuring the clip without its
-grade on a copy of the project and answering the patch that writes the result
-(`POST /api/color/measure`, `kuma_core::color`). `sync_audio` and `normalize_audio` measure,
-then make one edit (*Sound recorded apart*, below). The tools that start a job (`render`, `measure_audio`, `measure_media`, `measure_color`, `sync_audio`, `normalize_audio`, `transcribe`,
+before on the left. `sync_audio` and `normalize_audio` measure,
+then make one edit (*Sound recorded apart*, below). The tools that start a job (`render`, `measure_audio`, `measure_media`, `sync_audio`, `normalize_audio`, `transcribe`,
 `sample_frames`) wait `wait_seconds` and then return it still running, with
 its id; `job_status` with that id and its own `wait_seconds` waits again, in calls as short
 as the client needs (Claude Code moves a call that runs past 120 s to the background), and
@@ -564,40 +530,15 @@ tools are the old build's. `overlay_guide` returns `library/blueprints/CLAUDE.md
 instructions are kept under the 2048 characters a client shows and point at both.
 
 **What the editor sees of the agent.** Besides the patches it lands, the editor follows the
-agent through three kinds of session state the daemon keeps in memory — never in the project
-file, and gone when the daemon stops:
+agent through session state the daemon keeps, never in the project file:
 
-- **Activity.** The daemon keeps the agent's recent tool calls, and owns each record's life.
-  Every job says who asked for it, the way an edit does: a job's request (`/api/render`,
-  `/api/bake`, `/api/sample/job`, `/api/transcribe`, `/api/audio/measure`,
-  `/api/media/measure`, `/api/cache/prune`, `/api/blueprints/thumbs`) may carry an
-  `origin` — the editor sends `ui: render`, `ui: transcribe`, `ui: prune`, `ui: thumbs`; the
-  command line `cli: <command>`; `kuma mcp` `mcp: <tool>` — and `kuma mcp` adds
-  `"call": {"tool", "client"}` (the MCP client's name; null reads as `agent`). The job keeps
-  them as `asked_by`, `{"author", "origin", "tool", "client"}`, its author read off the
-  origin as an edit's is (`user`, `agent` or `other`; a call without an origin is the
-  agent's, `agent: <tool>`), `tool` and `client` null unless a call asked; and `null` when
-  the request said neither (an old client), in `GET /api/jobs` too; a transcription's edit
-  carries the job's origin. Only a job whose author is `agent` is a call in this feed: the
-  daemon records it `running` the moment the job is created, as `call`'s tool (else the
-  job's kind) and client (else `agent`) — its `args` the job's `params`, its `job` the
-  job's id — and finishes it wherever the job becomes final: `done`, `failed` (with the
-  job's message as `error`) or `cancelled`, whether by `cancel_job`, the editor's queue,
-  or a cancel while it was still queued. So a call the client gives up on leaves its job,
-  and the record, running until the job ends, which is the truth. Every other call is reported once, after it has answered, to
-  `POST /api/activity` (`{"phase":"call","tool","client","args","ok","error","result","revision","started_at"}`),
-  and kept already finished; a cancelled one is never reported. Its arguments are trimmed (a
-  patch is its op count) and its result reduced to a lint verdict or a sample's frame paths;
-  `revision` is the one the call made, read off its own answer (an edit's, an undo's, an
-  import's), absent or null when it made none. Nothing waits on a report and its failure is
-  ignored: the feed is never what slows or fails a tool. `GET /api/activity?limit=N` lists the
-  last 100 calls newest first (one still running is not forgotten to make room), each with
-  its state (`running`, `done`, `failed`, `cancelled`), `job`, `revision_before` (the
-  daemon's when its job was created; for a reported call the one before the revision it
-  made, else the daemon's) and `revision_after` (the one it made — a transcription's is its
-  job's — else `revision_before`, so the two differ exactly when the call edited, whatever
-  the person did meanwhile), a sample's times and `rect`, and its `frames`, served by
-  `GET /api/samples/<file>` from `.kuma/samples/`.
+- **Who asked for a job.** A job's request (`/api/render`, `/api/bake`, `/api/sample/job`,
+  `/api/transcribe`, `/api/audio/measure`, `/api/media/measure`, `/api/cache/prune`,
+  `/api/blueprints/thumbs`) may carry an `origin`, the way an edit does: the editor sends
+  `ui: render`, the command line `cli: <command>`, `kuma mcp` `mcp: <tool>` with
+  `"call": {"tool", "client"}` beside it. The job keeps them as `asked_by`,
+  `{"author", "origin", "tool", "client"}`, its author read off the origin as an edit's is
+  (`user`, `agent` or `other`), and `null` when the request said neither. The queue shows it.
 - **History.** One entry per revision the daemon makes — edits, undos, redos, restores — and
   per patch it refuses, with its author (`agent`, `user` or `other`, from the origin: `ui…`
   is the person, `mcp…` the agent, anything else — `cli: …` among them — other; an
@@ -626,14 +567,14 @@ file, and gone when the daemon stops:
   origin an edit's, `ui` when absent; unticking clears both), `done_by` who did, and `waiting` whether it is a request still open: a
   label, an author other than the agent, and not done.
 
-Each change is broadcast on `/api/events` beside `project_changed` and `job`: `activity` and
-`history` carry the record (an entry's `answers` the markers it answered), and `markers`
+Each change is broadcast on `/api/events` beside `project_changed` and `job`: `history`
+carries the entry (its `answers` the markers it answered), and `markers`
 carries the whole list as `GET /api/markers` has it (`{"type":"markers","markers":[…]}`),
 sent at most once per operation whenever it can have changed — an edit, undo, redo or
 restore that changes a marker (or the master), an edit that names markers in `answers`, a
 tick or untick. A subscriber that falls too far behind is
-disconnected rather than skipped ahead, since a client appends `history` and `activity` as
-they come: it reconnects and reloads.
+disconnected rather than skipped ahead, since a client appends `history` as
+it comes: it reconnects and reloads.
 
 ### CLI
 
@@ -768,11 +709,8 @@ sequences included; the picture holds and the sound runs on. It is a tractor of 
 sound and that frame repeated, because MLT's `freeze` filter fetches its frame from the
 wrong producer for a sequence and deadlocks on a still.
 
-**A grade is one LUT kuma computes.** The `grade` effect holds a colour grade — a camera log
-to convert (`kuma_core::camera`: a `logs/<id>.json` file with the maker's curve and gamut, or
-the maker's LUT, found in the libraries and the project's own `logs/` like fonts; tone
-mapped to SDR) or an input
-LUT, white balance, exposure, lift/gamma/gain wheels, contrast, tonal ranges, curves (tone,
+**A grade is one LUT kuma computes.** The `grade` effect holds a colour grade — an input
+LUT, white balance, exposure, lift, gamma and gain, contrast, tonal ranges, curves (tone,
 per channel, and against hue, luma and saturation), saturation, vibrance and a
 look LUT — and `kuma_core::grade` says what each does to a colour, in that order. The
 compiler samples the whole grade on a 33³ grid, writes it as one `.cube` under the cache
@@ -787,25 +725,10 @@ tint, exposure) compile to a moving gain per channel between its input conversio
 rest of it, each a LUT; anything else that changes over time is a split. The editor shows its fields in the order the
 colour goes through them; the live overlay preview approximates only its exposure,
 contrast and saturation. LUT files are `.cube` (1D or 3D, any domain) under the project.
-A grade's **Match** row sets its white balance and exposure by measuring: put the playhead on
-the clip, press **Neutral…** and drag over something white or grey in life, or **Set
-reference…** on the shot the others should look like and then **Match…** on each other
-clip, dragging over the same thing (a face, a wall). Each runs `measure_color` and writes the
-result as one undoable edit; the rest of the grade is kept. With several clips selected and a
-reference set, **Match N selected** (or ⌘K *Match Selected Clips to the Colour Reference*)
-matches them all at the reference's region, for shots framed alike, as one edit. **Copying
+**Copying
 an effect**: the copy button in an effect's head, then **Ctrl + Alt + V** (⌘K *Paste Effects
 onto Selected Clips*) puts it on every selected clip that can take it, as one edit — replacing
-the clip's own effect of that kind, since a clip has one of each, and adding it otherwise. **The grade shows while you drag**:
-every grade control previews on the frame at the playhead before it commits, and **Before**,
-held, shows the clip without its grade (`gradepreview.ts`). The frame without the grade is
-the daemon's render of a version of the document (`sample` with `version`), and the grade is
-the daemon's own maths as a 33³ table (`POST /api/grade/table`) applied with WebGL, so what
-you see while dragging is what renders; it covers the frame, which is exact for a clip that
-fills it, and the render replaces it as soon as the engine shows the edit. **Scopes** (`s`,
-on the rail): waveform, RGB parade, vectorscope with the bars' targets and the skin line, and
-histogram, of what the preview shows — the grade being dragged while it is (`panels/scopes.ts`,
-counted by `scopes.ts` from the frame at 320 px wide, at most once an animation frame).
+the clip's own effect of that kind, since a clip has one of each, and adding it otherwise.
 
 A clip that reads past the end of its source is padded with nothing for the frames the
 source lacks, which show the tracks below and are silent. MLT would otherwise cut the
@@ -836,7 +759,7 @@ drawn on a canvas with `_vendor/kuma-canvas.js` and Rough.js),
 transcripts share one copy of it). Contract: `library/blueprints/CLAUDE.md`.
 
 **A file replaced on disk** keeps the duration, size and kind it was probed with until a
-right-click on its bin row, **Reload from file** (or `kuma reprobe`, or `reprobe_media`), reads it
+right-click on its bin row, **Reload from file** (or `kuma reprobe`), reads it
 again: one undoable edit, and a toast says what changed.
 
 **Titles** are made from the bin, the way Kdenlive's *Add Title Clip* is: **+ New** (or a
@@ -956,7 +879,7 @@ and the values live with the rest of the project's decisions.
   takes `ggml-large-v3-turbo-q5_0.bin`).
 - **`.kuma/` keeps growing** — superseded bakes, sampled frames and the LUTs of grades
   since changed (about 1 MB each) are never deleted on their own. `kuma cache prune` (or
-  the job queue's button, or `prune_cache`) removes what the project no longer uses;
+  the job queue's button) removes what the project no longer uses;
   `--all` empties bakes and frames, and keeps the LUTs of the project's grades.
 - **Bakes or renders load the machine, or you want them faster** — overlay clips bake side
   by side, each in its own hyperframes process with its own Chrome (about 250 MB).

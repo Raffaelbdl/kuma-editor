@@ -15,19 +15,17 @@ crates/kuma-core      project model (seconds, exclusive ends, rational fps), sch
 crates/kuma-mlt       JSON → MLT XML compiler (the only place MLT's rules live), melt driver, presets
 crates/kuma-overlay   hyperframes bake driver, content-hash cache, ffprobe helpers
 crates/kuma-daemon    HTTP/WS API, undo, jobs, overlay live-preview routes, preview engine transport;
-                      the agent's activity, the history and markers' answers (session state, `activity.rs`/`history.rs`/`markers.rs`)
+                      the history and markers' answers (session state, `history.rs`/`markers.rs`)
 crates/kuma-mcp       rmcp stdio MCP server proxying the daemon
 crates/kuma-cli       `kuma` binary: serve | mcp | render | bake | sample | lint | design-system | library | …
 engine/               C++ libmlt++ preview engine (JPEG over stdout, SDL2-paced audio)
-ui/                   Vite + TypeScript editor (no framework); den/power modes over one set of panels
-                      (`panelhost.ts`), power's dock a tree of splits and tab groups (`dock.ts`)
+ui/                   Vite + TypeScript editor (no framework); panels docked round the frame
+                      (`panelhost.ts`), the dock a tree of splits and tab groups (`dock.ts`)
 app/                  Electron shell: project launcher, windows, daemon lifecycle
 library/blueprints/   starter blueprints (folder = blueprint) + `_vendor/{gsap.min.js,kuma.js,kuma-motion.js,kuma-canvas.js,rough.min.js,kuma.css}`
 library/presets/      starter effect presets (typed params + `$expr` substitution)
 library/design-systems/ design systems (`DESIGN.md` + `tokens.css`) copied into a project; none ship yet
 library/fonts/        starter font families (open licences) that `font` vars name
-library/logs/         starter camera logs (`<id>.json`: the maker's curve and gamut, or their LUT)
-                      that a grade's `log` names
 library/skills/       the agent skill (`kuma-video`) that `kuma init` / `kuma mcp-config` write into a
                       project's `.claude/skills/`; embedded by `crates/kuma-cli/src/skill.rs`, whose
                       `FILES` must list every file (a test checks)
@@ -37,7 +35,7 @@ Blueprints, presets and fonts are user assets, not code: at runtime kuma reads
 `$XDG_DATA_HOME/kuma` (default `~/.local/share/kuma`), the libraries the open project names
 (`Project::libraries`; no other project sees them), and every directory in `KUMA_LIBRARY`,
 later wins; presets also come from the project's own `presets/`, and
-fonts and camera logs from the project's own `fonts/` and `logs/`, which win over every library.
+fonts from the project's own `fonts/`, which wins over every library.
 Blueprints never come from a project. `library/` is only the starter set that
 `kuma library` installs; until the user library has blueprints, and when `KUMA_LIBRARY` is
 unset, every daemon reads it in place (`library_dirs`; the desktop shell only reports it).
@@ -182,25 +180,23 @@ before checking a UI change by eye: it lists the traps (stale `ui/dist`, leftove
   note the converse, which is easy to miss because it fails silently: Electron does not
   implement `prompt`, `alert` or `confirm`, so UI code that calls them works in a browser
   and throws in the app. Ask for text with `askText` in `ui/src/modal.ts`.
-- **A panel is one module in any container** (`ui/src/panelhost.ts`): a tab in power's dock
-  (`dock.ts`: splits and tab groups round the frame, rearranged by dragging a tab once the rail's
-  padlock lets panels move — locked by default), floating,
-  or a window of its own (`?panel=<id>`), and the panel never knows which. The frame is the
-  dock's one leaf that is not a panel; it is never re-parented except by a drop that moves
-  it (that reloads its overlay iframes), and den lifts it with CSS rather than moving it.
-  The dock, summoned panels and where they float are view state in `localStorage`; a panel's
-  window is the same page, kept in step by `viewsync.ts` (view state only — the document
-  comes from the daemon in every window). The letters `B I T A H M R` and `P` are commands,
-  so ⌘K, the rail, den's keys and the shell's menus all reach a panel the same way.
-- **What the agent did is the daemon's, never a client's model**: tool calls reach the UI as
-  `/api/activity` — a call that starts a job is that job's record, opened and closed by the
-  daemon with the job; every job says who asked (`asked_by`, read off its request's `origin`
-  as an edit's author is), and only an agent's opens a record; any other call the MCP server
-  reports once it has ended, and a report may never slow or fail a tool —
-  steps and refused patches as `/api/history`, markers and their answers as `/api/markers`.
+- **A panel is one module and never knows where it is** (`ui/src/panelhost.ts`): it draws into
+  an element of its own, and the dock (`dock.ts`: splits and tab groups round the frame,
+  rearranged by dragging a tab once the rail's padlock lets panels move — locked by default)
+  puts that element somewhere. The frame is the dock's one leaf that is not a panel; it is
+  never re-parented except by a drop that moves it (that reloads its overlay iframes). The
+  arrangement is view state in `localStorage`. The letters `B I T H M R` and `P` are commands,
+  so ⌘K, the rail and the shell's menus all reach a panel the same way.
+- **Who did what is the daemon's, never a client's model**: steps and refused patches as
+  `/api/history`, markers and their answers as `/api/markers`, and every job says who asked
+  (`asked_by`, read off its request's `origin` as an edit's author is).
   All session state: none of it is in the project file, and a marker's done-ness never edits
   it (it is kept beside it, `.kuma/answers/`, so a restart keeps it). Who left a marker is in the document (`origin`), and the daemon stamps it as the edit
   that added it lands — never a client — so the agent's own markers are not read back to it
   as requests.
+- **A feature earns its place by being used.** The December 2026 trim (`docs/decisions.md`)
+  removed what no session had called and an agent can do from its shell. Before adding a tool, a
+  panel or a grade widget, say what the agent cannot already do with `ffmpeg`, a script or
+  `apply_edits`.
 - Do not add a dependency on `mlt-sys`, `ffmpeg-next` or `wgpu` without a reason written
   in `docs/manual.md`; the PoC deliberately uses `melt`/`ffmpeg` as subprocesses.

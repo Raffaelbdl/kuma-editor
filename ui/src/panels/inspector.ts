@@ -945,13 +945,9 @@ export class Inspector {
       const anim = ANIMATABLE[e.type] ? owner.anim(ei) : null;
       const animatable = (key: string) => !!anim && anim.fields.includes(key);
       const timed = (key: string) => animatable(key) && anim!.animated;
-      // Auto-key: with it on, a change to any animatable parameter is a key at the
-      // playhead, whether or not the effect had keys — Godot's record button. Read when
-      // the write happens, not when the row is built, so the toggle needs no re-render.
-      const recording = (key: string) => store.state.autoKey && animatable(key) && anim!.inside;
       const ctx: PropCtx = {
         read: (key) => (animatable(key) ? anim!.at(key) : cur(key)),
-        write: (key, v) => (timed(key) || recording(key) ? anim!.setAt(key, Number(v)) : set(key, v)),
+        write: (key, v) => (timed(key) ? anim!.setAt(key, Number(v)) : set(key, v)),
         // A keyed field follows the playhead: one subscription per effect updates the
         // values in place, because re-rendering this panel 25 times a second is what
         // `store.select` exists to prevent.

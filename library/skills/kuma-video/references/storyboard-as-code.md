@@ -90,7 +90,7 @@ of your own; the traps are all in this one already.
   probed one. Add media with `add_media` once; the script then only names the entry.
 - **Entries the script does not write are removed**, and `removed` names them. `keep`
   leaves them: use it while a person, or another script, also adds entries. With it,
-  `unused_entries` lists what no clip places, and what is placed only where the master
+  `kuma unused` lists what no clip places, and what is placed only where the master
   never reaches.
 - **Apply again after a build: 0 ops** (`applied: false`) means the script and the project
   agree. A refused plan changes nothing and lists the validator's issues.

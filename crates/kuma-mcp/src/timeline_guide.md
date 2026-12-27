@@ -19,7 +19,7 @@ configured overlays (`{"source": {"overlay": "overlays/<name>", "vars": {…}}}`
 overlay's text edits its bin entry and every placement follows; to vary the text, add a second entry.
 Add media with `add_media` rather than by hand: `paths` (or a folder, whose media files it adds and
 whose other files it lists as `skipped`) is one edit, with ids minted from the file names. A file
-replaced on disk keeps its old `meta` until `reprobe_media` reads it again. `unused_entries` lists what
+replaced on disk keeps its old `meta` until `kuma reprobe` reads it again. `kuma unused` lists what
 no clip places, or what only sequences the master never reaches place; removing them is your patch.
 A picture with transparency (`meta.alpha`) shows what is below it, and the master's black where
 nothing is: a drawing made for a white page needs a white colour entry under it. An SVG is refused:
@@ -138,7 +138,7 @@ injected at runtime — a design system is a document, and applying it is your e
 When the user names a library to use ("use `/path/to/house-style`"), set it up before the first
 edit: `add_library`, read every file in the `docs` it returns, `apply_design_system` with its
 design system, then build from its blueprints and effect presets (`list_blueprints` and
-`list_effect_presets` name each one's library; `remove_library` undoes it).
+`list_effect_presets` name each one's library; taking it out of `/libraries` undoes it).
 
 An overlay entry names a folder in the project (`overlays/<name>/`: `index.html` +
 `overlay.json`) plus its `vars`; entries may share a folder. To make one: `new_overlay`, edit,
@@ -242,8 +242,6 @@ What the sections above do not say.
 
 - `add_media`: a named file that cannot be added (missing, unreadable, an SVG) refuses the whole
   call; `id` names the entry when adding one file; an overlay folder of the project is imported.
-- `reprobe_media` answers `changed` (per entry, each field `from`/`to`), `unchanged` and `failed`;
-  a kind change that breaks a placement (an `in` on what is now a still) is refused whole.
 - `transcribe` and `sync_audio` take no `base_revision`: they measure for minutes, and their patch
   is composed against the project as it is when it lands.
 - `sync_audio`: `confidence` is typically 2.5 or more; each pair answers `offset` (seconds into the

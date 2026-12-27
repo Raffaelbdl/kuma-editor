@@ -55,9 +55,6 @@ export interface State {
   /** Effects copied off a clip, to paste onto others — a grade matched on one shot, onto
    *  the rest. View state, like the clip clipboard. */
   effectClipboard: Effect[] | null;
-  /** Record mode: while on, changing an animatable parameter writes a key at the playhead
-   *  instead of the static value. View state — it is about how the next edit is made. */
-  autoKey: boolean;
   /** An asked-for preview reload is in flight: it can bake, which takes seconds. */
   reloading: boolean;
   playhead: number;
@@ -88,7 +85,7 @@ export interface State {
 type Listener = (s: State) => void;
 
 class Store {
-  state: State = { project: null, blueprints: [], libraries: [], manifests: {}, fonts: [], previewStamp: 0, sequence: "", selection: null, track: null, clipboard: null, effectClipboard: null, autoKey: false, reloading: false, playhead: 0, playing: false, starting: "", zoom: 60, tab: SEQUENCE_TAB, sequences: [], entries: [], connected: false, jobs: {}, history: [], markerList: [] };
+  state: State = { project: null, blueprints: [], libraries: [], manifests: {}, fonts: [], previewStamp: 0, sequence: "", selection: null, track: null, clipboard: null, effectClipboard: null, reloading: false, playhead: 0, playing: false, starting: "", zoom: 60, tab: SEQUENCE_TAB, sequences: [], entries: [], connected: false, jobs: {}, history: [], markerList: [] };
   private listeners = new Set<Listener>();
   private refreshing: Promise<void> | null = null;
   private refreshAgain = false;

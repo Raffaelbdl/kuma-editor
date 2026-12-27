@@ -30,7 +30,6 @@
   --color-clip: #555;
   --sel: #ffd166;
   --danger: #e5484d;
-  --rec: #b3261e;
   /* The brightest thing on screen: a keyframe under the pointer. */
   --hot: #fff;
   /* Alpha's checkerboard — what a video would show through. */
@@ -46,11 +45,7 @@
   --axis-y: #59c07a;
   --axis-z: #5b8dd9;
   --axis-w: #d2a24c;
-  /* The neon a theme can put on the playhead and the primary button. Off here: this
-     palette is flat by design, and a glow would be the one thing shouting in it. */
-  --glow: none;
-  /* The stage is the darkest thing on
-     screen, the bars a step above the app, and lines come in two weights. */
+  /* The stage is the darkest thing on screen, the bars a step above the app, and lines come in two weights. */
   --bg-stage: #0c1018;
   --bg-bar: #151b27;
   --line-2: #222a39;
@@ -58,9 +53,9 @@
      there to be skipped (a ruler's numbers, a disabled row). */
   --fg-body: #c4c8d2;
   --fg-3: #66718a;
-  /* The accent as text on the dark: a revision number, an agent's state. */
+  /* The accent as text on the dark: a revision number, a note of the agent's. */
   --accent-text: #ff7a3d;
   --ok: #3f8a5c;
-  /* What floats: panels summoned over the frame, and the shadow that lifts them off it. */
+  /* What floats: the palette, a dragged tab, and the shadow that lifts them off the page. */
   --float-shadow: 0 14px 40px rgba(0, 0, 0, 0.6);
 }

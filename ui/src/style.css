@@ -378,14 +378,12 @@ button.tool:hover { color: var(--fg); }
 .clip .kf { position: absolute; top: 1px; width: 7px; height: 7px; margin-left: -3.5px; background: var(--sel); transform: rotate(45deg); pointer-events: auto; cursor: ew-resize; }
 .clip .kf:hover { background: var(--hot); }
 .clip .kf-lane.volume .kf { background: var(--fg); }
-/* Record mode (R): the top edge of the panel the recording edits are made in is red. */
-body.autokey #inspector { box-shadow: inset 0 3px 0 var(--rec); }
 /* A marker *at* a moment is centred on it — a 2px line straddles the position, a diamond's
    middle is the position — so the playhead and a keyframe at the same instant land on the
    same pixel. Every line and dot below follows it; they disagreed by half a pixel to a
    pixel and a half before, each for its own accidental reason, which reads as "not quite
    aligned" and is hard to name. */
-.tl-playhead { position: absolute; top: 0; bottom: 0; left: 0; width: 0; margin-left: -1px; will-change: transform; border-left: 2px solid var(--accent); box-shadow: var(--glow); z-index: 4; pointer-events: none; }
+.tl-playhead { position: absolute; top: 0; bottom: 0; left: 0; width: 0; margin-left: -1px; will-change: transform; border-left: 2px solid var(--accent); z-index: 4; pointer-events: none; }
 /* A square head, 10×10, as the design's. */
 .tl-playhead::before { content: ""; position: absolute; top: 0; left: -6px; width: 10px; height: 10px; background: var(--accent); }
 .tl-marker, .tl-marker-flag { --c: var(--sel); }

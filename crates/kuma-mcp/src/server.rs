@@ -347,8 +347,7 @@ pub struct ListBlueprints {
 
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
 pub struct LibraryArg {
-    /// The library's folder: absolute, or relative to the project. To remove, also the name
-    /// the project gives it (as `get_project` lists it in `libraries`).
+    /// The library's folder: absolute, or relative to the project.
     pub path: String,
 }
 
@@ -479,13 +478,6 @@ pub struct Rect {
     pub y: u32,
     pub w: u32,
     pub h: u32,
-}
-
-#[derive(Debug, Deserialize, schemars::JsonSchema)]
-pub struct PruneCache {
-    /// Delete every bake and sampled frame, not only unused ones. Only when the user asks.
-    #[serde(default)]
-    pub all: bool,
 }
 
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
@@ -682,15 +674,6 @@ pub struct AddMedia {
 }
 
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
-pub struct ReprobeMedia {
-    /// Bin ids of the media entries to probe again. Left out: every media file entry.
-    #[serde(default)]
-    pub bins: Option<Vec<String>>,
-    #[serde(default)]
-    pub base_revision: Option<u64>,
-}
-
-#[derive(Debug, Deserialize, schemars::JsonSchema)]
 pub struct Transcribe {
     /// Bin id of the media entry (video or audio) to transcribe: the result is added to the bin, unplaced.
     #[serde(default)]
@@ -836,12 +819,6 @@ impl KumaServer {
         self.post("/api/libraries", &json!({ "path": p.path, "origin": "mcp: add library" })).await
     }
 
-    #[tool(description = "Stop using one of this project's libraries, as one edit. Its folder is left as it is, and so are the overlays already copied from it — though one reading its `_vendor/` helpers or fonts needs it, which `check_overlay` and `validate_project` then report. The user's own library and KUMA_LIBRARY's are not a project's to remove.")]
-    async fn remove_library(&self, Parameters(p): Parameters<LibraryArg>) -> Result<CallToolResult, McpError> {
-        let out = self.client.post("/api/libraries/remove", &json!({ "path": p.path, "origin": "mcp: remove library" })).await.map_err(err)?;
-        Ok(ok_json(&json!({ "revision": out["revision"] })))
-    }
-
     #[tool(description = "Copy a design system into the project's `design-system/`, where you read it from: `DESIGN.md` says how the videos look and move, `tokens.css` holds the `:root` block overlays copy. Nothing applies it for you — it is a document, and following it is your edits to overlays and vars. Refused over the one the project carries unless `force`. Not an edit of the document.")]
     async fn apply_design_system(&self, Parameters(p): Parameters<ApplyDesignSystem>) -> Result<CallToolResult, McpError> {
         self.post(&format!("/api/design-systems/{}", p.id), &json!({ "force": p.force })).await
@@ -890,16 +867,6 @@ impl KumaServer {
         }
         let body = json!({ "path": p.path, "paths": p.paths.unwrap_or_default(), "recursive": p.recursive.unwrap_or(false), "id": p.id, "parent": p.parent, "base_revision": p.base_revision, "origin": "mcp: add media" });
         self.post("/api/bin", &body).await
-    }
-
-    #[tool(description = "Read media entries' files again (`bins`, or every one) after a file was replaced on disk, and write what changed (`meta`, `kind`) as one undoable edit; nothing changed, nothing written. More in `timeline_guide`.")]
-    async fn reprobe_media(&self, Parameters(p): Parameters<ReprobeMedia>) -> Result<CallToolResult, McpError> {
-        self.post("/api/bin/reprobe", &json!({ "bins": p.bins, "base_revision": p.base_revision, "origin": "mcp: reprobe media" })).await
-    }
-
-    #[tool(description = "List bin entries the video does not use: `unplaced` (no clip anywhere places them) and `unreached` (placed only in sequences the master never reaches, with `placed_in`). Folders, the master and entries something is listed under (`parent`) are never listed, so removing every listed entry (with `apply_edits`) leaves the bin valid. Reads only.")]
-    async fn unused_entries(&self) -> Result<CallToolResult, McpError> {
-        self.get("/api/bin/unused").await
     }
 
     #[tool(description = "Transcribe a media entry's audio with a local whisper.cpp model into `subtitles` overlay entries listed under it: cues in source seconds, an entry per stretch of about `split` s, cue edges on the pauses. `clip` also places them over that clip; `bin` makes the entries alone. Takes no base_revision. One runs at a time, the rest wait `queued`. More in `timeline_guide`.")]
@@ -1058,11 +1025,6 @@ impl KumaServer {
     async fn normalize_audio(&self, Parameters(p): Parameters<NormalizeAudio>, ctx: RequestContext<RoleServer>) -> Result<CallToolResult, McpError> {
         let body = json!({ "bin": p.bin, "target": p.target });
         self.job("/api/audio/normalize", body, Duration::from_secs(p.wait_seconds.unwrap_or(600)), &ctx).await
-    }
-
-    #[tool(description = "Delete what the project's `.kuma/` cache no longer uses: superseded bakes, sampled frames, thumbnails of removed entries. sample_frames leaves PNGs behind, so prune after a long session. Returns what was freed and what is left.")]
-    async fn prune_cache(&self, Parameters(p): Parameters<PruneCache>, ctx: RequestContext<RoleServer>) -> Result<CallToolResult, McpError> {
-        self.job("/api/cache/prune", json!({ "all": p.all }), Duration::from_secs(3600), &ctx).await
     }
 
     #[tool(description = "A background job's state (queued, running, done, failed, cancelled), percent, message and result; with `wait_seconds`, waits up to that long. Without `id`, lists the jobs and who asked for each (`asked_by.author`: `agent` is you). More in `timeline_guide`.")]

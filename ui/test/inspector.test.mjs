@@ -166,25 +166,6 @@ describe("the inspector's property fields", { skip: why ? `skipping: ${why}` : f
     await effectIs("x", was);
   });
 
-  it("records a key instead of a value while auto-key is on", async () => {
-    // Shift+R toggles it: R is the render queue's letter now.
-    const REC = `window.dispatchEvent(new KeyboardEvent("keydown", { key: "R", shiftKey: true, bubbles: true }))`;
-    await page.eval(REC);
-    await page.until(`document.body.classList.contains("autokey")`);
-    // Two seconds in on an effect that has no keys: the edit becomes its first key, a
-    // full sample of what the effect did there, with the one value changed — and the
-    // static fields are left exactly as they were.
-    await page.eval(`(() => { const tl = document.querySelector(".tl"), ruler = document.querySelector(".tl-ruler"); const r = tl.getBoundingClientRect();
-      ruler.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true, clientX: r.left + 150 + 2 * 60, clientY: r.top + 2 })); window.dispatchEvent(new PointerEvent("pointerup", { bubbles: true })); return true; })()`);
-    await page.until(`document.querySelector("#transport .time").textContent.startsWith("00:02")`);
-    await page.eval(`(() => { const i = document.querySelector(".effect .num.axis-x input"); i.value = "33"; i.dispatchEvent(new Event("change", { bubbles: true })); return true; })()`);
-    await page.until(`${EFFECT}.then(e => e.keyframes.length === 1)`);
-    assert.deepEqual(await page.eval(`${EFFECT}.then(e => [e.keyframes, e.x])`), [[{ t: 2, x: 33, y: -42.5, scale: 0.01, rotation: 0, opacity: 1 }], -150]);
-    await settled();
-    await page.eval(REC);
-    await page.until(`!document.body.classList.contains("autokey")`);
-  });
-
   it("folds an effect away, and keeps it folded while you are on that clip", async () => {
     const box = `document.querySelector(".effect")`;
     const disclose = `${box}.querySelector(".disclose")`;
@@ -194,9 +175,11 @@ describe("the inspector's property fields", { skip: why ? `skipping: ${why}` : f
     // Open until asked otherwise: a panel that says what it has beats three boxes to open.
     assert.equal(await page.eval(shows(".effect .effect-body")), true);
     assert.equal(await page.eval(`${disclose}.getAttribute("aria-expanded")`), "true");
-    // The case above left a key on it, and a head that can fold must say so — the strip
-    // that would otherwise tell you goes away with the body. The diamond there is filled.
-    assert.equal(await page.eval(`!!${box}.querySelector(".head .kf-toggle.on")`), true);
+    // Keyed first, because a head that can fold must say so: the strip that would otherwise
+    // tell you goes away with the body. The diamond there is filled.
+    await page.eval(`${box}.querySelector(".head .kf-toggle").click()`);
+    await page.until(`!!${box}?.querySelector(".head .kf-toggle.on")`);
+    await settled();
 
     const before = await page.eval(REVISION);
     await page.eval(`${disclose}.click()`);

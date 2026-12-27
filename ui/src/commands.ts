@@ -76,7 +76,6 @@ export const Cmd = {
   seekEdge: "timeline.seek-edge",
   deleteClip: "timeline.delete-clip",
   addMarker: "markers.add",
-  autoKey: "timeline.auto-key",
   shortcuts: "help.shortcuts",
   group: "timeline.group",
   ungroup: "timeline.ungroup",

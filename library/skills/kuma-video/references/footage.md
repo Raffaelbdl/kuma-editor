@@ -8,7 +8,7 @@ is also what makes it cheap: nothing is baked.
 - `add_media` with `paths` or a folder adds them in one edit and says what it skipped
   (`add_media` with `dry_run` first to see a file's length, size, rate and audio). Keep originals under
   `media/` and never overwrite one a render or the preview is reading: write a new name and
-  add that. If a file was replaced anyway, `reprobe_media` reads it again.
+  add that. If a file was replaced anyway, `kuma reprobe` reads it again.
 - SVG is refused: rasterise it first (`rsvg-convert`, or ffmpeg where it has librsvg).
 - One entry per source, placed as many times as it is cut. A clip is a placement: `in` is
   where it reads from in the source, `start`/`end` where it sits on the timeline.
@@ -73,10 +73,10 @@ is also what makes it cheap: nothing is baked.
   clip with its transform in a sequence, and the crop on the clip placing it.
 - `grade` to match clips shot in different light, and to give a video one look. Fix before
   you style: white balance (`temperature`, `tint`) and `exposure` first, so skin and greys
-  look right shot to shot; then the wheels — `lift` for the shadows, `gain` for the
+  look right shot to shot; then `lift` for the shadows, `gain` for the
   highlights, `gamma` for the middle, as `{r, g, b}` (warm shadows: `lift {r: 0.02, b: -0.02}`)
   — and `contrast`, a gentle S `curve` (`[[0.25, 0.22], [0.75, 0.8]]`) or `saturation` last.
-  Small numbers: 0.05 on a wheel is already visible. To recover a part of the range rather
+  Small numbers: 0.05 of `lift` is already visible. To recover a part of the range rather
   than the whole: `shadows: 0.15` opens dark faces, `highlights: -0.2` brings a bright sky
   back, `blacks`/`whites` set the ends. `vibrance` (0.2) livens dull colours without pushing
   skin; for one colour only, the hue curves — `hue_sat: [[0.6, -0.4]]` greys that hue,

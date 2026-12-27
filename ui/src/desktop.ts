@@ -24,7 +24,7 @@ export interface DesktopBridge {
   /** Top-level application-menu names, for the window's own title bar. */
   menuLabels(): Promise<string[]>;
   /** Drop the real submenu under `label`, at viewport coordinates. Resolves when it closes. */
-  popupMenu(label: string, x: number, y: number): Promise<boolean>;
+  popupMenu(label: string, x: number, y: number): Promise<void>;
   onMenuChanged(fn: (labels: string[]) => void): () => void;
   windowControl(action: "minimize" | "maximize" | "close"): Promise<{ maximized: boolean } | null>;
   windowState(): Promise<{ maximized: boolean; fullScreen: boolean }>;

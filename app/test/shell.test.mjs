@@ -128,6 +128,18 @@ describe("the shell", { skip }, () => {
     await until("the launcher", () => run(`visible().join() === "kuma"`));
   });
 
+  it("holds a title-bar menu open until it closes", async () => {
+    const { run } = await start(write("menu.kuma.json", '{"master":"main","bin":{}}'));
+    await until("the editor", () => run(`visible().includes("menu — kuma")`));
+    const held = () => run(`page("menu — kuma", "globalThis.held")`);
+    await run(`page("menu — kuma", "globalThis.held = true; void kumaApp.popupMenu('File', 10, 10).then(() => { held = false; })")`);
+    await until("the menu", () => run(`!!menu`));
+    await new Promise((r) => setTimeout(r, 300));
+    assert.equal(await held(), true);
+    await run(`menu.closePopup()`);
+    await until("the menu closes", async () => !(await held()));
+  });
+
   it("opens one window for a project under two paths", async () => {
     const file = write("real.kuma.json", '{"master":"main","bin":{}}');
     const link = path.join(tmp, "link.kuma.json");

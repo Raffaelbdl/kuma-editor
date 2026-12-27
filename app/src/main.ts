@@ -502,13 +502,13 @@ function wireIpc() {
     return topLevelLabels();
   });
 
-  /** Drop one native submenu under its title-bar button. */
+  /** Drop one native submenu under its title-bar button, until it closes. */
   ipcMain.handle("menu:popup", (e, label: string, x: number, y: number) => {
     const { win } = editorOf(e);
     const entry = menuTemplate.find((t) => t.label === label);
-    if (!entry || !Array.isArray(entry.submenu)) return false;
-    Menu.buildFromTemplate(entry.submenu).popup({ window: win, x: Math.round(x), y: Math.round(y) });
-    return true;
+    if (!entry || !Array.isArray(entry.submenu)) return;
+    const menu = Menu.buildFromTemplate(entry.submenu);
+    return new Promise<void>((resolve) => menu.popup({ window: win, x: Math.round(x), y: Math.round(y), callback: resolve }));
   });
 
   ipcMain.handle("window:control", (e, action: string) => {

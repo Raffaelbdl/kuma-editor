@@ -224,7 +224,7 @@ fn job_summaries(all: &[Value]) -> Value {
 /// A job as a tool returns it, with how to keep waiting when it has not finished.
 fn resumable(mut j: Value) -> Value {
     if let (false, Some(id)) = (client::is_final(&j), j["id"].as_u64()) {
-        j["next"] = json!(format!("still {}: call job_status with id {id} and wait_seconds (up to about 100) to keep waiting; for a long one (a render, a transcription) run `kuma wait {id}` as a background shell command instead, which ends when the job does; or cancel_job", j["state"].as_str().unwrap_or("running")));
+        j["next"] = json!(format!("still {}: call job_status with id {id} and wait_seconds (up to about 100) to keep waiting; for a long one (a render, a transcription) run `kuma -p <project file> wait {id}` as a background shell command instead, which ends when the job does; or cancel_job", j["state"].as_str().unwrap_or("running")));
     }
     j
 }
@@ -682,8 +682,8 @@ pub struct Transcribe {
     /// Bin id for the subtitles entry (several pieces are `<id>-1`, `<id>-2`…). Defaults to `<bin>-subs`.
     #[serde(default)]
     pub id: Option<String>,
-    /// Overwrite the transcript of an entry that already exists (keeping its styling and
-    /// its placement) instead of failing. Re-running otherwise refuses.
+    /// Overwrite the transcript that is there (`id`, else `<bin>-subs`), keeping its styling
+    /// and placement. Otherwise a second run adds another entry, or refuses an `id` that is taken.
     #[serde(default)]
     pub replace: Option<bool>,
     /// ISO 639-1 language code, or `auto` (default).
@@ -1187,6 +1187,7 @@ mod tests {
     fn an_unfinished_job_says_how_to_resume() {
         let running = resumable(json!({ "id": 3, "state": "queued" }));
         assert!(running["next"].as_str().unwrap().contains("job_status with id 3"), "{running}");
+        assert!(running["next"].as_str().unwrap().contains("kuma -p <project file> wait 3"), "without its project, kuma opens another: {running}");
         assert!(resumable(json!({ "id": 3, "state": "done" })).get("next").is_none());
     }
 

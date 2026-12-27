@@ -7,7 +7,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 
-import { driver, missing, selectClip, settled, startDaemon } from "./harness.mjs";
+import { REPO, driver, missing, selectClip, settled, startDaemon } from "./harness.mjs";
 
 const why = missing();
 
@@ -224,5 +224,35 @@ describe("a grade on the source: every placement's", { skip: why ? `skipping: ${
     await page.until(`!!document.querySelector('#inspector [data-prop="where"]')`);
     assert.match(await page.eval(`document.querySelector('#inspector [data-prop="where"]').textContent`), /a shape goes on a clip's own grade/);
     assert.equal(await page.eval(`!!document.querySelector('#inspector .kf-toggle')`), false, "an entry's grade holds still");
+  });
+});
+
+describe("adding several fonts at once", { skip: why ? `skipping: ${why}` : false }, () => {
+  let tmp, daemon, page;
+
+  before(async () => {
+    tmp = fs.mkdtempSync(path.join(os.tmpdir(), "kuma-fonts-"));
+    const projectFile = path.join(tmp, "fonts.kuma.json");
+    fs.writeFileSync(projectFile, PROJECT);
+    daemon = await startDaemon(projectFile, path.join(tmp, "library"));
+    page = await driver(daemon.url);
+    await page.until(`!!document.querySelector("#rail .rail-key")`);
+  });
+
+  after(() => {
+    page?.close();
+    daemon?.proc.kill("SIGTERM");
+    if (tmp) fs.rmSync(tmp, { recursive: true, force: true });
+  });
+
+  it("adds every file picked", async () => {
+    const files = ["Anton/Anton-Regular.ttf", "Bebas Neue/BebasNeue-Regular.ttf"].map((f) => path.join(REPO, "library/fonts", f));
+    await page.eval(`window.kumaApp = { pickFonts: async () => ${JSON.stringify(files)} }; document.querySelector('#rail .rail-key[data-panel="fonts"]').click()`);
+    await page.eval(`document.querySelector('button[title^="Add font files to this project"]').click()`);
+    await page.until(`document.querySelector("dialog.modal h3")?.textContent === "Add 2 fonts"`);
+    await page.eval(`document.querySelector("dialog.modal form").requestSubmit()`);
+    await page.until(`[...document.querySelectorAll(".toast")].some(t => t.textContent.startsWith("Added"))`);
+    const project = `fetch("/api/fonts").then(r => r.json()).then(fs => fs.filter(f => f.origin === "project").map(f => f.name).sort())`;
+    assert.deepEqual(await page.eval(project), ["Anton", "Bebas Neue"]);
   });
 });

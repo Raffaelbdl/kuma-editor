@@ -1181,7 +1181,8 @@ export async function addFonts(use: (family: string) => void = () => {}): Promis
   let first: string | undefined;
   for (const p of paths) {
     try {
-      first ??= (await api.addFont(p, where.value === "shared")).family;
+      const { family } = await api.addFont(p, where.value === "shared");
+      first ??= family;
     } catch (e) {
       toast(`${p}: ${(e as Error).message}`, "err", 8000);
     }

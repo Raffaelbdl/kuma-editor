@@ -11,6 +11,7 @@ kuma-mlt.workspace = true
 kuma-overlay.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+schemars.workspace = true
 json-patch.workspace = true
 anyhow.workspace = true
 tokio.workspace = true

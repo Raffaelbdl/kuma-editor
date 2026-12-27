@@ -16,11 +16,6 @@ pub fn project_text(p: &Project) -> serde_json::Result<String> {
     serde_json::to_string_pretty(p)
 }
 
-/// `text`, a project document of any version, in the form kuma stores it.
-pub fn canonical(text: &str) -> serde_json::Result<String> {
-    project_text(&parse_project(text)?)
-}
-
 /// Bring `v` forward to [`crate::PROJECT_VERSION`]. Every bump so far only added fields that default
 /// to what their absence meant, but one: before 7, an overlay entry named a library template.
 fn upgrade(v: &mut Value) -> Result<(), String> {
@@ -86,23 +81,23 @@ mod tests {
         assert!(e.contains("`tag`") && e.contains("overlays/location-tag"), "{e}");
     }
 
-    /// What a script writes and what kuma stores agree once both are canonical.
+    /// A document is stored without the defaults a script wrote out, and reads back as itself.
     #[test]
-    fn a_canonical_document_is_the_one_kuma_stores() {
+    fn a_stored_document_leaves_out_defaults() {
+        let stored = |text: &str| project_text(&parse_project(text).unwrap()).unwrap();
         let text = V1.replace(
             r#""tracks": []"#,
             r#""tracks": [{ "id": "v1", "kind": "video", "clips": [{ "id": "c1", "bin": "main", "start": 0, "end": 2, "group": "", "effects": [
                 { "type": "transform", "keyframes": [{ "t": 0, "x": 0, "ease": "linear" }, { "t": 1, "x": 10, "ease": "hold" }] }] }] }]"#,
         );
-        let once = canonical(&text).expect("canonical");
+        let once = stored(&text);
         let v: Value = serde_json::from_str(&once).unwrap();
         let keys = v.pointer("/bin/main/source/tracks/0/clips/0/effects/0/keyframes").unwrap();
         assert!(keys[0].get("ease").is_none(), "linear is the default, so it is not stored: {keys}");
         assert_eq!(keys[1]["ease"], "hold");
         assert!(!once.contains("\"group\""), "nor is an empty group: {once}");
         assert_eq!(v["version"], crate::PROJECT_VERSION);
-        assert_eq!(canonical(&once).unwrap(), once, "canonical twice is canonical once");
-        assert_eq!(once, project_text(&parse_project(&text).unwrap()).unwrap(), "what a project file holds");
+        assert_eq!(stored(&once), once);
     }
 
     #[test]

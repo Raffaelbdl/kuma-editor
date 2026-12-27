@@ -23,7 +23,7 @@ npm test                            # Rust, shell and UI; says what skipped
 UPDATE_GOLDEN=1 cargo test -p kuma-mlt    # then read the diff of reference.mlt
 ```
 
-To look at the UI, use `startDaemon` and `driver` from `ui/test/harness.mjs` on a copy of a
+To look at the UI, use `startDaemon`, `openProject` and `driver` from `ui/test/harness.mjs` on a copy of a
 project: every edit is saved. Stop a daemon by PID; `pkill -f` matches its own shell.
 
 ## Rules

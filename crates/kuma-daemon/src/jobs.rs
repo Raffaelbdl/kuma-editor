@@ -9,6 +9,7 @@ use kuma_core::manifest::Region;
 use kuma_core::{BinSource, Issue, Project, Severity};
 use kuma_mlt::{compile, CompileOptions, OverlayBake, RenderJob, UnbakedPolicy};
 use kuma_overlay::{BakeRequest, TranscribeOptions};
+use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use crate::state::{lock, read, AppState, Event};
@@ -387,23 +388,22 @@ fn subtitles_folder(state: &AppState, p: &Project) -> Option<String> {
     found // bound first: the iterator borrows `left_behind`
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Deserialize, Serialize, JsonSchema)]
 pub struct TranscribeRequest {
-    /// The media entry to transcribe. The result is listed under it, unplaced.
+    /// Bin id of the media entry (video or audio) to transcribe: the result is added to the bin, unplaced.
     #[serde(default)]
     pub bin: Option<String>,
-    /// Or a clip playing one: the result is placed over that clip, aligned to it — same start, end
-    /// and speed.
+    /// Or a clip id: transcribe what it plays and place the subtitles over it, aligned. One of the two.
     #[serde(default)]
     pub clip: Option<String>,
-    /// Which entry the transcript is.
+    /// Bin id for the subtitles entry (several pieces are `<id>-1`, `<id>-2`…). Defaults to `<bin>-subs`.
     #[serde(default)]
     pub id: Option<String>,
-    /// Overwrite the transcript that is there: the entry `id` names, or `<bin>-subs`.
+    /// Overwrite the transcript that is there (`id`, else `<bin>-subs`), keeping its styling
+    /// and placement. Otherwise a second run adds another entry, or refuses an `id` that is taken.
     #[serde(default)]
     pub replace: bool,
-    /// Cut the transcript at pauses into entries of about this many seconds, each its own
-    /// `subtitles` entry with its own cues and `offset` (`kuma_overlay::split_at_pauses`).
+    /// Seconds of transcript per entry, cut at pauses (default 60; 0 for one entry). Several pieces are `<id>-1`, `<id>-2`…; refused with `replace`, which defaults it to 0.
     #[serde(default)]
     pub split: Option<f64>,
     #[serde(flatten)]
@@ -946,21 +946,28 @@ pub fn output_stem(project: &Project, sequence: &str) -> String {
     format!("renders/{name}{part}")
 }
 
-#[derive(Debug, Clone, Deserialize, Serialize)]
+#[derive(Debug, Clone, Deserialize, Serialize, JsonSchema)]
 pub struct RenderRequest {
+    /// Export preset id (see `list_export_presets`). Default `youtube-1080p`.
     #[serde(default = "default_preset")]
     pub preset: String,
+    /// Output path, relative to the project directory. Defaults to `renders/<name>-<preset>.<ext>`.
     pub output: Option<PathBuf>,
-    /// Seconds; whole timeline when absent.
+    /// Optional `[start, end]` seconds to render only part of the timeline.
     pub range: Option<(f64, f64)>,
-    /// Sequence to render. The master when absent — rendering a part is the exception.
+    /// Bin id of the sequence to render. The project's `master` when omitted.
     #[serde(default)]
     pub sequence: Option<String>,
-    /// What this render changes of its preset (`kuma_mlt::Tuning`).
+    /// Frames rendered at once (1–64); the machine's default when omitted. The file is the
+    /// same however many; fewer leaves the machine responsive.
     #[serde(default)]
     pub threads: Option<usize>,
+    /// Rate factor within the preset's `quality` (see `list_export_presets`): lower is better and
+    /// larger. The preset's own when omitted.
     #[serde(default)]
     pub quality: Option<u32>,
+    /// One of the preset's `speed.options`: faster is larger at the same quality. The
+    /// preset's own when omitted.
     #[serde(default)]
     pub speed: Option<String>,
 }
@@ -1023,26 +1030,29 @@ pub fn render(state: &AppState, req: &RenderRequest, progress: &dyn Fn(u8, &str)
     Ok(serde_json::json!({ "output": output, "mlt": mlt, "preset": preset.id, "sequence": sequence, "warnings": warnings }))
 }
 
-#[derive(Debug, Clone, Default, Deserialize, Serialize)]
+#[derive(Debug, Clone, Default, Deserialize, Serialize, JsonSchema)]
 pub struct MeasureRequest {
-    /// Sequence to measure. The master when absent.
+    /// Bin id of the sequence to measure. The project's `master` when omitted.
     #[serde(default)]
     pub sequence: Option<String>,
-    /// `[start, end]` seconds of it; all of it when absent.
+    /// Optional `[start, end]` seconds to measure only part of it.
     #[serde(default)]
     pub range: Option<(f64, f64)>,
-    /// Parts to measure one by one.
+    /// Parts to measure one by one, `{start, end, label}` in seconds. By default, every
+    /// clip of the sequence that places another sequence (its chapters).
     #[serde(default)]
     pub sections: Option<Vec<Section>>,
-    /// Track ids to silence for this measurement only. See [`audition`].
+    /// Track ids to silence for this measurement only (the project is not edited).
     #[serde(default)]
     pub mute: Vec<String>,
-    /// Track ids to hear alone, wherever they are nested. See [`audition`].
+    /// Track ids to hear alone, for this measurement only. A track inside a nested sequence
+    /// is heard through the clips that place it; every other track, and every other clip on
+    /// a track on the way, is silenced. Tracks or clips the project mutes stay muted.
     #[serde(default)]
     pub solo: Vec<String>,
 }
 
-#[derive(Debug, Clone, Deserialize, Serialize)]
+#[derive(Debug, Clone, Deserialize, Serialize, JsonSchema)]
 pub struct Section {
     pub start: f64,
     pub end: f64,
@@ -1203,28 +1213,30 @@ pub fn audition(project: &mut Project, root: &str, mute: &[String], solo: &[Stri
 }
 
 /// What to measure of one source, and how finely.
-#[derive(Debug, Clone, Default, Deserialize, Serialize)]
+#[derive(Debug, Clone, Default, Deserialize, Serialize, JsonSchema)]
 pub struct MediaMeasureRequest {
-    /// A media entry of the bin.
+    /// Bin id of a media entry (audio or video) to measure.
     #[serde(default)]
     pub bin: Option<String>,
-    /// Or a file in the project: relative to it, or absolute under it.
+    /// Or a file in the project (relative to it). One of the two.
     #[serde(default)]
     pub path: Option<String>,
-    /// `[start, end]` source seconds; all of it when absent.
+    /// Optional `[start, end]` source seconds to measure only that stretch.
     #[serde(default)]
     pub range: Option<(f64, f64)>,
-    /// The loudness over time: `short_term` (3 s windows, the default), `momentary` (400 ms) or
-    /// `none`.
+    /// Loudness over time: `short_term` (3 s windows, default), `momentary` (400 ms) or `none`.
     #[serde(default)]
     pub curve: Option<String>,
-    /// Seconds between the curve's values, a multiple of 0.1.
+    /// Seconds between curve values (a multiple of 0.1). Default: 0.1, 0.2, 0.5, 1, 2, 5,
+    /// 10… whichever keeps the curve to about 120 values; at most 1200 values.
     #[serde(default)]
     pub step: Option<f64>,
-    /// What counts as quiet: every sample under this many dBFS (default -35)…
+    /// Quiet means every sample under this many dBFS. Default -35 (speech pauses); lower
+    /// it (-50, -60) to find only near-silence, e.g. before a sound effect's onset.
     #[serde(default)]
     pub silence_db: Option<f64>,
-    /// …for at least this many seconds (default 0.15).
+    /// …for at least this many seconds. Default 0.15 (a pause between sentences); 1 or
+    /// more to find the gaps between takes.
     #[serde(default)]
     pub silence_min: Option<f64>,
 }

@@ -5,7 +5,8 @@ use std::process::Command;
 
 use kuma_daemon::{serve, Config, Libraries};
 
-/// An empty project in `<root>/<name>/`, with a plan beside it that adds a colour.
+/// An empty project in `<root>/<name>/`, with a plan beside it that adds a colour, and an empty
+/// library.
 fn project(root: &Path, name: &str) -> PathBuf {
     let dir = root.join(name);
     std::fs::create_dir_all(dir.join("lib/blueprints")).unwrap();
@@ -39,18 +40,41 @@ fn kuma(project: &Path, daemons: &Path, args: &[&str]) -> String {
 }
 
 /// The desktop app put this project on a spare port. A command's edit goes through that daemon:
-/// written to the file behind its back, its next edit would undo it.
+/// written to the file behind its back, its next edit would undo it. What a command prints does
+/// not depend on there being one, and the one a command runs for itself is never noted, or the
+/// next command would join a daemon about to exit.
 #[tokio::test(flavor = "multi_thread")]
-async fn an_edit_goes_through_a_daemon_on_another_port() {
+async fn a_command_works_the_same_through_a_daemon_on_another_port() {
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path().canonicalize().unwrap();
-    let noted = root.join("daemons");
+    let (noted, none) = (root.join("daemons"), root.join("no-daemons"));
     std::env::set_var("KUMA_DAEMONS_DIR", &noted);
-    let served = project(&root, "served");
+    let (served, alone) = (project(&root, "served"), project(&root, "alone"));
     let dir = served.parent().unwrap();
     let config = Config { project_file: served.clone(), repo_root: dir.into(), libraries: Libraries::new(dir.join("data/kuma")), bind: "127.0.0.1:0".parse().unwrap() };
     let (state, _) = serve(config).await.unwrap();
 
     kuma(&served, &noted, &["apply", "plan.json"]);
     assert!(state.project.read().unwrap().bin.contains_key("sky"), "the daemon has the edit");
+    kuma(&alone, &none, &["apply", "plan.json"]);
+
+    let commands: &[&[&str]] = &[
+        &["apply", "plan.json"],
+        &["bake"],
+        &["library", "add", "lib"],
+        &["library", "list"],
+        &["library", "remove", "lib"],
+        &["reprobe"],
+        &["export", "srt"],
+        &["export", "chapters"],
+        &["cache"],
+        &["cache", "prune"],
+    ];
+    for args in commands {
+        let through = kuma(&served, &noted, args).replace("/served", "/alone");
+        assert_eq!(kuma(&alone, &none, args), through, "kuma {args:?}");
+    }
+    assert_eq!(kuma(&served, &noted, &["bake"]), "baked 0 overlay clip(s)\n");
+    assert_eq!(std::fs::read_to_string(&served).unwrap(), std::fs::read_to_string(&alone).unwrap());
+    assert!(!none.exists(), "a command's own daemon left a note");
 }

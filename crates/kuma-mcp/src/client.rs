@@ -94,7 +94,8 @@ impl Client {
                 return Ok(j);
             }
             each(j).await;
-            tokio::time::sleep(Duration::from_millis(500)).await;
+            // Often at first, so a job of a moment is not waited on for half a second.
+            tokio::time::sleep((start.elapsed() / 4).clamp(Duration::from_millis(20), Duration::from_millis(500))).await;
         }
     }
 }

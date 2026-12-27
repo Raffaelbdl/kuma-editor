@@ -8,8 +8,6 @@ import { el } from "./dom";
 import { addTrack, copySelection, createFromBlueprint, creatable, cutSelection, deleteSelectedClips, groupSelection, pasteClipboard, pasteEffects, promptNewOverlay, promptNewSequence, splitAt, swapOrientation, transcribe, ungroupSelection, syncAudio, normalizeAudio } from "./edits";
 import { panelCommands, panels } from "./panelhost";
 import { installPalette } from "./palette";
-import { agentPanel } from "./panels/agentpanel";
-import { mountDen } from "./panels/den";
 import { fontsPanel } from "./panels/fonts";
 import { historyPanel } from "./panels/history";
 import { Inspector } from "./panels/inspector";
@@ -23,10 +21,8 @@ import { mountTopbar } from "./panels/topbar";
 import { mountTransport } from "./panels/transport";
 import { installShortcuts } from "./shortcuts";
 import { binName, store, toast } from "./store";
-import { installTheme } from "./theme";
 import { Timeline } from "./panels/timeline";
 import { initTitlebar } from "./panels/titlebar";
-import { installViewSync } from "./viewsync";
 import { Viewer } from "./panels/viewer";
 import { Workbench } from "./panels/workbench";
 import type { TrackKind } from "./types";
@@ -70,10 +66,9 @@ function projectCommands() {
 }
 
 /** The panels, as modules: each draws into one element of its own, and the panel host
- *  (`panelhost.ts`) moves that element between containers. */
+ *  (`panelhost.ts`) puts that element in the dock. */
 function registerPanels() {
-  // In the order den offers their keys (`b i t a`, then the side panels' `m h r`); the side
-  // panels' order is also the rail's.
+  // The side panels' order is also the rail's.
   const libraryEl = el("aside");
   libraryEl.id = "library";
   const library = new Library(libraryEl, "bin");
@@ -90,9 +85,6 @@ function registerPanels() {
   store.select((s) => [s.project, s.sequence], (s) => { seqNote.textContent = binName(s.sequence); });
   panels.register({ id: "timeline", letter: "t", key: "The timeline", title: "timeline", body: timelineEl, note: seqNote, dock: "bottom", size: { w: 1180, h: 260 } });
 
-  const agent = agentPanel();
-  panels.register({ id: "agent", letter: "a", key: "The agent: what it is doing, its last calls", title: "agent", body: agent.body, note: agent.note, dock: null, size: { w: 300, h: 300 } });
-
   const blueprintsEl = el("aside");
   blueprintsEl.id = "blueprints";
   const blueprints = new Library(blueprintsEl, "blueprints");
@@ -108,49 +100,30 @@ function registerPanels() {
 }
 
 async function main() {
-  // First, before the document is painted with anything: a theme swapped after the panels
-  // are up is a flash of the wrong colours. It needs nothing from the daemon — the choice
-  // is this browser's, not the project's.
-  installTheme();
-  // A panel in a window of its own is this page with `?panel=<id>`: that panel, alone.
-  const solo = new URLSearchParams(location.search).get("panel");
-  store.set({ mode: panels.initialMode() });
   await store.init();
   // The panels first: the dock is read back knowing which ones there are. They draw into
-  // elements of their own, parked until the dock puts them somewhere.
+  // elements of their own, which the dock puts somewhere.
   registerPanels();
   // The dock's containers, with the frame in its place, before the preview gives the frame
   // iframes that moving it would reload.
-  if (!solo) panels.layoutDock();
+  panels.layoutDock();
   // Before the panels: the title bar adds a row to the grid, and settling the layout once
-  // is tidier than having every panel measure itself and then measure again. A panel's
-  // own window has no menu: its head is its title bar.
+  // is tidier than having every panel measure itself and then measure again.
   const app = desktop();
-  if (app && !solo) initTitlebar(app, store.state.project?.name || "kuma");
+  if (app) initTitlebar(app, store.state.project?.name || "kuma");
 
   projectCommands();
-  if (!solo) {
-    // `Preview` registers the transport and reload commands as it mounts.
-    new Preview(document.getElementById("preview")!);
-    new Workbench(document.getElementById("workbench")!);
-    new Viewer(document.getElementById("viewer")!);
-    mountTopbar(document.getElementById("topbar")!);
-    mountTransport(document.getElementById("transport")!);
-    mountStatusline(document.getElementById("statusline")!);
-  }
-  // A panel's own window has no dock and no modes: its letters, ⌘K's "Den mode" and the
-  // rest are the editor window's, and reach it as commands this page does not have.
-  if (!solo) panelCommands();
+  // `Preview` registers the transport and reload commands as it mounts.
+  new Preview(document.getElementById("preview")!);
+  new Workbench(document.getElementById("workbench")!);
+  new Viewer(document.getElementById("viewer")!);
+  mountTopbar(document.getElementById("topbar")!);
+  mountTransport(document.getElementById("transport")!);
+  mountStatusline(document.getElementById("statusline")!);
+  panelCommands();
   installPalette();
   installShortcuts();
-  if (solo) {
-    if (!panels.mountSolo(solo)) toast(`There is no panel called “${solo}”`, "err", 60000);
-  } else {
-    mountRail(document.getElementById("rail")!);
-    mountDen(document.getElementById("den")!);
-    panels.apply();
-  }
-  installViewSync(solo);
+  mountRail(document.getElementById("rail")!);
 
   // The desktop application menu drives the same commands as the toolbar; in a browser
   // this is a no-op and nothing above changes.

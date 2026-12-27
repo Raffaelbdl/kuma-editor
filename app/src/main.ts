@@ -28,9 +28,6 @@ let recents: Recents;
 let launcher: BrowserWindow | null = null;
 /** Every open editor window, and the daemon behind it. */
 const editors = new Map<BrowserWindow, Daemon>();
-/** Panels popped out of an editor into windows of their own (`?panel=<id>`), with the
- *  editor window they belong to. They share its daemon and close with it. */
-const panelWindows = new Map<BrowserWindow, { editor: BrowserWindow; daemon: Daemon }>();
 /** Every window's colour before its page paints: the editor's `--bg-0` (`ui/src/themes.css`). */
 const BACKGROUND = "#121722";
 /** The bear, for the title bar and the taskbar where the desktop draws a window's own icon
@@ -109,8 +106,7 @@ function hideLauncher() {
   if (launcher && !launcher.isDestroyed()) launcher.hide();
 }
 
-/** The preload's view of which project a window shows: the same for an editor window and
- *  for a panel popped out of it. */
+/** The preload's view of which project a window shows. */
 function editorPreferences(d: Daemon): Electron.WebPreferences {
   return {
     preload: path.join(APP_DIR, "preload", "editor.cjs"),
@@ -144,33 +140,6 @@ function guardNavigation(win: BrowserWindow, d: Daemon) {
   });
 }
 
-/** One panel of an editor in a frameless window of its own — the page is the editor's,
- *  with `?panel=<id>`, which draws that panel alone and its own title bar. Not a child
- *  window, so it can go to another screen; it closes with the editor it came from. */
-function panelWindowFor(editor: BrowserWindow, d: Daemon, id: string, size: { width: number; height: number }): BrowserWindow {
-  const win = new BrowserWindow({
-    // The page asks for the size the panel had; kept to something a screen can hold.
-    width: Math.max(260, Math.min(2400, Math.round(size.width) || 360)),
-    height: Math.max(160, Math.min(1600, Math.round(size.height) || 480)),
-    minWidth: 240,
-    minHeight: 140,
-    title: `${id} — ${nameOf(d.projectFile)} — kuma`,
-    backgroundColor: BACKGROUND,
-    icon: ICON,
-    show: false,
-    frame: false,
-    webPreferences: editorPreferences(d),
-  });
-  win.on("page-title-updated", (e) => e.preventDefault());
-  win.once("ready-to-show", () => win.show());
-  guardNavigation(win, d);
-  // It closes with its editor: the editor's own "closed" closes every window it popped.
-  panelWindows.set(win, { editor, daemon: d });
-  win.on("closed", () => panelWindows.delete(win));
-  win.loadURL(`${d.url}/?panel=${encodeURIComponent(id)}`);
-  return win;
-}
-
 function editorFor(d: Daemon): BrowserWindow {
   const win = new BrowserWindow({
     width: 1500,
@@ -197,7 +166,6 @@ function editorFor(d: Daemon): BrowserWindow {
   guardNavigation(win, d);
   win.on("closed", () => {
     editors.delete(win);
-    for (const [panel, of] of panelWindows) if (of.editor === win && !panel.isDestroyed()) panel.close();
     daemon.stop(d);
     rebuildMenu();
     // Closing the last project window ends the session. The launcher is somewhere you go
@@ -401,14 +369,9 @@ function rebuildMenu() {
     {
       label: "View",
       submenu: [
-        // The page owns the theme — it is one attribute and a `localStorage` key there,
-        // and the same dialog the top bar's button opens. Nothing about it lives here.
-        { label: "Theme…", click: () => sendCommand("theme") },
-        // No accelerators, for the reason Undo has none: the page binds the keys (⌘K, the
-        // backquote) where it can tell a text field has focus.
+        // No accelerators, for the reason Undo has none: the page binds the keys (⌘K)
+        // where it can tell a text field has focus.
         { label: "Command Palette…", click: () => sendCommand("palette") },
-        { label: "Den", click: () => sendCommand("den") },
-        { label: "Power", click: () => sendCommand("power") },
         { type: "separator" },
         { role: "reload" },
         { role: "forceReload" },
@@ -544,11 +507,9 @@ function wireIpc() {
   /** The editor window that called and the daemon behind it. Anything else throws, so a
    *  renderer can only ever act on its own project — and past this point both are known
    *  to exist, which is why nothing below re-checks them. */
-  /** The window that asked, and its project's daemon: an editor, or a panel popped out of
-   *  one (which acts for the same project). */
   const editorOf = (e: Electron.IpcMainInvokeEvent): { win: BrowserWindow; daemon: Daemon } => {
     const win = BrowserWindow.fromWebContents(e.sender);
-    const daemon = win ? editors.get(win) ?? panelWindows.get(win)?.daemon : undefined;
+    const daemon = win ? editors.get(win) : undefined;
     if (!win || !daemon) throw new Error("not an editor window");
     return { win, daemon };
   };
@@ -616,16 +577,6 @@ function wireIpc() {
       case "close": win.close(); break;
     }
     return { maximized: win.isDestroyed() ? false : win.isMaximized() };
-  });
-
-  /** Pop a panel out of an editor window into one of its own. Only from an editor, and
-   *  only a panel's id: the page decides what a panel is. */
-  ipcMain.handle("window:panel", (e, id: string, size: { width: number; height: number }) => {
-    const win = BrowserWindow.fromWebContents(e.sender);
-    const d = win ? editors.get(win) : undefined;
-    if (!win || !d) throw new Error("not an editor window");
-    if (!/^[a-z]{1,24}$/.test(String(id))) throw new Error("not a panel");
-    panelWindowFor(win, d, String(id), { width: Number(size?.width), height: Number(size?.height) });
   });
 
   ipcMain.handle("window:state", (e) => {

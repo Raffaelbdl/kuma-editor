@@ -283,9 +283,6 @@ pub enum Event {
     Job(crate::jobs::Job),
     /// Finished jobs were cleared from the table; clients drop them too.
     JobsCleared { ids: Vec<u64> },
-    /// An agent's tool call started or ended (`crate::activity`).
-    /// Boxed: a record is several times the size of every other event.
-    Activity(Box<crate::activity::Record>),
     /// A revision was made, or a patch refused (`crate::history`).
     History(crate::history::Entry),
     /// The marker list, whole and as `GET /api/markers` lists it, sent whenever it can
@@ -339,7 +336,6 @@ pub struct AppState {
     /// under the edit lock, where the change happens, so its order is the revisions' order.
     pub history: Mutex<History>,
     /// The agent's recent tool calls, as the MCP server reports them.
-    pub activity: Mutex<crate::activity::Activity>,
     /// Which markers are done, by id. Not the document's, but kept beside it
     /// (`Config::answers_file`) so a restart does not reopen what was answered.
     answers: Mutex<crate::markers::Answers>,
@@ -434,7 +430,6 @@ impl AppState {
             open_sequence: Mutex::new(None),
             cache_users: RwLock::new(()),
             history: Mutex::new(History::default()),
-            activity: Mutex::new(Default::default()),
             answers: Mutex::new(answers),
             config,
         };

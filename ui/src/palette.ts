@@ -4,7 +4,7 @@
 // is reachable some other way and missing here.
 
 import { Cmd, command, list, run } from "./commands";
-import { markersOn } from "./agent";
+import { markersOn } from "./authors";
 import { el } from "./dom";
 import { keysFor } from "./shortcuts";
 import { sequenceLabel, store } from "./store";

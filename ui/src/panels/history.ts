@@ -6,7 +6,7 @@
 // draws it.
 
 import { api } from "../api";
-import { clock, who } from "../agent";
+import { clock, who } from "../authors";
 import { button, el, plural, reconcile } from "../dom";
 import { panels } from "../panelhost";
 import { store, toast } from "../store";

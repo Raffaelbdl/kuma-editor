@@ -35,7 +35,6 @@ pub fn router(state: Arc<AppState>) -> Router {
         .route("/api/project/canonical", post(canonical_project))
         .route("/api/history", get(history))
         .route("/api/history/restore", post(restore))
-        .route("/api/activity", get(activity).post(report_activity))
         .route("/api/markers", get(markers))
         .route("/api/markers/done", post(tick_marker))
         .route("/api/sequence", get(get_sequence).post(open_sequence))
@@ -73,7 +72,6 @@ pub fn router(state: Arc<AppState>) -> Router {
         .route("/api/bake", post(bake))
         .route("/api/sample", post(sample))
         .route("/api/sample/job", post(sample_job))
-        .route("/api/samples/{*file}", get(sample_file))
         .route("/api/audio/measure", post(measure_audio))
         .route("/api/audio/sync", post(sync_audio))
         .route("/api/audio/normalize", post(normalize_audio))
@@ -294,7 +292,7 @@ async fn redo(State(st): S, body: Option<Json<StepBy>>) -> ApiResult {
     Ok(Json(json!({ "revision": blocking(move || st.redo(by.as_deref())).await?? })))
 }
 
-// ---------- history, activity, markers' answers (session state, never the document) ----------
+// ---------- history, markers' answers (session state, never the document) ----------
 
 #[derive(Deserialize)]
 struct Limit {
@@ -338,27 +336,6 @@ async fn restore(State(st): S, Json(req): Json<Restore>) -> ApiResult {
         crate::state::RestoreError::Edit(e) => ApiError::from(e),
     })?;
     Ok(Json(json!({ "revision": rev, "warnings": warnings })))
-}
-
-#[derive(Serialize)]
-struct ActivityList<'a> {
-    activity: Vec<&'a crate::activity::Record>,
-}
-
-/// The agent's recent tool calls, newest first.
-async fn activity(State(st): S, Query(q): Query<Limit>) -> Result<Response, ApiError> {
-    let a = lock(&st.activity);
-    json_now(&ActivityList { activity: a.newest(q.limit.unwrap_or(crate::activity::RECORDS)) })
-}
-
-/// The MCP server reporting a tool call that started no job, once it has ended (a call
-/// that started one is the job's to record, `jobs::spawn_inner`). Answered with its id.
-async fn report_activity(State(st): S, Json(report): Json<crate::activity::Report>) -> ApiResult {
-    let current = read(&st.project).revision;
-    let record = lock(&st.activity).call(report, current, crate::history::now_ms(), &st.config.samples_dir());
-    let id = record.id;
-    let _ = st.events.send(crate::state::Event::Activity(Box::new(record)));
-    Ok(Json(json!({ "id": id })))
 }
 
 #[derive(Serialize)]
@@ -967,19 +944,6 @@ async fn transcribe(State(st): S, Json(asked): Json<Asked<TranscribeRequest>>) -
 
 // ---------- jobs ----------
 
-/// A sampled frame or contact sheet, from `.kuma/samples/`: what the editor shows of the
-/// frames the agent looked at. Holds the cache shared, as every reader of it does, so a
-/// prune cannot delete the file mid-read.
-async fn sample_file(State(st): S, Path(file): Path<String>) -> Result<Response, ApiError> {
-    let path = safe_join(&st.config.samples_dir(), &file).ok_or(ApiError::bad_request("bad path"))?;
-    blocking(move || {
-        let _cache = read(&st.cache_users);
-        file_response(&path)
-    })
-    .await?
-}
-
-
 /// `jobs::render_target` off the async threads: it can try a hardware encoder.
 async fn target(st: &Arc<AppState>, req: &RenderRequest) -> Result<(String, &'static kuma_mlt::ExportPreset, PathBuf), ApiError> {
     let (st, req) = (st.clone(), req.clone());
@@ -1044,8 +1008,7 @@ async fn sample(State(st): S, Json(req): Json<SampleRequest>) -> ApiResult {
 async fn sample_job(State(st): S, Json(asked): Json<Asked<SampleRequest>>) -> Json<Value> {
     let (by, req) = asked.split();
     let s2 = st.clone();
-    // The sequence it samples, the master unless named, so the queue can say so; and the
-    // moments and region, which the agent's activity shows.
+    // The sequence it samples, the master unless named, so the queue can say so.
     let sequence = req.overlay.is_none().then(|| req.sequence.clone().unwrap_or_else(|| read(&st.project).master.clone()));
     let params = json!({ "sequence": sequence, "overlay": req.overlay, "times": req.times, "t0": req.t0, "t1": req.t1, "rect": req.rect, "before": req.before });
     let id = jobs::spawn_cancellable(st, "sample", params, by, move |progress, cancel| {
@@ -1185,7 +1148,7 @@ async fn events_ws(State(st): S, ws: WebSocketUpgrade) -> Response {
                     Ok(ev) => {
                         if socket.send(Message::Text(serde_json::to_string(&ev).unwrap().into())).await.is_err() { break; }
                     }
-                    // Events were dropped, and a client appends history and activity
+                    // Events were dropped, and a client appends history
                     // from them: close, and it reconnects and reloads everything.
                     Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {
                         let _ = socket.send(Message::Close(None)).await;

@@ -12,7 +12,6 @@ use kuma_mlt::{compile, CompileOptions, OverlayBake, RenderJob, UnbakedPolicy};
 use kuma_overlay::{BakeRequest, TranscribeOptions};
 use serde::{Deserialize, Serialize};
 
-use crate::activity::Call;
 use crate::state::{lock, read, AppState, Event};
 
 /// Where a job is in its life: what clients read. `message` is only a label.
@@ -55,8 +54,7 @@ pub struct Job {
 
 /// Who asked for a job, stamped the way an edit is: its `origin` (`ui: render`,
 /// `mcp: sample_frames`, `cli: bake`), the author that reads as
-/// ([`crate::history::author`]), and the agent's tool call when one asked. Only an agent's
-/// job is followed in the activity feed ([`AskedBy::call`]).
+/// ([`crate::history::author`]), and the agent's tool call when one asked.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct AskedBy {
     /// `user`, `agent` or `other`.
@@ -85,11 +83,24 @@ impl AskedBy {
         self.author == "agent"
     }
 
-    /// The call a job of `kind` is recorded as in the activity feed — the agent's alone:
-    /// its tool, else the job's kind, and its client, else `agent`.
-    pub fn call(&self, kind: &str) -> Option<Call> {
-        self.is_agent().then(|| Call { tool: self.tool.clone().unwrap_or_else(|| kind.to_string()), client: self.client.clone().unwrap_or_else(|| "agent".into()) })
-    }
+}
+
+/// The tool call that asked for a job, as `kuma mcp` stamps a job's request (`call`).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Call {
+    pub tool: String,
+    /// The MCP client's name (`claude-code`); `agent` when it gave none.
+    #[serde(default = "agent", deserialize_with = "client_name")]
+    pub client: String,
+}
+
+fn agent() -> String {
+    "agent".into()
+}
+
+/// A client's name, `agent` for a missing, null or blank one.
+fn client_name<'de, D: serde::Deserializer<'de>>(d: D) -> Result<String, D::Error> {
+    Ok(Option::<String>::deserialize(d)?.filter(|c| !c.trim().is_empty()).unwrap_or_else(agent))
 }
 
 /// A job's request body as a client sends it: the request, with who is asking — its
@@ -306,8 +317,7 @@ enum Stop {
 /// How often progress reaches clients when only the message moves: melt reports every frame.
 const PROGRESS_EVERY: std::time::Duration = std::time::Duration::from_millis(250);
 
-/// Every job is created here, and ends here: so the activity record of a job the agent
-/// asked for starts and finishes here too, whichever way the job ends.
+/// Every job is created here, and ends here.
 fn spawn_inner<F>(state: Arc<AppState>, kind: &str, params: serde_json::Value, asked_by: Option<AskedBy>, stop: Stop, f: F) -> u64
 where
     F: FnOnce(&dyn Fn(u8, &str), &AtomicBool) -> anyhow::Result<serde_json::Value> + Send + 'static,
@@ -335,11 +345,6 @@ where
     }
     // Said at once, or a queued render would be invisible until its turn.
     let _ = state.events.send(Event::Job(job.clone()));
-    if let Some(call) = job.asked_by.as_ref().and_then(|a| a.call(kind)) {
-        let revision = read(&state.project).revision;
-        let record = lock(&state.activity).from_job(&job, &call, revision, crate::history::now_ms());
-        let _ = state.events.send(Event::Activity(Box::new(record)));
-    }
     tokio::task::spawn_blocking(move || {
         // As it is from its first report on.
         let job = Job { cancellable: stop == Stop::Always, ..job };
@@ -359,8 +364,7 @@ where
                 publish(Job { percent, ..job.clone() }.with_state(JobState::Running, message));
             }
         };
-        // A panic is a failure like any other: a job left running would never end, nor
-        // would the activity following it.
+        // A panic is a failure like any other: a job left running would never end.
         let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| f(&progress, &flag))).unwrap_or_else(|_| Err(anyhow::anyhow!("the job panicked")));
         let percent = last.get().1;
         let end = match outcome {
@@ -368,12 +372,7 @@ where
             Ok(result) => Job { percent: 100, result, ..job.clone() }.with_state(JobState::Done, "done"),
             Err(e) => Job { percent, ..job.clone() }.with_state(JobState::Failed, format!("{e:#}")),
         };
-        publish(end.clone());
-        if end.asked_by.as_ref().is_some_and(AskedBy::is_agent) {
-            if let Some(record) = lock(&state.activity).job_ended(&end, crate::history::now_ms(), &state.config.samples_dir()) {
-                let _ = state.events.send(Event::Activity(Box::new(record)));
-            }
-        }
+        publish(end);
         // Only now: a cancel just before the final state must not find it uncancellable.
         lock(&state.jobs.cancels).remove(&id);
     });
@@ -2042,18 +2041,15 @@ mod tests {
     use super::*;
     use serde_json::json;
 
-    /// Every job says who asked, as an edit does; only the agent's is a call to follow.
+    /// Every job says who asked, as an edit does.
     #[test]
     fn a_job_request_says_who_asked() {
         let by = |body: serde_json::Value| serde_json::from_value::<Asked<serde_json::Value>>(body).unwrap().split().0;
         let mcp = by(json!({ "origin": "mcp: render", "call": { "tool": "render", "client": "claude-code" }, "preset": "h264" })).unwrap();
         assert_eq!(serde_json::to_value(&mcp).unwrap(), json!({ "author": "agent", "origin": "mcp: render", "tool": "render", "client": "claude-code" }));
-        assert_eq!(mcp.call("render"), Some(Call { tool: "render".into(), client: "claude-code".into() }));
         let ui = by(json!({ "origin": "ui: render", "preset": "h264" })).unwrap();
-        assert_eq!((ui.author.as_str(), &ui.tool, ui.call("render")), ("user", &None, None));
+        assert_eq!((ui.author.as_str(), &ui.tool), ("user", &None));
         assert_eq!(by(json!({ "origin": "cli: bake" })).unwrap().author, "other");
-        // An agent's origin without a call is still followed, under the job's kind.
-        assert_eq!(by(json!({ "origin": "agent: tidy" })).unwrap().call("prune"), Some(Call { tool: "prune".into(), client: "agent".into() }));
         // A call alone is an agent's.
         let bare = by(json!({ "call": { "tool": "bake_overlay" } })).unwrap();
         assert_eq!((bare.author.as_str(), bare.origin.as_str(), bare.client.as_deref()), ("agent", "agent: bake_overlay", Some("agent")));

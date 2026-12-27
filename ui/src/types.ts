@@ -375,29 +375,6 @@ export interface CachePart { entries: number; bytes: number }
 /** How big the cache is, by part. */
 export interface CacheUsage { bakes: CachePart; samples: CachePart; thumbs: CachePart; luts: CachePart; proxies: CachePart; bytes: number }
 
-/** One tool call an agent made over MCP (`/api/activity`). A call that started a job is
- *  that job's record — running while it runs, ended with it, cancelled with it — and its
- *  `args` are the job's params; any other call arrives already ended. Session state: the
- *  daemon's, never the document's. */
-export interface Activity {
-  id: number; tool: string; client: string;
-  state: "running" | "done" | "failed" | "cancelled";
-  args: Record<string, unknown> | null;
-  /** The job it started, if it started one. */
-  job: number | null;
-  /** What the call said it did: an `apply_edits` note. */
-  summary: string | null;
-  revision_before: number; revision_after: number | null;
-  /** Milliseconds since the epoch. */
-  started_at: number; ended_at: number | null;
-  error: string | null;
-  /** Where a `sample_frames` looked: its times, and the rect if it zoomed into one. */
-  sample: { sequence: string | null; overlay: string | null; times: number[]; rect: { x: number; y: number; w: number; h: number } | null } | null;
-  lint: { ok: boolean; errors: number; warnings: number } | null;
-  /** A sample's frames, under `/api/samples/`. */
-  frames: string[];
-}
-
 /** One step of the project's history: the daemon's undo stack, with who made each step,
  *  and the patches it refused (`revision` null). */
 export interface HistoryEntry {
@@ -431,7 +408,6 @@ export type DaemonEvent =
   | { type: "project_changed"; revision: number; origin: string }
   | ({ type: "job" } & Job)
   | { type: "jobs_cleared"; ids: number[] }
-  | ({ type: "activity" } & Activity)
   | ({ type: "history" } & HistoryEntry)
   /** The marker list, whenever it may have changed: a marker edited, answered or ticked. */
   | { type: "markers"; markers: MarkerInfo[] }

@@ -1,4 +1,4 @@
-import type { Activity, BlueprintInfo, CacheUsage, DaemonEvent, EffectPreset, FontFamily, HistoryEntry, Issue, Job, LibraryInfo, LintReport, MarkerInfo, OverlayInfo, PatchOp, Preset, Project, SequenceState } from "./types";
+import type { BlueprintInfo, CacheUsage, DaemonEvent, EffectPreset, FontFamily, HistoryEntry, Issue, Job, LibraryInfo, LintReport, MarkerInfo, OverlayInfo, PatchOp, Preset, Project, SequenceState } from "./types";
 
 async function json<T>(url: string, init?: RequestInit): Promise<T> {
   const r = await fetch(url, { headers: { "content-type": "application/json" }, ...init });
@@ -37,8 +37,6 @@ export const api = {
   /** Who asked is recorded beside the step, for the history panel. */
   undo: () => json<{ revision: number | null }>("/api/project/undo", { method: "POST", body: JSON.stringify({ origin: "ui" }) }),
   redo: () => json<{ revision: number | null }>("/api/project/redo", { method: "POST", body: JSON.stringify({ origin: "ui" }) }),
-  /** What the agent has been doing, newest first: its tool calls over MCP. */
-  activity: (limit = 50) => json<{ activity: Activity[] }>(`/api/activity?limit=${limit}`),
   /** The history, newest first, with the revision the document is at. */
   history: (limit = 200) => json<{ current: number; entries: HistoryEntry[] }>(`/api/history?limit=${limit}`),
   /** Make the document what it was at `revision`, as one new (undoable) edit. */

@@ -2,8 +2,6 @@
 //! `sample_frames`, which returns rendered frames as image content so the agent can look
 //! at the actual composite.
 
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use base64::Engine as _;
@@ -16,7 +14,6 @@ use rmcp::{schemars, tool, tool_handler, tool_router, ErrorData as McpError, Pee
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
-use crate::activity;
 use crate::client::{self, Client};
 
 /// What every agent sees. Clients truncate server instructions (Claude Code at 2048
@@ -113,9 +110,7 @@ impl KumaServer {
     }
 
     /// Start a background job, stamped as the agent's (`origin: "mcp: <tool>"`) with the
-    /// call asking for it (`call`): the daemon records that call in its activity for as long
-    /// as the job runs, so this call is not reported again when it answers. A transcript's
-    /// edit takes the same origin.
+    /// call asking for it (`call`), for the queue. A transcript's edit takes the same origin.
     async fn start_job(&self, path: &str, mut body: Value, ctx: &RequestContext<RoleServer>) -> Result<u64, McpError> {
         let asking = ctx.extensions.get::<Asking>();
         body["origin"] = json!(asking.map_or_else(|| "mcp".to_string(), |a| format!("mcp: {}", a.tool)));
@@ -124,9 +119,6 @@ impl KumaServer {
         }
         let v = self.client.post(path, &body).await.map_err(err)?;
         let id = v["job"].as_u64().ok_or_else(|| err(anyhow::anyhow!("daemon did not return a job id: {v}")))?;
-        if let Some(a) = asking {
-            a.started.store(true, Ordering::SeqCst);
-        }
         Ok(id)
     }
 
@@ -173,12 +165,11 @@ impl KumaServer {
 }
 
 /// The tool call being served, as `call_tool` leaves it in the request's extensions: what a
-/// job it starts is stamped with, and whether it started one.
+/// job it starts is stamped with.
 #[derive(Clone)]
 struct Asking {
     tool: String,
     client: Option<String>,
-    started: Arc<AtomicBool>,
 }
 
 /// What a waiting tool tells a client about a job, when the call carried a progress token:
@@ -1106,23 +1097,13 @@ impl KumaServer {
 
 #[tool_handler(router = self.tool_router)]
 impl ServerHandler for KumaServer {
-    /// Every tool, through the router, and told when this server is an old build. For the
-    /// editor's activity feed, a call that starts a job stamps the job with itself
-    /// ([`KumaServer::start_job`]) and the daemon follows it from there; any other call is
-    /// reported once it has answered, naming the revision it made, and that report is not
-    /// waited on. Nothing is sent before a call runs, so nothing is left to finish: a call
-    /// the client cancels is a job that runs on, or nothing reported at all.
+    /// Every tool, through the router, and told when this server is an old build. The call is
+    /// kept beside the request, so a job it starts can say who asked ([`KumaServer::start_job`]).
     async fn call_tool(&self, request: CallToolRequestParams, mut context: RequestContext<RoleServer>) -> Result<CallToolResponse, McpError> {
         let tool = request.name.to_string();
         let client = context.peer.peer_info().map(|i| i.client_info.name.clone());
-        let (args, started_at) = (activity::trim_args(request.arguments.as_ref()), activity::now_ms());
-        let started = Arc::new(AtomicBool::new(false));
-        context.extensions.insert(Asking { tool: tool.clone(), client: client.clone(), started: started.clone() });
+        context.extensions.insert(Asking { tool, client });
         let response = self.tool_router.call(ToolCallContext::new(self, request, context)).await;
-        if !started.load(Ordering::SeqCst) {
-            let (reporter, report) = (self.client.clone(), activity::call(&tool, client.as_deref(), args, started_at, &response));
-            tokio::spawn(async move { reporter.report(&report).await });
-        }
         if self.build.replaced() { noted(response, REBUILT) } else { response }
     }
 

@@ -15,7 +15,7 @@ export function panelKeys(specs: PanelSpec[], cls: string, dress: (b: HTMLButton
   const keys = specs.map((spec) => {
     const b = el("button", cls, spec.letter);
     b.dataset.panel = spec.id;
-    b.onclick = () => panels.toggle(spec.id);
+    b.onclick = () => panels.summon(spec.id);
     dress(b, spec);
     return b;
   });

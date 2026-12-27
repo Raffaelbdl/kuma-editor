@@ -6,11 +6,11 @@
 // its notes, a TODO, the two edges of a zone — and the daemon stamps who left each
 // (`origin`), so its own are never read back to it as feedback.
 //
-// A person's comment is waiting, being read (the agent is listing markers now), or answered
+// A person's comment is waiting, or answered
 // in rN: a later revision said it answered it, or you ticked it. That is the daemon's session
 // state, not the document's — the marker itself never changes when it is answered.
 
-import { markersOn, who, watchAgent } from "../agent";
+import { markersOn, who } from "../authors";
 import { Cmd, command } from "../commands";
 import { button, el, setText } from "../dom";
 import { markerOn, placeMarker, removeMarkerAt } from "../edits";
@@ -66,7 +66,6 @@ export function markersPanel(): { body: HTMLElement; note: HTMLElement } {
   });
 
   // The daemon's list: it numbers them, says who left each and which are waiting (`markers.rs`).
-  let reading: string | undefined;
   const draw = () => {
     const all = store.state.markerList;
     const open = store.state.sequence;
@@ -76,23 +75,21 @@ export function markersPanel(): { body: HTMLElement; note: HTMLElement } {
     for (const m of all) if (m.sequence !== open) elsewhere.set(m.sequence, [...(elsewhere.get(m.sequence) ?? []), m]);
     const waiting = all.filter((m) => m.waiting).length;
     note.textContent = waiting ? `${waiting} waiting` : all.length ? String(all.length) : "";
-    const card = (m: MarkerInfo) => markerCard(m, m.id === reading);
     list.replaceChildren(
-      ...(here.length ? here.map(card) : [el("p", "muted tiny", "No markers on this sequence. Press P to leave one at the playhead: with a comment, it is a note for the agent.")]),
-      ...[...elsewhere].flatMap(([seq, ms]) => [el("h3", "mk-seq", store.state.project?.bin[seq]?.name || seq), ...ms.map(card)]),
+      ...(here.length ? here.map(markerCard) : [el("p", "muted tiny", "No markers on this sequence. Press P to leave one at the playhead: with a comment, it is a note for the agent.")]),
+      ...[...elsewhere].flatMap(([seq, ms]) => [el("h3", "mk-seq", store.state.project?.bin[seq]?.name || seq), ...ms.map(markerCard)]),
     );
   };
   store.select((s) => [s.markerList, s.sequence], draw);
-  watchAgent((v) => { if (v.marker?.id !== reading) { reading = v.marker?.id; draw(); } });
   // The draft's time follows the playhead only while anyone can read it.
   store.select((s) => [s.playhead], panels.lazily("markers", () => setText(when, `marker at ${fmtTime(store.state.playhead, store.fps)}`)).run);
   return { body, note };
 }
 
-function markerCard(m: MarkerInfo, reading: boolean): HTMLElement {
+function markerCard(m: MarkerInfo): HTMLElement {
   const mine = m.author !== "agent";
   const done = m.done;
-  const card = el("div", `mk-card${mine ? "" : " agent"}${done !== null ? " done" : reading ? " reading" : ""}`);
+  const card = el("div", `mk-card${mine ? "" : " agent"}${done !== null ? " done" : ""}`);
   card.appendChild(el("span", "mk-n", String(m.index)));
   const main = el("div", "mk-main");
   main.appendChild(el("div", m.label ? "mk-text" : "mk-text muted", m.label || "no comment"));
@@ -100,7 +97,6 @@ function markerCard(m: MarkerInfo, reading: boolean): HTMLElement {
   // moment marked (no comment, nothing to answer).
   const state = !mine ? `${who("agent")}'s note`
     : done !== null ? `answered in r${done}${m.done_by === "user" ? " · ticked" : ""}`
-    : reading ? `${who("agent")} is reading it`
     : m.waiting ? "waiting" : "a moment marked";
   main.appendChild(el("div", "mk-meta", `${fmtTime(m.t, store.fps)} · ${state}`));
   card.appendChild(main);

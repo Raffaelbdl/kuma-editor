@@ -1,7 +1,5 @@
-/* The palettes live in `themes.css`, one block of tokens per theme, and are switched by
-   a `data-theme` on the root (`ui/src/theme.ts`). Everything below names a token and
-   never a colour, which is what makes a new theme a block there rather than a sweep
-   through here. `@import` has to come first in the file. */
+/* The palette lives in `themes.css`: everything below names a token and never a colour.
+   `@import` has to come first in the file. */
 @import "./themes.css";
 @import "./fonts.css";
 @import "./chrome.css";
@@ -81,7 +79,7 @@ body.has-titlebar #titlebar {
 /* Red on close only, the one destructive button — matching what every desktop does. */
 .tb-btn.close:hover { background: var(--danger); color: #fff; }
 
-/* ---- the top bar: bear, wordmark, editor tabs, ⌘K, mode, render, queue */
+/* ---- the top bar: bear, wordmark, editor tabs, ⌘K, render, queue */
 #topbar .spacer { flex: 1 1 0; min-width: 8px; }
 #editor-tabs { display: flex; align-items: stretch; gap: 2px; margin-left: 10px; min-width: 0; overflow-x: auto; overflow-y: hidden; scrollbar-width: none; }
 .etab {
@@ -102,10 +100,6 @@ body.has-titlebar #titlebar {
 }
 .kfield:hover { border-color: var(--fg-3); color: var(--fg-body); }
 .kfield kbd { font-size: 10.5px; padding: 0 4px; border-radius: 0; flex: none; }
-/* The two modes, one segment each: the one on is lit. */
-.modes { display: flex; flex: none; border: 1px solid var(--line); border-radius: 4px; overflow: hidden; }
-.modes button { border: 0; border-radius: 0; background: none; padding: 6px 12px; font: 400 10px var(--label); color: var(--fg-2); }
-.modes button.on { background: var(--fg); color: var(--bg-0); }
 #topbar button.primary { padding: 6px 14px; border-radius: 0; flex: none; }
 .queue-btn { display: flex; align-items: center; gap: 8px; padding: 5px 10px; border-radius: 0; color: var(--fg); flex: none; white-space: nowrap; }
 .queue-btn .status { font-size: 10.5px; color: var(--fg-2); }
@@ -116,9 +110,7 @@ body.has-titlebar #titlebar {
 
 /* ---- the dock (`dock.ts`, drawn by `panelhost.ts`): splits of tab groups round the frame.
    Every child of a split but one has its size in pixels (set inline); the fill takes the
-   rest. No split may be `contain`ed or transformed: den lifts the frame out of the dock
-   with `position: fixed`, which either would trap. A group never holds the frame, so den
-   can skip the groups outright (below). */
+   rest. */
 #dock { display: flex; min-width: 0; min-height: 0; overflow: hidden; background: var(--bg-0); }
 #dock > * { flex: 1 1 0; }
 .dock-split { display: flex; min-width: 0; min-height: 0; overflow: hidden; }
@@ -138,7 +130,7 @@ body.has-titlebar #titlebar {
 .dock-grip:hover, .dock-grip.on { background: var(--accent); }
 .dock-group { display: flex; flex-direction: column; overflow: hidden; background: var(--bg-0); }
 .dock-group[hidden] { display: none; }
-.dock-group.flash, .panel.flash { box-shadow: inset 0 0 0 1px var(--accent); }
+.dock-group.flash { box-shadow: inset 0 0 0 1px var(--accent); }
 /* A group's head is its tabs — the letter, and the title of the one in front — then the
    front panel's note and tools. The head's empty part, like a tab, is what you drag. */
 /* It wraps rather than clipping: a tab out of sight is a panel nobody finds, so in a narrow
@@ -155,16 +147,12 @@ body.has-titlebar #titlebar {
 .dock-tab:hover .ptile { color: var(--fg); }
 .dock-tab.on .ptile { background: var(--fg); color: var(--bg-0); }
 .dock-tab.on .ptitle { display: inline; color: var(--fg); }
-/* In a window of its own: its tab stays, so you know where it comes back to. */
-.dock-tab.out .ptile { background: none; outline: 1px dashed var(--fg-3); color: var(--fg-3); }
-/* The agent's tile is the accent: it is the one panel about somebody else. */
-.dock-tab[data-panel="agent"].on .ptile, .panel[data-panel="agent"] .ptile { background: var(--accent); color: var(--on-accent); }
-.dock-note, .panel-head .pnote { color: var(--fg-3); font-size: 10.5px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
-.dock-tools, .panel-head .ptools { display: flex; align-items: center; gap: 2px; }
-.dock-head button.pbtn, .panel-head button.pbtn { background: none; border: 0; padding: 2px 4px; color: var(--fg-2); line-height: 1; font-size: 12px; }
-.dock-head button.pbtn:hover, .panel-head button.pbtn:hover { color: var(--fg); }
+.dock-note { color: var(--fg-3); font-size: 10.5px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+.dock-tools { display: flex; align-items: center; gap: 2px; }
+.dock-head button.pbtn { background: none; border: 0; padding: 2px 4px; color: var(--fg-2); line-height: 1; font-size: 12px; }
+.dock-head button.pbtn:hover { color: var(--fg); }
 .dock-head button.pbtn { color: var(--fg-3); display: none; }
-/* ⧉ and × only while the head is under the pointer: a narrow group needs the room for its tabs. */
+/* × only while the head is under the pointer: a narrow group needs the room for its tabs. */
 .dock-head:hover button.pbtn { display: block; }
 .dock-body { flex: 1; min-height: 0; min-width: 0; display: flex; flex-direction: column; }
 .dock-body > .panel { flex: 1; min-height: 0; }
@@ -173,7 +161,7 @@ body.has-titlebar #titlebar {
 .dock-ghost { position: fixed; z-index: 2000; pointer-events: none; display: flex; align-items: center; gap: 6px; padding: 3px 8px 3px 3px; background: var(--bg-2); border: 1px solid var(--line); box-shadow: var(--float-shadow); font: 400 10px var(--label); color: var(--fg); }
 #dock-drop { position: fixed; z-index: 1999; pointer-events: none; background: color-mix(in srgb, var(--accent) 18%, transparent); outline: 2px solid var(--accent); outline-offset: -2px; }
 
-/* The rail: a letter per panel, the same keys that summon them in den. */
+/* The rail: a letter per panel, the same keys that bring them forward. */
 #rail { display: flex; flex-direction: column; align-items: center; gap: 6px; padding-top: 10px; border-right: 1px solid var(--line-2); background: var(--bg-0); }
 .rail-key {
   position: relative; width: 30px; height: 30px; display: grid; place-items: center; padding: 0;
@@ -203,57 +191,10 @@ body.has-titlebar #titlebar {
 #preview[hidden], #workbench[hidden], #viewer[hidden] { display: none; }
 #preview { display: flex; align-items: center; justify-content: center; background: var(--bg-stage); position: relative; overflow: hidden; }
 
-/* ---- a panel, wherever it is: head and body. Docked, the head is a label row (or
-   nothing); floating, it is a title bar you drag; in a window of its own, it is the
-   window's title bar. */
+/* ---- a panel: its group's head is its head */
 .panel { display: flex; flex-direction: column; min-width: 0; min-height: 0; height: 100%; background: var(--bg-0); }
-/* Its head shows only when it floats or has a window: then it is a title bar. */
-.panel-head { flex: none; display: flex; align-items: center; gap: 8px; padding: 0 8px; height: 28px; min-width: 0; background: var(--bg-2); cursor: grab; user-select: none; }
-.panel-head .ptitle { font: 400 10px var(--label); color: var(--fg); white-space: nowrap; }
-.panel-head .spacer { flex: 1; }
 .panel-body { flex: 1; min-height: 0; min-width: 0; position: relative; display: flex; flex-direction: column; }
 .panel-body > * { flex: 1; min-height: 0; }
-/* Docked, its group's head is its head. */
-.panel.docked > .panel-head { display: none; }
-/* Floating: over whatever is behind it, and the only thing in the editor with a shadow. */
-#floating { position: absolute; left: 0; right: 0; top: calc(var(--titlebar-h) + var(--topbar-h)); bottom: var(--status-h); pointer-events: none; z-index: 30; }
-.panel.floating {
-  position: absolute; pointer-events: auto; height: auto; overflow: hidden;
-  background: var(--float-bg); border: 1px solid var(--line); box-shadow: var(--float-shadow);
-}
-.panel.floating .panel-body { background: transparent; }
-.panel.floating.dragging { opacity: 0.92; }
-/* Resizing a floating panel: a strip along each side and a square at each corner, inside
-   its border (the panel clips what is outside it). Only while it floats. */
-.prs { position: absolute; z-index: 3; display: none; }
-.panel.floating .prs { display: block; }
-.prs.n, .prs.s { left: 10px; right: 10px; height: 5px; cursor: ns-resize; }
-.prs.e, .prs.w { top: 10px; bottom: 10px; width: 5px; cursor: ew-resize; }
-.prs.n { top: 0; } .prs.s { bottom: 0; } .prs.e { right: 0; } .prs.w { left: 0; }
-.prs.ne, .prs.nw, .prs.se, .prs.sw { width: 12px; height: 12px; }
-.prs.ne { top: 0; right: 0; cursor: nesw-resize; } .prs.sw { bottom: 0; left: 0; cursor: nesw-resize; }
-.prs.nw { top: 0; left: 0; cursor: nwse-resize; } .prs.se { bottom: 0; right: 0; cursor: nwse-resize; }
-/* The one that is drawn: two short diagonals in the bottom-right corner, brighter under the
-   pointer, so a panel says it can be resized before anyone has to find out. */
-.prs.se { background: linear-gradient(135deg, transparent 0 55%, var(--fg-3) 55% 62%, transparent 62% 72%, var(--fg-3) 72% 79%, transparent 79%); }
-.prs.se:hover, .panel.resizing .prs.se { background: linear-gradient(135deg, transparent 0 55%, var(--accent) 55% 62%, transparent 62% 72%, var(--accent) 72% 79%, transparent 79%); }
-.panel.resizing { user-select: none; }
-/* A panel dragged against the window's edge: past it, it becomes a window of its own. */
-.edge-hint { position: absolute; top: 0; bottom: 0; width: 4px; z-index: 40; pointer-events: none; border-left: 4px dashed var(--accent); }
-.edge-hint span {
-  position: absolute; top: 50%; white-space: nowrap; padding: 6px 10px; font-size: 11px;
-  color: var(--accent-text); background: var(--float-bg); border: 1px solid var(--line);
-}
-.edge-hint.right span { right: 10px; }
-.edge-hint.left span { left: 6px; }
-/* A panel in a window of its own fills it. */
-body.solo #app { display: block; }
-body.solo #app > :not(#floating):not(#toasts):not(#titlebar) { display: none; }
-body.solo #floating { position: static; height: 100%; pointer-events: auto; }
-.panel.solo { height: 100vh; }
-.panel.solo > .panel-head { -webkit-app-region: drag; cursor: default; }
-.panel.solo > .panel-head button { -webkit-app-region: no-drag; }
-
 /* ---- the transport, under the frame */
 #transport { display: flex; align-items: center; gap: 10px; padding: 0 16px; background: var(--bg-bar); border-top: 1px solid var(--line-2); font-size: 12px; min-width: 0; overflow: hidden; }
 #transport button { background: none; border: 0; padding: 2px 4px; color: var(--fg); }
@@ -264,10 +205,7 @@ body.solo #floating { position: static; height: 100%; pointer-events: auto; }
 #transport select { width: auto; background: none; border: 0; color: var(--fg-2); padding: 2px; }
 #transport .size { color: var(--fg-2); }
 
-/* ---- the status line, vim's: the mode, then what you have, then what the agent is doing */
-#statusline .mode { cursor: pointer; }
-#statusline .agent::before { content: "● "; }
-#statusline .agent.idle::before { content: "○ "; }
+/* ---- the status line: what you have, then the jobs */
 #statusline .clickable { cursor: pointer; }
 #statusline .clickable:hover { background: color-mix(in srgb, var(--on-accent) 12%, transparent); }
 #statusline :empty { display: none; }
@@ -334,7 +272,6 @@ button.tool { background: none; border-color: transparent; padding: 3px 4px; col
 button.tool:hover { color: var(--fg); }
 .lib-body { flex: 1; min-height: 0; overflow: auto; padding: 0 10px 8px; }
 #inspector { overflow: auto; padding: 12px 14px; min-width: 0; }
-.panel.floating #inspector { padding: 10px 12px; }
 #inspector .insp-head { margin: 0 0 4px; }
 #inspector .insp-kicker { font: 400 10px/1.3 var(--label); color: var(--fg-2); text-transform: lowercase; margin-bottom: 4px; }
 #inspector .insp-name { font-size: 14px; color: var(--fg); overflow-wrap: anywhere; }
@@ -740,99 +677,8 @@ kbd { font: 10px var(--mono); border: 1px solid var(--line); border-radius: 3px;
 /* A font var: the family list and the add button beside it. */
 .field .row select { flex: 1 1 0; min-width: 0; }
 
-/* ---- den: the frame, full-bleed, and what the agent did over it ---------------------
-   The panels are summoned over the frame (`#floating`); everything else of power's is
-   hidden, not unmounted, so switching is a class and nothing reloads. */
-#den { display: none; }
-#app.den { grid-template-rows: minmax(0, 1fr); }
-body.has-titlebar #app.den { grid-template-rows: var(--titlebar-h) minmax(0, 1fr); }
-#app.den #topbar, #app.den #rail, #app.den #statusline, #app.den #transport { display: none; }
-#app.den #main { grid-template-columns: minmax(0, 1fr); }
-/* The dock stays where it is, out of sight, and the frame is lifted out of it to fill the
-   window: moving the frame instead would reload every overlay iframe in it. */
-/* Skipped, not merely invisible: `visibility` is inherited, so hiding them restyled every
-   docked panel on each switch, and den still laid them out on every frame. */
-#app.den .dock-group, #app.den .dock-grip { content-visibility: hidden; }
-#app.den #center { position: fixed; left: 0; right: 0; top: var(--titlebar-h); bottom: 0; z-index: 5; grid-template-rows: minmax(0, 1fr) var(--den-rail-h); }
-#app.den #floating { top: var(--titlebar-h); bottom: var(--den-rail-h); }
-#app.den #toasts { bottom: calc(var(--den-rail-h) + 12px); }
-#app.den #den { display: block; position: absolute; inset: var(--titlebar-h) 0 0 0; pointer-events: none; z-index: 20; }
-#den > * { pointer-events: auto; }
-#den .den-scrim { position: absolute; left: 0; right: 0; top: 0; height: 110px; pointer-events: none; background: linear-gradient(var(--scrim), transparent); }
-.den-hud { position: absolute; left: 28px; top: 22px; display: flex; align-items: center; gap: 12px; font-size: 13px; color: var(--fg); pointer-events: none; }
-.den-chip { font: 400 13px var(--label); background: var(--accent); color: var(--on-accent); padding: 2px 7px; }
-.den-seq { color: var(--fg); }
-.den-status { color: var(--fg-2); }
-/* The cursor after what the agent is doing: on, off, on — a terminal's, not a fade. */
-.den-cursor { margin-left: -10px; color: var(--fg-2); }
-.den-cursor.live { animation: blink 1s steps(1) infinite; }
-@keyframes blink { 50% { opacity: 0; } }
-.den-power { position: absolute; right: 30px; top: 20px; background: var(--bg-0); border: 1px solid var(--line); border-radius: 0; color: var(--fg); padding: 5px 11px; }
-.den-power:hover { border-color: var(--fg-2); }
-/* Where the agent last looked: four corners, nothing between them. */
-.den-vf { position: absolute; pointer-events: none; }
-.den-vf[hidden] { display: none; }
-.vf-c { position: absolute; width: 28px; height: 28px; border: 0 solid var(--accent); }
-.vf-c.tl { left: -4px; top: -4px; border-left-width: 4px; border-top-width: 4px; }
-.vf-c.tr { right: -4px; top: -4px; border-right-width: 4px; border-top-width: 4px; }
-.vf-c.bl { left: -4px; bottom: -4px; border-left-width: 4px; border-bottom-width: 4px; }
-.vf-c.br { right: -4px; bottom: -4px; border-right-width: 4px; border-bottom-width: 4px; }
-.den-caption {
-  position: absolute; left: 50%; bottom: 130px; transform: translateX(-50%); max-width: min(900px, 80%);
-  display: flex; align-items: baseline; gap: 14px; padding: 9px 20px; background: var(--caption-bg); pointer-events: none;
-}
-.den-caption[hidden] { display: none; }
-.den-caption .rev { font: 14px var(--mono); color: var(--accent-text); flex: none; }
-.den-caption .text { font: 500 21px/1.3 var(--sans); color: var(--fg); }
-/* The rail under the frame. */
-.den-rail {
-  position: absolute; left: 0; right: 0; bottom: 0; height: var(--den-rail-h); display: flex; align-items: center; gap: 18px; padding: 0 30px;
-  background: var(--bg-0); border-top: 1px solid var(--line-2);
-}
-.den-play { width: 34px; height: 34px; border-radius: 50%; padding: 0; display: grid; place-items: center; background: none; border: 1px solid var(--line); color: var(--fg); flex: none; }
-.den-time { font-size: 13px; color: var(--fg); flex: none; }
-.den-time.end { color: var(--fg-2); }
-.den-track { position: relative; flex: 1; height: 54px; cursor: pointer; min-width: 80px; }
-.dr-ticks { position: absolute; left: 0; right: 0; top: 30px; height: 8px; border-bottom: 1px solid var(--line); }
-.dr-ticks span { position: absolute; bottom: 0; width: 1px; height: 4px; background: var(--line); }
-.dr-ticks span.big { height: 8px; background: var(--fg-3); }
-/* The track's width, moved by `translateX(n%)` — of its own width, the track's — with the
-   line at its left edge. */
-.dr-head { position: absolute; top: 16px; bottom: 0; left: 0; right: 0; pointer-events: none; will-change: transform; }
-.dr-head::before { content: ""; position: absolute; top: 0; bottom: 0; left: -1px; width: 2px; background: var(--fg); }
-.dr-rev { position: absolute; top: 20px; width: 9px; height: 9px; margin-left: -4.5px; background: var(--accent); cursor: pointer; }
-.dr-rev span { position: absolute; bottom: 13px; left: 50%; transform: translateX(-50%); font-size: 10px; color: var(--fg-2); white-space: nowrap; }
-.dr-rev.latest { width: 11px; height: 11px; margin-left: -5.5px; top: 19px; box-shadow: 0 0 0 3px var(--accent-ring); }
-.dr-rev.latest span { color: var(--accent-text); }
-.dr-marker { position: absolute; top: 44px; width: 9px; height: 9px; margin-left: -4.5px; border-radius: 50%; background: var(--sel); cursor: pointer; }
-.dr-marker.agent { background: var(--accent); }
-.den-keys { display: flex; gap: 4px; flex: none; }
-.den-key { width: 30px; height: 30px; padding: 0; border-radius: 0; background: none; border: 1px solid var(--line); color: var(--fg-body); }
-.den-key.on { background: var(--fg); border-color: var(--fg); color: var(--bg-0); }
-.den-key[data-panel="agent"].on { background: var(--accent); border-color: var(--accent); color: var(--on-accent); }
-.den-marker { display: flex; align-items: center; gap: 7px; flex: none; background: none; border: 1px solid var(--sel); border-radius: 0; color: var(--sel); padding: 5px 12px; }
-.den-marker .dot { width: 9px; height: 9px; border-radius: 50%; background: var(--sel); }
-
-/* ---- the new panels: agent, history, markers, render queue, fonts */
-.agent-panel, .history-panel, .markers-panel, .queue-panel, .fonts-panel { overflow: auto; padding: 10px 14px 14px; display: flex; flex-direction: column; gap: 4px; }
-.ag-now { display: flex; align-items: center; gap: 12px; padding: 4px 0 12px; }
-.ag-state { color: var(--accent-text); font-size: 13px; }
-.ag-doing { color: var(--fg-2); font-size: 11px; }
-.ag-calls { display: flex; flex-direction: column; gap: 12px; }
-.ag-call-head { font-size: 12px; }
-.ag-call-head b { font-weight: 700; }
-.ag-call-head .muted { color: var(--fg-2); }
-.ag-rev { color: var(--accent-text); margin-right: 6px; }
-.ag-look { margin-right: 6px; color: var(--fg); }
-.ag-ok { margin-right: 6px; color: var(--diff-add); }
-.ag-bad { margin-right: 6px; color: var(--diff-del); }
-.ag-summary { font: 13px/1.35 var(--sans); color: var(--fg); }
-.ag-error { font-size: 11px; color: var(--danger); }
-.ag-call.done:not(:first-child) .ag-call-head b { color: var(--fg-body); }
-.ag-call.cancelled .ag-call-head b { color: var(--fg-3); text-decoration: line-through; }
-.ag-frames { display: flex; gap: 4px; margin-top: 4px; }
-.ag-frames img { width: 64px; height: 36px; object-fit: cover; border: 1px solid var(--line); background: var(--bg-stage); }
-.ag-frames img:last-child { outline: 2px solid var(--accent); outline-offset: -2px; }
+/* ---- the side panels: history, markers, render queue, fonts */
+.history-panel, .markers-panel, .queue-panel, .fonts-panel { overflow: auto; padding: 10px 14px 14px; display: flex; flex-direction: column; gap: 4px; }
 
 .hist-filters { display: flex; gap: 4px; padding-bottom: 8px; }
 button.chip { padding: 1px 8px; border-radius: 0; color: var(--fg-2); font-size: 11px; }
@@ -854,13 +700,12 @@ button.hist-restore:hover { color: var(--accent-text); }
 .mk-seq { margin: 6px 0 -4px; }
 .mk-card { display: grid; grid-template-columns: 22px minmax(0, 1fr) auto; gap: 10px; align-items: start; padding: 10px; border: 1px solid var(--line); cursor: pointer; }
 .mk-card:hover { border-color: var(--fg-3); }
-.mk-card.reading { border-color: var(--sel); background: var(--marker-bg); }
 .mk-n { width: 20px; height: 20px; border-radius: 50%; background: var(--sel); color: var(--bg-0); display: grid; place-items: center; font-size: 10.5px; font-weight: 700; }
 .mk-card.done .mk-n { background: none; border: 1px solid var(--sel); color: var(--sel); }
 .mk-text { font: 13px/1.35 var(--sans); color: var(--fg); overflow-wrap: anywhere; white-space: pre-line; }
 .mk-meta { font-size: 10.5px; color: var(--sel); }
 .mk-card.done .mk-meta { color: var(--ok); }
-.mk-card:not(.done):not(.reading) .mk-meta { color: var(--fg-2); }
+.mk-card:not(.done) .mk-meta { color: var(--fg-2); }
 .mk-acts { display: flex; gap: 6px; }
 button.mk-act { background: none; border: 0; padding: 0 2px; color: var(--fg-3); }
 button.mk-act:hover { color: var(--fg); }
@@ -904,9 +749,6 @@ button.mk-remove:hover { color: var(--danger); }
 .palette-row { display: flex; justify-content: space-between; align-items: center; gap: 12px; padding: 6px 14px; color: var(--fg-body); cursor: pointer; }
 .palette-row.on { background: var(--bg-2); color: var(--fg); box-shadow: inset 2px 0 0 var(--accent); }
 .palette-empty { padding: 10px 14px; color: var(--fg-3); }
-/* In den the frame reaches the top corner, where "power ↗" is: the engine badge goes low. */
-#app.den .stage .badge { top: auto; bottom: 8px; }
-
 /* Picking a region of the picture (`regionpick.ts`): a sheet over the frame that takes the
    drag, the band it draws, and what it is for. */
 .region-pick { position: fixed; z-index: 2500; cursor: crosshair; background: color-mix(in srgb, var(--bg) 18%, transparent); touch-action: none; }

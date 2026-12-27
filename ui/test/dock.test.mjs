@@ -118,14 +118,28 @@ describe("the dock", { skip: why ? `skipping: ${why}` : false }, () => {
     assert.ok(ix >= cx + cw - 2, "the inspector is right of the frame");
   });
 
-  it("docks a floating panel dragged by its title bar onto a group", async () => {
-    // The agent has no place in the dock to start with: its letter floats it.
-    await key("a");
-    await page.until(`!!document.querySelector('.panel.floating[data-panel="agent"]')`);
-    const [hx, hy] = await box('.panel.floating[data-panel="agent"] .panel-head');
-    const [x, y, w, h] = await group("timeline");
-    await drag([hx + 70, hy + 14], [x + w / 2, y + h / 2]);
-    await page.until(`!document.querySelector('.panel.floating[data-panel="agent"]') && ${GROUPS}.includes("timeline+queue+agent*")`);
+  it("changes nothing when a tab is dropped off the dock", async () => {
+    const before = await page.eval(GROUPS);
+    const [x, y, w] = await box("#topbar");
+    await drag(await tab("queue"), [x + w / 2, y + 10]);
+    assert.equal(await page.eval(GROUPS), before);
+    assert.equal(await page.eval(`!!document.querySelector(".dock-ghost, #dock-drop")`), false);
+  });
+
+  it("drops a panel this build no longer has from a stored arrangement", async () => {
+    await page.eval(`(() => {
+      const t = JSON.parse(localStorage.getItem("kuma.dock"));
+      const group = (n) => n.kind === "group" ? n : (n.children ?? []).map(group).find(Boolean);
+      const g = group(t);
+      g.tabs.push("agent", "scopes");
+      g.active = "agent";
+      localStorage.setItem("kuma.dock", JSON.stringify(t));
+      location.reload();
+      return true;
+    })()`);
+    await page.until(`document.readyState === "complete" && !!document.querySelector(".dock-tab")`);
+    assert.equal(await page.eval(`!!document.querySelector('[data-panel="agent"], [data-panel="scopes"]')`), false);
+    assert.ok((await page.eval(GROUPS)).startsWith("bin*+blueprints+fonts"));
   });
 
   it("keeps the arrangement across a reload, and the rail brings a tab to the front", async () => {

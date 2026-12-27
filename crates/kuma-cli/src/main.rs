@@ -469,7 +469,7 @@ async fn on_daemon(cli: &Cli, path: &str, command: &str, mut body: serde_json::V
     Ok(Some(j["result"].clone()))
 }
 
-/// Who a command's edits and jobs are from, for the history, the activity feed and the
+/// Who a command's edits and jobs are from, for the history, the queue and the
 /// markers it adds: the agent's when Claude Code runs it (`CLAUDECODE` in its shells), as
 /// over MCP, so an agent working from the shell is not taken for someone else; else `cli`.
 fn origin(what: &str) -> String {

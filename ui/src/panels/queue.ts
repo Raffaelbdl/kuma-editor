@@ -5,7 +5,7 @@
 //
 // The rows are the dialog's list (`jobList`), drawn smaller.
 
-import { who } from "../agent";
+import { who } from "../authors";
 import { api } from "../api";
 import { desktop } from "../desktop";
 import { button, el, plural, reconcile } from "../dom";

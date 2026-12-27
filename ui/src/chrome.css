@@ -20,7 +20,7 @@ button.primary { background: var(--accent); border-color: var(--accent); color: 
 /* The window: the top bar, the page, the status line — the chrome's heights once, which
    whatever lays itself out round them measures from. The editor's desktop windows add a
    title bar above (`style.css`), nothing in a browser. */
-:root { --titlebar-h: 0px; --topbar-h: 44px; --status-h: 24px; --den-rail-h: 90px; }
+:root { --titlebar-h: 0px; --topbar-h: 44px; --status-h: 24px; }
 #app { height: 100%; display: grid; grid-template-rows: var(--topbar-h) minmax(0, 1fr) var(--status-h); }
 
 /* Scrollbars, themed. `scrollbar-*` is the standard property; the `::-webkit-` rules are

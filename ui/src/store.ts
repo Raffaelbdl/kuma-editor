@@ -1,5 +1,5 @@
 import { api, subscribeEvents } from "./api";
-import type { Activity, BlueprintInfo, Clip, DaemonEvent, Effect, FontFamily, HistoryEntry, Job, LibraryInfo, Marker, MarkerInfo, OverlayInfo, PatchOp, Project, Track, TrackKind, Transition } from "./types";
+import type { BlueprintInfo, Clip, DaemonEvent, Effect, FontFamily, HistoryEntry, Job, LibraryInfo, Marker, MarkerInfo, OverlayInfo, PatchOp, Project, Track, TrackKind, Transition } from "./types";
 import { allClips, clipPathOf, fpsValue, freeId, isFinal, isFileSource, isOverlaySource, nearest, seqDuration, seqPath, sequenceIds, sequenceOf } from "./types";
 
 /** A clip found in the project: where it is, as the record every edit of it starts from. */
@@ -78,11 +78,6 @@ export interface State {
   entries: string[];
   connected: boolean;
   jobs: Record<number, Job>;
-  /** Power (panels docked round the frame) or den (the frame, panels summoned over it).
-   *  View state, this browser's (`panelhost.ts`). */
-  mode: "power" | "den";
-  /** The agent's tool calls, newest first, as the daemon heard of them over MCP. */
-  activity: Activity[];
   /** The project's history, newest first: every step, who made it, and refused patches. */
   history: HistoryEntry[];
   /** Every sequence's markers as the daemon lists them: who left each, and whether it is
@@ -93,7 +88,7 @@ export interface State {
 type Listener = (s: State) => void;
 
 class Store {
-  state: State = { project: null, blueprints: [], libraries: [], manifests: {}, fonts: [], previewStamp: 0, sequence: "", selection: null, track: null, clipboard: null, effectClipboard: null, autoKey: false, reloading: false, playhead: 0, playing: false, starting: "", zoom: 60, tab: SEQUENCE_TAB, sequences: [], entries: [], connected: false, jobs: {}, mode: "power", activity: [], history: [], markerList: [] };
+  state: State = { project: null, blueprints: [], libraries: [], manifests: {}, fonts: [], previewStamp: 0, sequence: "", selection: null, track: null, clipboard: null, effectClipboard: null, autoKey: false, reloading: false, playhead: 0, playing: false, starting: "", zoom: 60, tab: SEQUENCE_TAB, sequences: [], entries: [], connected: false, jobs: {}, history: [], markerList: [] };
   private listeners = new Set<Listener>();
   private refreshing: Promise<void> | null = null;
   private refreshAgain = false;
@@ -153,16 +148,15 @@ class Store {
       this.set({ connected });
       // Events only say what happens from now on: what is already queued or running (or
       // happened while the socket was down) comes from the daemon's own table.
-      if (connected) { void this.loadJobs(); void this.loadAgent(); }
+      if (connected) { void this.loadJobs(); void this.loadSession(); }
     });
   }
 
-  /** The agent's side of the session — its calls, the history, the markers — from the daemon's
+  /** The session's side of the project, the history and the markers, from the daemon's
    *  own tables, as jobs are: events only say what happens from now on. A daemon older
    *  than these endpoints answers 404, and the panels say there is nothing yet. */
-  private async loadAgent() {
-    const [a, h] = await Promise.all([api.activity().catch(() => null), api.history().catch(() => null)]);
-    this.set({ ...(a ? { activity: a.activity } : {}), ...(h ? { history: h.entries } : {}) });
+  private loadSession() {
+    api.history().then((h) => this.set({ history: h.entries })).catch(() => {});
     // After this, every change to them comes as a `markers` event carrying the list.
     api.markers().then((r) => this.set({ markerList: r.markers })).catch(() => {});
   }
@@ -215,9 +209,6 @@ class Store {
     if (e.type === "project_changed") {
       if (!this.state.project || e.revision !== this.state.project.revision) await this.refresh();
       toast(`${e.origin} → r${e.revision}`, "ok", 1200);
-    } else if (e.type === "activity") {
-      const { type: _, ...a } = e;
-      this.set({ activity: [a, ...this.state.activity.filter((x) => x.id !== a.id)].sort((x, y) => y.id - x.id).slice(0, 100) });
     } else if (e.type === "history") {
       const { type: _, ...h } = e;
       this.set({ history: [h, ...this.state.history].slice(0, 500) });

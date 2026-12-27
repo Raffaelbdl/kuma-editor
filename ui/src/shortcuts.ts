@@ -31,8 +31,8 @@ interface Binding {
 const mod = (e: KeyboardEvent) => e.ctrlKey || e.metaKey;
 /** A bare letter: no Ctrl, Cmd or Alt (Shift is its own binding). */
 const bare = (e: KeyboardEvent, k: string) => e.key.toLowerCase() === k && !mod(e) && !e.altKey && !e.shiftKey;
-/** The panel letters, read off the panels that have one (`PanelSpec.key`): in den they
- *  summon a panel, in power they bring it forward. The panels register after this module
+/** The panel letters, read off the panels that have one (`PanelSpec.key`): each
+ *  brings its panel forward. The panels register after this module
  *  loads, so they are asked for each time; `PANELS` marks where they go in the table. */
 const panelBindings = (): Binding[] => panels.all.filter((s) => s.key).map((s) => ({
   when: (e: KeyboardEvent) => bare(e, s.letter), action: `panel.${s.id}`, list: { where: "Panels" as const, keys: s.letter.toUpperCase(), what: s.key! },
@@ -51,8 +51,6 @@ const entryStep = (e: KeyboardEvent, sign: number) => run(onMedia() ? Cmd.viewer
 const BINDINGS: Binding[] = [
   { when: (e) => mod(e) && e.key.toLowerCase() === "k", action: Cmd.palette, preventDefault: true,
     list: { where: "Panels", keys: "Ctrl + K", what: "Every command, by name" } },
-  { when: (e) => e.key === "`" && !mod(e) && !e.altKey, action: Cmd.toggleMode, preventDefault: true,
-    list: { where: "Panels", keys: "`", what: "Den or power: the frame and what the agent did, or every panel docked" } },
   PANELS,
   // A marker is a note on the frame you are looking at; the workbench and the viewer have no
   // timeline to hold one.
@@ -133,8 +131,6 @@ const GESTURES: { section: Section; does: string; what: string }[] = [
   { section: "Editing", does: "Double-click a marker's flag", what: "Edit its comment (right-click: delete it)" },
   { section: "Editing", does: "Right-click a clip", what: "Split it there, add a transition, copy, group, delete" },
   { section: "Editing", does: "Right-click the ruler", what: "A marker there, with a note or none" },
-  { section: "Panels", does: "Drag a panel's title bar", what: "Move it; near an edge it docks there, past the window's edge it becomes a window" },
-  { section: "Panels", does: "⧉ on a panel", what: "Open it in a window of its own" },
   { section: "Editing", does: "Double-click a track's name", what: "Rename it (or right-click its head)" },
   { section: "Editing", does: "Drag a track's bottom edge", what: "Make it taller or shorter; its caret folds it to a line" },
   { section: "Transport", does: "Ctrl + wheel", what: "Zoom the timeline around the pointer" },

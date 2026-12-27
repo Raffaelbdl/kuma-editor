@@ -1,12 +1,5 @@
-/* The editor's palette, which the desktop shell's launcher wears too.
- *
- * `style.css` says how the editor is laid out and never names a colour; this says what the
- * colours are. They dress the editor's chrome only: no template, bake or render sees them.
- *
- * **No `color-scheme` here, and none on `:root` anywhere.** A dark-scheme root stops
- * Chromium compositing the overlay iframes, so a template's white canvas paints over the
- * video (see the note in `style.css`).
- */
+/* The editor's palette, which the desktop shell's launcher wears too. `style.css` says how the
+   editor is laid out and never names a colour; this says what the colours are. */
 
 :root {
   --bg-0: #121722;
@@ -17,8 +10,7 @@
   --fg: #e6e7eb;
   --fg-2: #9ea7ba;
   --accent: #ff4f00;
-  /* Text on top of `--accent` (the primary button, the status line, an active letter):
-     the app's own black, as the design has it, rather than white. */
+  /* Text on top of `--accent` (the primary button, the status line, an active letter). */
   --on-accent: #0b0c0f;
   --video: #3b6ea5;
   --overlay: #b0532a;
@@ -39,8 +31,7 @@
   --clip-edge: rgba(255, 255, 255, 0.15);
   --clip-edge-strong: rgba(255, 255, 255, 0.55);
   --clip-sub: rgba(255, 255, 255, 0.7);
-  /* Axis colours, for the vector rows: X, Y, Z, and W for a fourth edge. Muted against a
-     game engine's neon — they sit beside a picture whose colours are the work. */
+  /* Axis colours, for the vector rows: X, Y, Z, and W for a fourth edge. */
   --axis-x: #d9576b;
   --axis-y: #59c07a;
   --axis-z: #5b8dd9;
@@ -49,8 +40,7 @@
   --bg-stage: #0c1018;
   --bg-bar: #151b27;
   --line-2: #222a39;
-  /* Text in four steps: the value, body copy that is not the value, a label, and what is
-     there to be skipped (a ruler's numbers, a disabled row). */
+  /* Text in four steps: the value, body copy that is not the value, a label. */
   --fg-body: #c4c8d2;
   --fg-3: #66718a;
   /* The accent as text on the dark: a revision number, a note of the agent's. */

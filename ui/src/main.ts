@@ -1,6 +1,4 @@
 // Bootstrap: load the project, mount the panels, wire the surfaces that drive them.
-// Nothing here knows how a panel works — they meet through `commands.ts`, and where each
-// one is on screen is `panelhost.ts`'s business.
 
 import { Cmd, command } from "./commands";
 import { desktop, initDesktop, pickAndAddMedia } from "./desktop";
@@ -56,8 +54,7 @@ function projectCommands() {
   command(Cmd.addTrack, "Add Track", (kind) => addTrack(kind as TrackKind));
 }
 
-/** The panels, as modules: each draws into one element of its own, and the panel host
- *  (`panelhost.ts`) puts that element in the dock. */
+/** The panels, as modules: each draws into one element of its own. */
 function registerPanels() {
   // The side panels' order is also the rail's.
   const libraryEl = el("aside");
@@ -92,14 +89,12 @@ function registerPanels() {
 
 async function main() {
   await store.init();
-  // The panels first: the dock is read back knowing which ones there are. They draw into
-  // elements of their own, which the dock puts somewhere.
+  // The panels first: the dock is read back knowing which ones there are.
   registerPanels();
-  // The dock's containers, with the frame in its place, before the preview gives the frame
-  // iframes that moving it would reload.
+  // The dock's containers, with the frame in its place, before the preview gives the frame iframes
+  // that moving it would reload.
   panels.layoutDock();
-  // Before the panels: the title bar adds a row to the grid, and settling the layout once
-  // is tidier than having every panel measure itself and then measure again.
+  // Before the panels: the title bar adds a row to the grid.
   const app = desktop();
   if (app) initTitlebar(app, store.state.project?.name || "kuma");
 
@@ -116,17 +111,14 @@ async function main() {
   installShortcuts();
   mountRail(document.getElementById("rail")!);
 
-  // The desktop application menu drives the same commands as the toolbar; in a browser
-  // this is a no-op and nothing above changes.
+  // The desktop application menu drives the same commands as the toolbar.
   initDesktop();
 }
 
 main().catch((e) => {
   console.error(e);
-  // Startup reads the document's shape, so a crash here is nearly always a `ui/dist`
-  // built from older sources than the project it was handed — `ui/dist` is not in git,
-  // so a pull leaves it behind. The raw message ("t.tracks is not iterable") names
-  // nothing anyone can act on, so say the likely cause next to it.
+  // Startup reads the document's shape, so a crash here is nearly always a `ui/dist` built from
+  // older sources than the project it was handed.
   toast(`Failed to start: ${e.message}`, "err", 60000);
   toast("This usually means ui/dist was built from older sources. Run `npm run rebuild` in the kuma checkout (or `npm run build` in ui/), then reload.", "err", 60000);
 });

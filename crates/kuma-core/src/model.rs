@@ -91,8 +91,8 @@ impl Default for Project {
 }
 
 impl Project {
-    /// The folders `libraries` names, relative ones resolved against `root`, the project's,
-    /// and `..` taken out (`/v/one/../house` is `/v/house`), so each has one spelling.
+    /// The folders `libraries` names, relative ones resolved against `root`, the project's, and
+    /// `..` taken out (`/v/one/../house` is `/v/house`).
     pub fn library_dirs(&self, root: &std::path::Path) -> Vec<std::path::PathBuf> {
         use std::path::Component;
         let resolve = |l: &String| {
@@ -112,8 +112,7 @@ impl Project {
     }
 
 
-    /// A fresh project with the three default tracks (video, overlays, audio). Used by
-    /// `kuma init` and by the daemon when the project file does not exist yet.
+    /// A fresh project with the three default tracks (video, overlays, audio).
     pub fn new_default(name: impl Into<String>, width: u32, height: u32, fps: Fps) -> Self {
         let track = Track::empty;
         let main = BinItem::of(
@@ -165,8 +164,6 @@ impl Project {
     }
 
     /// The sequence a job should treat as its root: the one asked for, or the master.
-    /// Every entry point that takes an optional sequence resolves it here, so they cannot
-    /// drift on either the default or the wording of the refusal.
     pub fn sequence_or_master(&self, id: Option<&str>) -> Result<&BinId, String> {
         let wanted = id.unwrap_or(&self.master);
         // Borrow the id out of the bin so the caller gets one that outlives its argument.
@@ -176,14 +173,12 @@ impl Project {
         }
     }
 
-    /// Every clip in the project, with the sequence it lives on. Cheap enough to walk:
-    /// jobs that touch "every overlay clip" use this rather than knowing about nesting.
+    /// Every clip in the project, with the sequence it lives on.
     pub fn all_clips(&self) -> impl Iterator<Item = (&BinId, &Track, &Clip)> {
         self.sequences().flat_map(|(id, s)| s.tracks.iter().flat_map(move |t| t.clips.iter().map(move |c| (id, t, c))))
     }
 
-    /// A sequence's own duration in seconds: the latest clip end across its tracks. An id
-    /// that is not a sequence measures 0.
+    /// A sequence's own duration in seconds: the latest clip end across its tracks.
     pub fn seq_duration(&self, id: &str) -> f64 {
         self.seq(id).map(Sequence::duration).unwrap_or(0.0)
     }
@@ -193,8 +188,7 @@ impl Project {
         self.seq_duration(&self.master)
     }
 
-    /// Find a clip by id, anywhere in the project. Clip ids are unique across every
-    /// sequence, which is what lets the daemon address one by id alone.
+    /// Find a clip by id, anywhere in the project.
     pub fn find_clip(&self, id: &str) -> Option<(&BinId, &Track, &Clip)> {
         self.all_clips().find(|(_, _, c)| c.id == id)
     }
@@ -204,9 +198,8 @@ impl Project {
         self.sequences().find_map(|(sid, seq)| seq.tracks.iter().enumerate().find_map(|(ti, t)| t.clips.iter().position(|c| c.id == id).map(|ci| (sid.clone(), ti, ci))))
     }
 
-    /// Sequences reachable from `root`, **innermost first**: the order the compiler must
-    /// emit tractors in, so an outer sequence only ever references one already written.
-    /// `Err` carries the reference chain that closes a cycle, ending on the repeat.
+    /// Sequences reachable from `root`, **innermost first**: the order the compiler must emit
+    /// tractors in.
     pub fn compile_order(&self, root: &str) -> Result<Vec<BinId>, Vec<BinId>> {
         let mut walk = SequenceWalk::default();
         walk.visit(self, root)?;
@@ -214,16 +207,12 @@ impl Project {
     }
 
     /// Refuse a bin in which any sequence contains itself, returning the ring that closes.
-    /// One walk for the whole bin rather than one per sequence: the visited set is shared,
-    /// so an entry reached from several roots is expanded once.
     pub fn check_cycles(&self) -> Result<(), Vec<BinId>> {
         let mut walk = SequenceWalk::default();
         self.sequences().try_for_each(|(id, _)| walk.visit(self, id))
     }
 
-    /// Whether a clip contributes audible sound: what decides if its track needs an audio
-    /// mix. Stated once here because the compiler asks the same question of the same clip,
-    /// and the two answers have to agree or a render comes out silent.
+    /// Whether a clip contributes audible sound: what decides if its track needs an audio mix.
     pub fn clip_has_audio(&self, clip: &Clip) -> bool {
         !clip.muted
             && match self.item(clip) {
@@ -233,15 +222,7 @@ impl Project {
             }
     }
 
-    /// What a clip on `track` can show and sound — which is what an effect on it has to act
-    /// on to do anything ([`Effect::acts_on`]). `None` for a clip with neither, or whose
-    /// entry does not resolve.
-    ///
-    /// A capability, not a state: muting the clip or its track changes nothing here, so an
-    /// effect stays offered, and valid, across a mute. Picture is the track's to allow (an
-    /// audio track draws none) and the source's to have; sound is the source's alone, the
-    /// probe's word where it has spoken and "yes" for a file it has not, as the daemon
-    /// assumes when it transcribes one.
+    /// What a clip on `track` can show and sound.
     pub fn clip_streams(&self, track: &Track, clip: &Clip) -> Option<Streams> {
         let item = self.item(clip)?;
         let (video, audio) = match &item.source {
@@ -259,10 +240,8 @@ impl Project {
         !track.muted && track.clips.iter().any(|c| self.clip_has_audio(c))
     }
 
-    /// What `track` gives a graph of `streams`: its picture (not when hidden) and its sound
-    /// (not when muted). A track that gives neither is left out of the graph — so a hidden
-    /// overlay track is neither composited nor baked — and the bake set follows this, so the
-    /// compiler and the daemon cannot disagree on which overlays need a bake.
+    /// What `track` gives a graph of `streams`: its picture (not when hidden) and its sound (not
+    /// when muted).
     pub fn track_streams(&self, track: &Track, streams: Streams) -> (bool, bool) {
         (track.kind != TrackKind::Audio && !track.hidden && streams.video(), streams.audio() && self.track_has_audio(track))
     }
@@ -284,9 +263,7 @@ impl Project {
         walk(self, id, &mut HashSet::new())
     }
 
-    /// How many frames the producer behind `clip` has, rounded as MLT counts them: a
-    /// sequence's own length, or a probed file's duration at the clip's speed. `None` when
-    /// unknown, and for a still, a colour or an overlay, which are made to any length.
+    /// How many frames the producer behind `clip` has, rounded as MLT counts them.
     pub fn source_frames(&self, clip: &Clip) -> Option<i64> {
         let item = self.item(clip)?;
         if item.is_sequence() {
@@ -298,10 +275,8 @@ impl Project {
         }
     }
 
-    /// The source frame a freeze at `t` holds (the one the clip shows `t` seconds from its
-    /// start, kept to a frame the source has) and whether it had to be kept. A still, a
-    /// colour or an overlay counts from its own zero and has the clip's frames plus the
-    /// dissolve `handles` (before, after) cut around them.
+    /// The source frame a freeze at `t` holds (the one the clip shows `t` seconds from its start,
+    /// kept to a frame the source has) and whether it had to be kept.
     pub fn held_frame(&self, clip: &Clip, t: f64, handles: (i64, i64)) -> (i64, bool) {
         let (first, end) = clip.source_span(self.fps);
         let timed = self.item(clip).is_some_and(BinItem::is_timed_media);
@@ -325,8 +300,7 @@ impl Project {
         self.item(clip).map_or(&[][..], |i| &i.effects[..]).iter().chain(&clip.effects)
     }
 
-    /// `base` if it is free, else `base-2`, `base-3`… — the shape the editor names bin
-    /// entries in, so a minted id reads like one someone typed.
+    /// `base` if it is free, else `base-2`, `base-3`….
     pub fn free_bin_id(&self, base: &str) -> BinId {
         self.free_bin_id_besides(base, &HashSet::new())
     }
@@ -336,8 +310,8 @@ impl Project {
         id_series(base).find(|id| !self.bin.contains_key(id) && !minted.contains(id)).unwrap_or_default()
     }
 
-    /// `n` ids `<b>-1`…`<b>-n` for pieces of one thing, `b` the first of `base`, `base-2`…
-    /// that leaves all of them free.
+    /// `n` ids `<b>-1`…`<b>-n` for pieces of one thing, `b` the first of `base`, `base-2`… that
+    /// leaves all of them free.
     pub fn free_bin_ids(&self, base: &str, n: usize) -> Vec<BinId> {
         id_series(base)
             .map(|b| (1..=n).map(|k| format!("{b}-{k}")).collect::<Vec<_>>())
@@ -367,11 +341,8 @@ impl Project {
         (1..).map(|k| format!("{prefix}{k}")).filter(|id| !taken.contains(id.as_str())).take(n).collect()
     }
 
-    /// Entries the render does not use: placed by no clip, or placed only in sequences
-    /// the master does not reach. Folders, the master and every entry something else is
-    /// listed under are never counted — they are organisation, and removing everything
-    /// listed must not leave an entry whose `parent` is gone. Read-only: removing them is
-    /// an ordinary patch, so it stays the caller's choice.
+    /// Entries the render does not use: placed by no clip, or placed only in sequences the master
+    /// does not reach.
     pub fn unused_entries(&self) -> Unused {
         let parents: HashSet<&str> = self.bin.values().filter_map(|i| i.parent.as_deref()).collect();
         // A cycle is refused by the validator; were one there, the master reaches nothing.
@@ -397,8 +368,7 @@ impl Project {
         unused
     }
 
-    /// Entries listed directly under `parent` (`None` for the top level), in browser
-    /// order: by `order` where set, then by id.
+    /// Entries listed directly under `parent` (`None` for the top level), in browser order.
     pub fn children(&self, parent: Option<&str>) -> Vec<(&BinId, &BinItem)> {
         let mut v: Vec<_> = self.bin.iter().filter(|(_, i)| i.parent.as_deref() == parent).collect();
         v.sort_by_key(|(id, i)| (i.order.unwrap_or(u32::MAX), *id));
@@ -428,8 +398,7 @@ impl SequenceWalk {
         }
         let Some(seq) = p.seq(id) else { return Ok(()) };
         self.path.push(id.to_string());
-        // Visiting a clip that plays something other than a sequence is a no-op, so the
-        // walk does not need to know which clips are which.
+        // Visiting a clip that plays something other than a sequence is a no-op.
         for clip in seq.clips() {
             self.visit(p, &clip.bin)?;
         }
@@ -446,8 +415,7 @@ impl Track {
         Track { id: id.into(), kind, name: name.into(), muted: false, hidden: false, clips: vec![], transitions: vec![] }
     }
 
-    /// Clips with their index in `clips`, sorted by start time — the order the
-    /// validator and the compiler walk.
+    /// Clips with their index in `clips`, sorted by start time.
     pub fn sorted_clips(&self) -> Vec<(usize, &Clip)> {
         let mut v: Vec<(usize, &Clip)> = self.clips.iter().enumerate().collect();
         v.sort_by(|a, b| a.1.start.partial_cmp(&b.1.start).unwrap_or(std::cmp::Ordering::Equal));
@@ -455,8 +423,7 @@ impl Track {
     }
 }
 
-/// Track and clip ids double as XML ids and URL segments: a letter or underscore,
-/// then letters, digits, `_` or `-`.
+/// Track and clip ids double as XML ids and URL segments.
 pub fn is_valid_id(s: &str) -> bool {
     let mut chars = s.chars();
     matches!(chars.next(), Some(c) if c.is_ascii_alphabetic() || c == '_') && chars.all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
@@ -575,8 +542,7 @@ pub struct Sequence {
 }
 
 impl Sequence {
-    /// Every clip on this timeline, in track order. The one place a timeline is walked,
-    /// so a new traversal does not spell the nesting out again.
+    /// Every clip on this timeline, in track order.
     pub fn clips(&self) -> impl Iterator<Item = &Clip> {
         self.tracks.iter().flat_map(|t| t.clips.iter())
     }
@@ -588,9 +554,7 @@ impl Sequence {
 }
 
 impl BinItem {
-    /// True when the source carries its own timeline to seek into, so a clip's `in` is
-    /// meaningful. Stills, colours and overlays all start at their own zero and are
-    /// generated to fit the clip instead; a sequence has a timeline like a media file.
+    /// True when the source carries its own timeline to seek into, so a clip's `in` is meaningful.
     pub fn is_timed_media(&self) -> bool {
         match &self.source {
             BinSource::File { kind, .. } => *kind != MediaKind::Image,
@@ -599,14 +563,12 @@ impl BinItem {
         }
     }
 
-    /// A video or audio file with sound: unless the probe found none, a file is taken to
-    /// have it. What a sound chain on the entry needs.
+    /// A video or audio file with sound: unless the probe found none, a file is taken to have it.
     pub fn sounds(&self) -> bool {
         matches!(&self.source, BinSource::File { kind, .. } if *kind != MediaKind::Image) && self.meta.as_ref().is_none_or(|m| m.has_audio)
     }
 
-    /// Whether this entry may carry `e` on its source: a grade on a file that shows a
-    /// picture, a sound chain's kinds ([`Effect::fits_a_source_sound`]) on one that sounds.
+    /// Whether this entry may carry `e` on its source.
     pub fn takes(&self, e: &Effect) -> bool {
         match e {
             Effect::Grade(_) => matches!(&self.source, BinSource::File { kind, .. } if *kind != MediaKind::Audio),
@@ -626,8 +588,7 @@ impl BinItem {
         matches!(self.source, BinSource::Folder { .. })
     }
 
-    /// A media file the probe found no video in. It renders nothing, so on a video track
-    /// it occupies a lane and shows the tracks below it.
+    /// A media file the probe found no video in.
     pub fn is_audio_only(&self) -> bool {
         matches!(&self.source, BinSource::File { kind, .. } if *kind == MediaKind::Audio)
     }
@@ -674,9 +635,7 @@ pub struct MediaMeta {
     pub alpha: bool,
 }
 
-/// Why a file cannot be media, if it cannot: said when adding one is refused, and
-/// by the validator about an entry that is already in the bin. By name, so it needs no
-/// probe and does not depend on what the machine's ffmpeg was built with.
+/// Why a file cannot be media, if it cannot: said when adding one is refused.
 pub fn unplayable_media(path: &str) -> Option<&'static str> {
     let ext = std::path::Path::new(path).extension()?.to_string_lossy().to_ascii_lowercase();
     // MLT plays an SVG as a blank frame, whatever is in it.
@@ -834,8 +793,8 @@ fn default_min_gain() -> f64 {
 }
 
 impl Clip {
-    /// A plain placement of `bin` over `[start, end)`: from the source's start, at speed 1,
-    /// its own volume, no effects, label or group.
+    /// A plain placement of `bin` over `[start, end)`: from the source's start, at speed 1, its own
+    /// volume, no effects, label or group.
     pub fn placing(id: impl Into<String>, bin: impl Into<String>, start: f64, end: f64) -> Self {
         Clip { id: id.into(), start, end, bin: bin.into(), source_in: 0.0, speed: 1.0, volume: 1.0, muted: false, effects: vec![], label: String::new(), group: String::new() }
     }
@@ -844,9 +803,9 @@ impl Clip {
         self.end - self.start
     }
 
-    /// The producer frames this clip plays, `[first, end)`: where `in` lands, and as many
-    /// frames as the clip lasts. The compiler cuts exactly these (plus any dissolve
-    /// handles), so the validator reads the same span it does.
+    /// The producer frames this clip plays, `[first, end)`: where `in` lands, and as many frames as
+    /// the clip lasts. The compiler cuts exactly these (plus any dissolve handles), so the
+    /// validator reads the same span it does.
     pub fn source_span(&self, fps: Fps) -> (i64, i64) {
         let first = fps.frame(self.source_in / self.speed.abs());
         (first, first + fps.clip_frames(self.start, self.end).len())
@@ -870,8 +829,8 @@ pub enum Ease {
 }
 
 impl Ease {
-    /// Serialization skips the default, so a project that does not ease is unchanged by
-    /// this field existing.
+    /// Serialization skips the default, so a project that does not ease is unchanged by this field
+    /// existing.
     pub fn is_linear(&self) -> bool {
         *self == Ease::Linear
     }
@@ -1360,8 +1319,7 @@ impl Streams {
 }
 
 impl Effect {
-    /// What this effect acts on. The escape hatch's service is opaque, so it is both: an
-    /// image filter nobody asks for an image from costs nothing.
+    /// What this effect acts on.
     pub fn streams(&self) -> Streams {
         match self {
             Effect::Volume { .. }
@@ -1383,29 +1341,18 @@ impl Effect {
         }
     }
 
-    /// Whether a sequence may carry this kind: the ones that act on a mix as a whole and
-    /// read no clip's edges — a gain, a limiter, an auto-level, a filter, an equaliser, a
-    /// compressor. A picture effect on a whole sequence belongs on the clips that place it,
-    /// where it already acts per placement; a fade is about a placement's edges; and `mlt`
-    /// is opaque, so nothing can say it is one of these.
+    /// Whether a sequence may carry this kind: the ones that act on a mix as a whole and read no
+    /// clip's edges.
     pub fn fits_a_sequence(&self) -> bool {
         Self::ON_A_SEQUENCE.contains(&self.kind())
     }
 
     /// The kinds a sequence's mix takes ([`Self::fits_a_sequence`]); `types.ts` mirrors it.
     pub const ON_A_SEQUENCE: [&'static str; 6] = ["volume", "limiter", "auto_level", "high_pass", "eq", "compressor"];
-    /// The kinds a sound file's entry takes ([`Self::fits_a_source_sound`]); `types.ts`
-    /// mirrors it.
+    /// The kinds a sound file's entry takes ([`Self::fits_a_source_sound`]); `types.ts` mirrors it.
     pub const ON_A_SOURCE_SOUND: [&'static str; 5] = ["high_pass", "eq", "compressor", "volume", "limiter"];
 
-    /// Whether a sound file's bin entry may carry this kind, on the source before every
-    /// placement: what a mic's chain is — a filter, an equaliser, a compressor, a limiter
-    /// — which is a fact about the recording. And a static `volume`,
-    /// which says where in the chain the entry's own `volume` acts (it folds into it, as a
-    /// clip's volume folds into the clip's): first when there is none, which is right for
-    /// a linear chain, and after a compressor as its makeup, so that a loudness
-    /// normalisation does not push the recording, hiss and all, into the compressor. Not
-    /// a fade (a placement's edges) and not an auto-level (it follows the placement).
+    /// Whether a sound file's bin entry may carry this kind, on the source before every placement.
     pub fn fits_a_source_sound(&self) -> bool {
         Self::ON_A_SOURCE_SOUND.contains(&self.kind())
     }
@@ -1419,9 +1366,7 @@ impl Effect {
         }
     }
 
-    /// Whether it takes its clip's one place of its kind. Every kind does but `mlt` — whose
-    /// service could be anything — and a masked effect, which is a window of its own: windows
-    /// stack. A match writes the grade that does.
+    /// Whether it takes its clip's one place of its kind.
     pub fn one_per_clip(&self) -> bool {
         !matches!(self, Effect::Mlt { .. }) && self.mask().is_none()
     }
@@ -1456,25 +1401,12 @@ impl Effect {
         }
     }
 
-    /// Whether this effect does anything to a clip carrying `clip` — see
-    /// [`Project::clip_streams`]. The editor offers only the kinds that do, and the
-    /// validator warns about one already placed that does not.
+    /// Whether this effect does anything to a clip carrying `clip` — see [`Project::clip_streams`].
     pub fn acts_on(&self, clip: Streams) -> bool {
         self.streams().meets(clip)
     }
 
-    /// The parameters a keyframe of this kind may set, under the names its static fields
-    /// have. One table, so the validator, the compiler and the editor cannot disagree.
-    ///
-    /// Every kind with a quantity to move is here, static until it is given keys. The
-    /// ones that are not have nothing a key could mean: a fade's numbers are lengths of
-    /// time, so it is an animation already; a blend mode is a choice, and changing it
-    /// mid-clip is a cut; `mlt` properties are strings MLT reads, where an animation
-    /// string can be written directly; a limiter's, an auto-level's and a compressor's
-    /// settings say how they follow the sound, which moves already, and a filter or an
-    /// equaliser that sweeps is a sound effect, not a correction; a freeze's `t` says which frame,
-    /// where a moving one is the clip playing. A grade's light moves — a gain per channel
-    /// beside its LUT — and the rest of it is one LUT for the whole clip.
+    /// The parameters a keyframe of this kind may set, under the names its static fields have.
     pub fn animatable(&self) -> &'static [&'static str] {
         match self {
             Effect::Transform { .. } => &["x", "y", "scale", "rotation", "opacity"],
@@ -1572,8 +1504,7 @@ pub struct Marker {
 }
 
 impl Marker {
-    /// What tells a marker from the others on its sequence, the format having no marker
-    /// ids: its time to the millisecond, `8.600`.
+    /// What tells a marker from the others on its sequence, the format having no marker ids.
     pub fn time_key(t: f64) -> String {
         format!("{t:.3}")
     }
@@ -1618,8 +1549,7 @@ mod tests {
     }
 
     /// One keyframe type for every effect: the parameters are its flattened fields, so a
-    /// transform's `{ t, x, scale }` and a volume's `{ t, gain }` are both instances of
-    /// it — and come back out exactly as they went in, `ease` included only when set.
+    /// transform's `{ t, x, scale }` and a volume's `{ t, gain }` are both instances of it.
     #[test]
     fn a_keyframe_round_trips_as_the_effects_own_parameter_names() {
         let k: Keyframe = serde_json::from_value(json!({ "t": 1.5, "x": 120, "scale": 1.2 })).unwrap();
@@ -1639,9 +1569,8 @@ mod tests {
         assert_eq!(serde_json::to_value(&e).unwrap(), json!({ "type": "blur", "radius": 3.0 }));
     }
 
-    /// A volume is static until it is given keys, like every other kind that moves, and a
-    /// volume written before it had a static gain reads exactly as it did: a key without
-    /// `gain` meant 1, and the static it now falls back to is 1.
+    /// A volume is static until it is given keys, like every other kind that moves, and a volume
+    /// written before it had a static gain reads exactly as it did.
     #[test]
     fn a_volume_is_static_until_keyed_and_an_old_one_reads_the_same() {
         let e: Effect = serde_json::from_value(json!({ "type": "volume", "gain": 0.5 })).unwrap();
@@ -1654,9 +1583,8 @@ mod tests {
         assert!(fade.animatable().is_empty(), "a fade's numbers are lengths of time");
     }
 
-    /// The limiter, the auto-level and the freeze take their defaults, move nothing over
-    /// time, and say which stream they act on; a sequence takes the sound ones, and always
-    /// writes the list, so a patch can append to it.
+    /// The limiter, the auto-level and the freeze take their defaults, move nothing over time, and
+    /// say which stream they act on.
     #[test]
     fn the_new_kinds_default_and_a_sequence_writes_its_effects() {
         let lim: Effect = serde_json::from_value(json!({ "type": "limiter" })).unwrap();
@@ -1674,8 +1602,7 @@ mod tests {
         assert_eq!(serde_json::to_value(&s).unwrap()["effects"], json!([]));
     }
 
-    /// A marker says who left it when it is known, and an older one, which does not, is
-    /// written back exactly as it was read.
+    /// A marker says who left it when it is known, and an older one.
     #[test]
     fn a_marker_carries_its_origin_only_when_it_has_one() {
         let old: Marker = serde_json::from_value(json!({ "t": 1.0, "label": "too dark" })).unwrap();
@@ -1685,8 +1612,8 @@ mod tests {
         assert_eq!(serde_json::to_value(&mine).unwrap()["origin"], "mcp");
     }
 
-    /// Which effects can act on a clip: picture where the track draws one and the source
-    /// has one, sound where the source has it — and a mute changes neither.
+    /// Which effects can act on a clip: picture where the track draws one and the source has one,
+    /// sound where the source has it.
     #[test]
     fn a_clip_carries_what_its_source_has_where_its_track_allows() {
         let p: Project = serde_json::from_value(json!({
@@ -1735,8 +1662,8 @@ mod tests {
         assert!(mlt.acts_on(Streams::Audio) && mlt.acts_on(Streams::Video), "the escape hatch is opaque, so it is offered everywhere");
     }
 
-    /// A sequence is just a fourth kind of bin entry, so everything a clip already does
-    /// applies to it: `in` offsets into its timeline, and its length is its own.
+    /// A sequence is just a fourth kind of bin entry, so everything a clip already does applies to
+    /// it.
     #[test]
     fn a_sequence_is_a_bin_entry_a_clip_can_place() {
         let p: Project = serde_json::from_value(json!({
@@ -1829,8 +1756,8 @@ mod tests {
         // Also inside the untagged source enum, where serde would otherwise drop them.
         let json = r#"{ "bin": { "a": { "source": { "path": "x.mp4", "offset": 3 } } } }"#;
         assert!(serde_json::from_str::<Project>(json).is_err());
-        // `tracks` is what tells a sequence apart from the other sources, so it is
-        // required: an entry with no recognisable source must not become an empty timeline.
+        // `tracks` is what tells a sequence apart from the other sources, so it is required: an
+        // entry with no recognisable source must not become an empty timeline.
         let json = r#"{ "bin": { "a": { "source": { } } } }"#;
         assert!(serde_json::from_str::<Project>(json).is_err());
     }
@@ -1841,9 +1768,8 @@ mod tests {
         assert!(!is_valid_id("") && !is_valid_id("1c") && !is_valid_id("a b") && !is_valid_id("a/b"));
     }
 
-    /// Unused is two questions: placed by nothing at all, and placed only where the master
-    /// never looks. Organisation — folders, the master, an entry something is listed under
-    /// — is neither, so removing everything listed never orphans a child.
+    /// Unused is two questions: placed by nothing at all, and placed only where the master never
+    /// looks.
     #[test]
     fn unused_entries_are_the_unplaced_and_the_placed_only_where_the_master_never_reaches() {
         let p: Project = serde_json::from_value(json!({
@@ -1871,8 +1797,7 @@ mod tests {
         assert_eq!(unused.unreached, [("draft".to_string(), vec!["old".to_string()]), ("logo".to_string(), vec!["draft".to_string()])], "`talk` is in the master too");
     }
 
-    /// The probe's alpha flag is written only when there is one, so a document probed
-    /// before it existed is byte-for-byte what it was.
+    /// The probe's alpha flag is written only when there is one.
     #[test]
     fn alpha_is_written_only_when_a_picture_has_it() {
         let opaque: MediaMeta = serde_json::from_value(json!({ "width": 64, "height": 48, "has_audio": false })).unwrap();

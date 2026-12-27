@@ -1,6 +1,4 @@
-// What the shell decides before it starts anything: which binary, which library, and
-// whether either is too old to trust. All of it is pure filesystem reasoning, so it runs
-// without Electron, a daemon or a display.
+// What the shell decides before it starts anything.
 
 import { strict as assert } from "node:assert";
 import { describe, it } from "node:test";
@@ -15,7 +13,6 @@ const REPO = path.resolve(import.meta.dirname, "..", "..");
 
 const { dir: tmp } = scratch("kuma-app-test-");
 
-/** Run `fn` with these env vars set, restoring whatever was there. */
 function withEnv(vars, fn) {
   const saved = {};
   for (const [k, v] of Object.entries(vars)) {
@@ -74,7 +71,6 @@ describe("stale build detection", () => {
   const warns = (repo, version) => kuma.repoWarnings(repo, version).join(" | ");
 
   it("reports a binary built from a commit HEAD has passed", () => {
-    // A real ancestor of this checkout: the merge the desktop work started from.
     assert.match(warns(REPO, "kuma 0.1.0 (657ec66c03)"), /commits behind this checkout/);
   });
 

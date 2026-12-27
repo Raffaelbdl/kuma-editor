@@ -1,16 +1,4 @@
 //! The daemons running on this machine, for `kuma servers`.
-//!
-//! A daemon on 7455 can be found by asking 7455, and nothing else can: the desktop shell
-//! puts every project after the first on an ephemeral port, and a `kuma mcp` that could not
-//! have 7455 starts a private daemon on one. So each daemon leaves a note while it serves —
-//! one small JSON file per address in a directory of this user's — and anyone wanting the
-//! editor of a project in a browser reads them.
-//!
-//! A note is a claim, not a fact. It is removed when the daemon stops — on Ctrl-C, on the
-//! `SIGTERM` the desktop shell sends — which a killed process never does, so [`notes`]
-//! checks each one against the address it names and deletes the ones nothing answers for.
-//! Nothing here is ever trusted to be current on its own, and failing to write a note costs
-//! that listing only: serving never depends on it.
 
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
@@ -20,8 +8,8 @@ use serde::{Deserialize, Serialize};
 /// One daemon's note: where it answers, and what it serves.
 #[derive(Debug, Serialize, Deserialize)]
 pub struct Running {
-    /// Where a browser reaches its editor: `http://<ip>:<port>`, loopback for a daemon
-    /// bound to every interface.
+    /// Where a browser reaches its editor: `http://<ip>:<port>`, loopback for a daemon bound to
+    /// every interface.
     pub url: String,
     /// The project file it serves, as it was given to the daemon.
     pub project: PathBuf,
@@ -30,11 +18,8 @@ pub struct Running {
     pub started: u64,
 }
 
-/// Where the notes are: `$XDG_STATE_HOME/kuma/daemons` (`~/.local/state`), or
-/// `KUMA_DAEMONS_DIR` (tests point it elsewhere). Not `$XDG_RUNTIME_DIR`, though notes are
-/// runtime state: it is set for a desktop session's processes and often not for an ssh
-/// shell, cron or `sudo -u`, so the app's daemons and a CLI asking about them would look in
-/// two places. A note left behind costs nothing; readers drop it.
+/// Where the notes are: `$XDG_STATE_HOME/kuma/daemons` (`~/.local/state`), or `KUMA_DAEMONS_DIR`
+/// (tests point it elsewhere).
 fn dir() -> PathBuf {
     if let Some(d) = std::env::var_os("KUMA_DAEMONS_DIR") {
         return PathBuf::from(d);
@@ -56,14 +41,12 @@ pub fn url_for(addr: SocketAddr) -> String {
     format!("http://{}", SocketAddr::new(ip, addr.port()))
 }
 
-/// A note's file name. By address, so a daemon that takes over a port a killed one held
-/// replaces its note rather than standing beside it.
+/// A note's file name.
 fn file_name(addr: SocketAddr) -> String {
     format!("{}.json", addr.to_string().replace([':', '[', ']'], "_"))
 }
 
-/// While held, the note saying this daemon serves; dropping it removes the note, unless
-/// another daemon has taken the address and written its own since.
+/// While held, the note saying this daemon serves.
 pub struct Registered(PathBuf);
 
 impl Drop for Registered {
@@ -78,8 +61,7 @@ fn remove_if_mine(path: &Path) {
     }
 }
 
-/// Leave a note in [`dir`] that this process serves `project` at `addr`. Best effort: a
-/// directory that cannot be written is logged and the daemon serves regardless.
+/// Leave a note in [`dir`] that this process serves `project` at `addr`.
 pub fn register(addr: SocketAddr, project: &Path) -> Option<Registered> {
     let dir = dir();
     register_in(&dir, addr, project).inspect_err(|e| tracing::warn!("cannot note this daemon in {} (`kuma servers` will not list it): {e:#}", dir.display())).ok()
@@ -93,8 +75,8 @@ fn register_in(dir: &Path, addr: SocketAddr, project: &Path) -> anyhow::Result<R
     Ok(Registered(path))
 }
 
-/// Remove every note this process left, for a daemon about to exit without unwinding (a
-/// signal handler), where no [`Registered`] will be dropped.
+/// Remove every note this process left, for a daemon about to exit without unwinding (a signal
+/// handler), where no [`Registered`] will be dropped.
 pub fn forget_mine() {
     for (path, _) in notes_in(&dir()) {
         remove_if_mine(&path);
@@ -105,12 +87,7 @@ fn read(path: &Path) -> Option<Running> {
     serde_json::from_slice(&std::fs::read(path).ok()?).ok()
 }
 
-/// Every note in [`dir`] that may still be a daemon, oldest first. One whose process has
-/// gone, or whose address refuses connections, was killed: it is deleted here, so every
-/// reader agrees on that much. A connection that only times out is a busy daemon (or a
-/// busy machine), not a dead one, and its note stays. Whether what answers is still that
-/// daemon is the reader's to ask (`/api/health`), since that takes an HTTP client this
-/// crate does not have. The addresses are tried at once, so a slow one costs one timeout.
+/// Every note in [`dir`] that may still be a daemon, oldest first.
 pub fn notes() -> Vec<(PathBuf, Running)> {
     let notes = notes_in(&dir());
     let dead: Vec<bool> = std::thread::scope(|s| {
@@ -124,9 +101,7 @@ pub fn notes() -> Vec<(PathBuf, Running)> {
         .collect()
 }
 
-/// Whether process `pid` is running, where this machine can say (`/proc`); elsewhere it is
-/// taken to be, and the address decides. A zombie is not: it has exited and only waits for
-/// its parent to collect it, which a container's init can be slow to do, or never.
+/// Whether process `pid` is running, where this machine can say (`/proc`).
 fn alive(pid: u32) -> bool {
     if !Path::new("/proc/self").exists() {
         return true;
@@ -172,8 +147,7 @@ mod tests {
         assert!(notes_in(tmp.path()).is_empty(), "a daemon that stops takes its note with it");
     }
 
-    /// A daemon that takes a port over replaces the note of the one killed there, and the
-    /// old one's guard, if it ever runs, does not remove the new note.
+    /// A daemon that takes a port over replaces the note of the one killed there.
     #[test]
     fn the_newest_daemon_on_an_address_owns_its_note() {
         let tmp = tempfile::tempdir().unwrap();
@@ -198,8 +172,7 @@ mod tests {
         assert_eq!(file_name("[::1]:7455".parse().unwrap()), "___1__7455.json");
     }
 
-    /// A note whose process has gone, or whose port refuses, is dropped; one that is alive
-    /// and listening stays.
+    /// A note whose process has gone, or whose port refuses, is dropped.
     #[test]
     fn notes_of_dead_daemons_are_dropped() {
         let tmp = tempfile::tempdir().unwrap();

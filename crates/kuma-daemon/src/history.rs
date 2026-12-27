@@ -1,12 +1,5 @@
-//! The revision history: who changed what, in one list for every client.
-//!
-//! The undo stack holds whole documents and says nothing about them; this is the readable
-//! side of the same story — one entry per revision the daemon made, plus the patches it
-//! refused, each with its author and the clips and entries it touched. It is session state:
-//! never written into the document and gone with the daemon, like the undo stack itself.
-//!
-//! Snapshots of recent revisions live here too, so any of them can be restored as one new,
-//! undoable edit rather than by undoing everything since.
+//! The revision history: who changed what, in one list for every client. It is session state: never
+//! written into the document and gone with the daemon, like the undo stack itself.
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::sync::Arc;
@@ -23,9 +16,6 @@ pub const ENTRIES: usize = 500;
 pub const SNAPSHOTS: usize = 200;
 
 /// A whole document as compact JSON: how the history and the undo stack keep past revisions.
-/// A typed [`Project`] takes several times its JSON in memory — a few hundred clips and a
-/// long transcript are over a megabyte each, kept hundreds of times — and these are read
-/// only when someone goes back. Shared, so a revision both of them keep is held once.
 pub type Snapshot = Arc<str>;
 
 /// `p` as a [`Snapshot`].
@@ -75,8 +65,7 @@ pub struct Entry {
 }
 
 impl Entry {
-    /// An entry with what follows from its origin and targets filled in, made now; the
-    /// rest (ops, base, error, changes, answers) is the caller's to set.
+    /// An entry with what follows from its origin and targets filled in, made now.
     pub fn new(kind: Kind, origin: &str, revision: Option<u64>, targets: &[Target]) -> Entry {
         Entry {
             revision,
@@ -126,8 +115,7 @@ impl History {
         }
     }
 
-    /// The document as it was at `revision`, if it is still kept. A shared handle, so it is
-    /// parsed after the history is let go of.
+    /// The document as it was at `revision`, if it is still kept.
     pub fn snapshot(&self, revision: u64) -> Option<Snapshot> {
         self.snapshots.get(&revision).cloned()
     }
@@ -138,15 +126,13 @@ impl History {
     }
 }
 
-/// An origin's head, the part before its first `:` or space: `ui: marker at 0:08` is `ui`,
-/// `mcp: note` is `mcp`, `undo:ui` is `undo`. What a marker records as who left it.
+/// An origin's head, the part before its first `:` or space: `ui: marker at 0:08` is `ui`, `mcp:
+/// note` is `mcp`, `undo:ui` is `undo`.
 pub fn head(origin: &str) -> &str {
     origin.split([':', ' ']).next().unwrap_or_default()
 }
 
-/// Who an origin speaks for — an edit's, or a job's. The editor labels its own `ui…`,
-/// `kuma mcp` its `mcp: …`; anything else, the command line's `cli: …` among them, is
-/// `other`.
+/// Who an origin speaks for — an edit's, or a job's.
 pub fn author(origin: &str) -> &'static str {
     match head(origin) {
         "ui" => "user",
@@ -155,8 +141,7 @@ pub fn author(origin: &str) -> &'static str {
     }
 }
 
-/// What an edit was, for a person: its origin without the `who: ` in front. A bare `ui`
-/// (the editor's default) says nothing more than that it was an edit.
+/// What an edit was, for a person: its origin without the `who: ` in front.
 pub fn summary(origin: &str) -> String {
     let rest = match origin.split_once(": ") {
         Some((who, rest)) if !who.contains(char::is_whitespace) => rest,
@@ -184,8 +169,7 @@ pub fn now_ms() -> u64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0)
 }
 
-/// What an edit touched. Clips and bin entries share no namespace guarantee, so which one a
-/// target is travels with it until it is printed.
+/// What an edit touched.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Target {
     Clip(String),
@@ -205,9 +189,7 @@ fn tokens(pointer: &Pointer) -> Vec<String> {
     pointer.tokens().map(|t| t.decoded().into_owned()).collect()
 }
 
-/// The clip or entry a pointer lands in, in `doc`: `/bin/<seq>/source/tracks/<i>/clips/<j>…`
-/// is clip `j`'s id (`-` is the last), any other `/bin/<id>…` is entry `<id>`, and the rest
-/// of the document (`/width`, `/master`) is nobody's.
+/// The clip or entry a pointer lands in, in `doc`.
 fn resolve(doc: &Project, pointer: &Pointer) -> Option<Target> {
     let t = tokens(pointer);
     let (first, id) = (t.first()?, t.get(1)?);
@@ -226,10 +208,8 @@ fn resolve(doc: &Project, pointer: &Pointer) -> Option<Target> {
     Some(Target::Bin(id.clone()))
 }
 
-/// The targets of a patch: what it read from in the document before (a replace, a remove,
-/// a move's source) and what it wrote into the document after (an add, a move's
-/// destination). A clip added whole is named by its own `id`, which survives later ops in
-/// the same patch shifting indexes. In order, each once.
+/// The targets of a patch: what it read from in the document before (a replace, a remove, a move's
+/// source) and what it wrote into the document after (an add, a move's destination).
 pub fn patch_targets(before: &Project, after: Option<&Project>, ops: &[json_patch::PatchOperation]) -> Vec<Target> {
     use json_patch::{CopyOperation, MoveOperation, PatchOperation as Op, RemoveOperation, ReplaceOperation};
     let mut out = Vec::new();
@@ -266,9 +246,8 @@ fn clips_by_id<'a>(p: &'a Project, only: Option<&BTreeSet<&str>>) -> Clips<'a> {
     p.all_clips().filter(|(_, _, c)| only.is_none_or(|ids| ids.contains(c.id.as_str()))).map(|(_, _, c)| (c.id.as_str(), c)).collect()
 }
 
-/// A bin entry as what it is beside its clips: a sequence's tracks are those, which are
-/// diffed one by one, and would otherwise make every sequence "changed" by any clip edit.
-/// Borrowed, so comparing two costs no copy and no JSON.
+/// A bin entry as what it is beside its clips: a sequence's tracks are those, which are diffed one
+/// by one, and would otherwise make every sequence "changed" by any clip edit.
 fn entry_parts(e: &BinItem) -> impl PartialEq + '_ {
     let BinItem { name, source, meta, parent, order, volume, effects: own } = e;
     let source = match source {
@@ -278,9 +257,8 @@ fn entry_parts(e: &BinItem) -> impl PartialEq + '_ {
     (name, source, meta, parent, order, volume, own)
 }
 
-/// What a bin entry's fields are as JSON for [`changes`], its source left out: that is
-/// never a scalar field, and a sequence's is all its tracks. Serialised as the entry is,
-/// so a field written only when it is not its default is absent here too.
+/// What a bin entry's fields are as JSON for [`changes`], its source left out: that is never a
+/// scalar field.
 fn entry_value(e: &BinItem) -> Option<Value> {
     let BinItem { name, source: _, meta, parent, order, volume, effects } = e;
     let stand_in = BinSource::Folder { folder: true };
@@ -290,14 +268,13 @@ fn entry_value(e: &BinItem) -> Option<Value> {
     Some(v)
 }
 
-/// What changed between two whole documents, for a step that swaps one for the other
-/// (undo, redo, restore): clips added, removed or changed, by id, then bin entries likewise.
+/// What changed between two whole documents, for a step that swaps one for the other (undo, redo,
+/// restore).
 pub fn diff_targets(before: &Project, after: &Project) -> Vec<Target> {
     targets_between(before, after, &clips_by_id(before, None), &clips_by_id(after, None))
 }
 
-/// [`diff_targets`] and the [`changes`] on them, for a step that swaps documents: every clip
-/// is indexed once for both.
+/// [`diff_targets`] and the [`changes`] on them, for a step that swaps documents.
 pub fn diff(before: &Project, after: &Project) -> (Vec<Target>, Vec<Change>) {
     let (a, b) = (clips_by_id(before, None), clips_by_id(after, None));
     let targets = targets_between(before, after, &a, &b);
@@ -318,8 +295,7 @@ fn targets_between(before: &Project, after: &Project, a: &Clips, b: &Clips) -> V
 }
 
 /// The top-level scalar fields that differ on each target present on both sides, at most
-/// [`MAX_CHANGES`]. A field written only when it is not its default (`parent`, a clip's
-/// `group`) reads as null where it is absent.
+/// [`MAX_CHANGES`].
 pub fn changes(before: &Project, after: &Project, targets: &[Target]) -> Vec<Change> {
     // Only the clips named: an edit touches a few of a timeline's hundreds.
     let ids: BTreeSet<&str> = targets.iter().filter_map(|t| if let Target::Clip(id) = t { Some(id.as_str()) } else { None }).collect();
@@ -380,8 +356,7 @@ mod tests {
         t.iter().map(Target::id).collect()
     }
 
-    /// A clip is named by its id wherever the path lands in it; an entry by its bin id; the
-    /// rest of the document by nobody. A clip added whole is named by the id it carries.
+    /// A clip is named by its id wherever the path lands in it; an entry by its bin id.
     #[test]
     fn a_patch_names_the_clips_and_entries_it_touches() {
         let before = project(json!([clip("c1", 0.0, 2.0), clip("c2", 2.0, 4.0)]));
@@ -403,8 +378,7 @@ mod tests {
         assert_eq!(got, [("c2", "end", &json!(4.0), &json!(4.5)), ("c2", "start", &json!(2.0), &json!(2.5)), ("a", "name", &json!("A"), &json!("Black"))]);
     }
 
-    /// A step that swaps documents is diffed by id, and a sequence is not "changed" just
-    /// because one of its clips was.
+    /// A step that swaps documents is diffed by id.
     #[test]
     fn two_documents_are_diffed_by_clip_id() {
         let before = project(json!([clip("c1", 0.0, 2.0), clip("c2", 2.0, 4.0)]));

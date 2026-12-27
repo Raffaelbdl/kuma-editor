@@ -1,16 +1,5 @@
-//! Real-time preview: the C++ `kuma-preview` sidecar (libmlt++) pulls composited frames
-//! from the compiled timeline and streams JPEGs; the daemon proxies its WebSocket.
-//!
-//! The sidecar speaks a tiny line protocol on stdin/stdout:
-//!   → `load-video <path.mlt>` | `load-audio <path.mlt>` | `seek <frame>` | `play` | `pause` | `quit`
-//!   ← `ok …` | `err …` | `frame <frame> <len>` followed by `<len>` JPEG bytes
-//!
-//! Frames, what became of a `play` (`ok play`, `ok waiting …`, `refused …`),
-//! the engine's other errors, `ok end` and the engine's exit are fanned out to every
-//! preview socket, so a client never has to guess why pressing play showed nothing. A
-//! socket is bound to one engine process: when it exits every socket closes and the UI
-//! reconnects, which starts a fresh engine. Until the engine is built, `snapshot`
-//! (single frame via melt) is the fallback the UI uses.
+//! Real-time preview: the C++ `kuma-preview` sidecar (libmlt++) pulls composited frames from the
+//! compiled timeline and streams JPEGs.
 
 use std::hash::{Hash, Hasher};
 use std::path::PathBuf;
@@ -41,8 +30,8 @@ pub enum EngineEvent {
     Waiting(String),
     /// A `play` the engine refused, so nothing is playing.
     Refused(String),
-    /// Something else the engine could not do: a graph that would not open, a frame it
-    /// could not render. At most one every few seconds, since a broken frame repeats.
+    /// Something else the engine could not do: a graph that would not open, a frame it could not
+    /// render.
     Error(String),
     /// Playback ran off the end of the timeline and the engine paused itself.
     End,
@@ -51,8 +40,7 @@ pub enum EngineEvent {
 }
 
 impl EngineEvent {
-    /// The status line a preview socket says for this event: every one but a frame, which
-    /// goes as bytes, and the engine's exit, which closes the socket.
+    /// The status line a preview socket says for this event.
     pub fn status(&self) -> Option<serde_json::Value> {
         use serde_json::json;
         Some(match self {
@@ -76,11 +64,9 @@ pub struct PreviewHandle {
     pub scale: Mutex<f64>,
     /// The picture's graph and the sound's, each reloaded only when an edit changes it.
     halves: [Half; 2],
-    /// Compiles performed. Only diagnostic — it is how the coalescing is observed, here
-    /// and in `tests/preview.rs`.
+    /// Compiles performed.
     pub compiles: AtomicU64,
-    /// One compile at a time. Whoever holds this does the work; `pending` is how a caller
-    /// that arrived mid-compile asks for one more pass.
+    /// One compile at a time.
     compiling: AsyncMutex<()>,
     pending: AtomicBool,
     /// The background bake of nested overlays the cache did not have.
@@ -89,10 +75,8 @@ pub struct PreviewHandle {
     pub making: Mutex<crate::proxies::Making>,
 }
 
-/// A compile never waits on hyperframes: it uses the bakes the cache holds and hands the
-/// missing ones to one background job at a time (`preview-bake`), which clients hear end and
-/// answer with a reload, as they answer an edit. `tried` keeps an overlay that will not bake
-/// from being retried on every compile; an edit or a forced reload clears it.
+/// A compile never waits on hyperframes: it uses the bakes the cache holds and hands the missing
+/// ones to one background job at a time (`preview-bake`).
 #[derive(Default)]
 struct Behind {
     running: bool,
@@ -124,13 +108,9 @@ struct Half {
     name: &'static str,
     /// The engine command that loads it.
     cmd: &'static str,
-    /// Hash of the document the engine is holding, so an edit that compiles to the same
-    /// one costs no rebuild. Cleared whenever a fresh engine starts, which holds nothing.
+    /// Hash of the document the engine is holding.
     loaded: Mutex<Option<u64>>,
-    /// Documents handed to an engine. `reload` reports what it changed by comparing this
-    /// across the call, not by comparing hashes: a restarted engine has to be given the
-    /// same document again, and a caller whose work was done by a coalesced run still
-    /// wants to hear that the engine was updated.
+    /// Documents handed to an engine.
     loads: AtomicU64,
 }
 
@@ -140,9 +120,7 @@ impl Half {
     }
 }
 
-/// What a reload did. `changed` is false when the project compiled to the documents the
-/// engine already had, so it was left alone; `video` and `audio` say which of the two
-/// graphs it was given.
+/// What a reload did.
 #[derive(Debug, Clone)]
 pub struct Reloaded {
     /// The picture's graph; the sound's is beside it.
@@ -152,8 +130,7 @@ pub struct Reloaded {
     pub audio: bool,
     /// Overlays of nested sequences in the picture, from the cache.
     pub baked: usize,
-    /// Overlay clips of nested sequences still to bake: missing from the picture until the
-    /// background bake (a `preview-bake` job) is done.
+    /// Overlay clips of nested sequences still to bake.
     pub baking: Vec<String>,
 }
 
@@ -167,9 +144,7 @@ pub struct Engine {
 const MAX_FRAME_BYTES: usize = 64 << 20;
 
 impl PreviewHandle {
-    /// Set the preview's one resolution setting: ½, which decodes proxies, or full, which
-    /// decodes the media. Anything short of full is ½, since proxies are made for exactly
-    /// that size (`proxies::target`).
+    /// Set the preview's one resolution setting: ½, which decodes proxies, or full.
     pub fn set_scale(&self, scale: f64) {
         *lock(&self.scale) = if scale < 1.0 { 0.5 } else { 1.0 };
     }
@@ -178,9 +153,7 @@ impl PreviewHandle {
         lock(&self.inner).clone()
     }
 
-    /// Forget the running engine, so the next use starts a fresh one. This is what the
-    /// reader task does when the process exits; having it here is also what a "restart the
-    /// preview" action would call.
+    /// Forget the running engine, so the next use starts a fresh one.
     pub fn forget(&self) {
         *lock(&self.inner) = None;
     }
@@ -208,8 +181,8 @@ impl PreviewHandle {
                 bin.display()
             );
         }
-        // MLT's Qt module (qtblend, qtcrop) refuses to load without an X display, so run
-        // the engine under Xvfb when headless — same trick as the melt render path.
+        // MLT's Qt module (qtblend, qtcrop) refuses to load without an X display, so run the engine
+        // under Xvfb when headless.
         let headless = std::env::var_os("DISPLAY").is_none() && std::env::var_os("WAYLAND_DISPLAY").is_none();
         if headless && !has_bin("xvfb-run") {
             anyhow::bail!("no DISPLAY and xvfb-run is not installed; MLT's Qt module needs a display (install `xvfb`)");
@@ -314,16 +287,7 @@ pub fn has_bin(name: &str) -> bool {
         .unwrap_or(false)
 }
 
-/// Bring the engine up to date with the open sequence, and say whether that meant giving
-/// it a new timeline.
-///
-/// Two things keep this cheap enough to call on every edit. The compile is compared
-/// against what the engine is already holding, so an edit that cannot change the picture
-/// costs a compile (milliseconds) rather than a graph rebuild — which is why no client
-/// has to predict what the compiler depends on. And compiles are coalesced: a caller
-/// arriving while one is running asks for one more pass instead of queuing its own, so a
-/// burst of patches collapses. The pass at the end re-reads the project, so the last
-/// thing compiled is always a state observed after the last edit.
+/// Bring the engine up to date with the open sequence.
 pub async fn reload(state: &Arc<AppState>) -> anyhow::Result<Reloaded> {
     let count = || state.preview.halves.each_ref().map(|h| h.loads.load(Ordering::SeqCst));
     let before = count();
@@ -340,9 +304,7 @@ pub async fn reload(state: &Arc<AppState>) -> anyhow::Result<Reloaded> {
     Ok(Reloaded { path, changed: video || audio, video, audio, baked, baking })
 }
 
-/// [`reload`], handing the engine both graphs whether or not they changed: what a person
-/// asks for with the Reload button, when something the document does not name — a media
-/// file replaced on disk — has changed under the engine.
+/// [`reload`], handing the engine both graphs whether or not they changed.
 pub async fn reload_forced(state: &Arc<AppState>) -> anyhow::Result<Reloaded> {
     for half in &state.preview.halves {
         *lock(&half.loaded) = None;
@@ -352,11 +314,7 @@ pub async fn reload_forced(state: &Arc<AppState>) -> anyhow::Result<Reloaded> {
     reload(state).await
 }
 
-/// Compile the open sequence (at the preview scale) as two graphs, the picture and the
-/// sound, and hand the engine each one it is not already holding exactly.
-/// The overlays of the sequences it nests appear baked, from the cache — the missing ones
-/// are left out and baked behind (`bake_behind`); its own are left unbaked, and therefore
-/// skipped, for the UI's live DOM. The sound needs no bakes at all.
+/// Compile the open sequence (at the preview scale) as two graphs, the picture and the sound.
 async fn compile_and_load(state: &Arc<AppState>) -> anyhow::Result<(usize, Vec<String>)> {
     // First, because starting an engine clears what it is holding.
     let engine = state.preview.ensure(state).await?;
@@ -366,8 +324,8 @@ async fn compile_and_load(state: &Arc<AppState>) -> anyhow::Result<(usize, Vec<S
         let scale = *lock(&st.preview.scale);
         let even = |v: f64| ((v.round() as u32).max(2)) & !1;
         let (w, h) = (even(project.width as f64 * scale), even(project.height as f64 * scale));
-        // The engine loads one compiled file, so editing a sub-sequence means previewing
-        // that sub-sequence: it is compiled as the root, exactly as a render of it would be.
+        // The engine loads one compiled file, so editing a sub-sequence means previewing that
+        // sub-sequence.
         let sequence = st.current_sequence();
         let mut opts = crate::jobs::compile_options(&st);
         opts.size = Some((w, h));
@@ -389,9 +347,7 @@ async fn compile_and_load(state: &Arc<AppState>) -> anyhow::Result<(usize, Vec<S
                 Default::default()
             };
             let xml = crate::jobs::compile_xml(&project, &opts)?;
-            // The document is the whole input: profile, every producer, and the bake
-            // directories — whose names are themselves content hashes, so an overlay edited
-            // on disk changes this even though the project document did not.
+            // The document is the whole input: profile, every producer, and the bake directories.
             let stamp = stamp(&xml);
             tracing::debug!("preview: compiled {}, {} bytes, stamp {stamp:016x}", half.name, xml.len());
             if *lock(&half.loaded) != Some(stamp) {
@@ -402,8 +358,8 @@ async fn compile_and_load(state: &Arc<AppState>) -> anyhow::Result<(usize, Vec<S
     })
     .await??;
     let (fresh, report, proxies) = fresh;
-    // Only once the engine has actually been told, so a failed send does not leave us
-    // believing it holds something it never received.
+    // Only once the engine has actually been told, so a failed send does not leave us believing it
+    // holds something it never received.
     for (i, path, stamp) in fresh {
         let half = &state.preview.halves[i];
         engine.send(&format!("{} {}", half.cmd, path.display())).await?;
@@ -417,9 +373,7 @@ async fn compile_and_load(state: &Arc<AppState>) -> anyhow::Result<(usize, Vec<S
     Ok(report)
 }
 
-/// Bake the nested overlays a compile found missing, in one background job at a time. Not
-/// awaited: opening a sequence whose nested overlays were never baked used to wait on
-/// hyperframes for every one of them, which is minutes, with the request hanging.
+/// Bake the nested overlays a compile found missing, in one background job at a time.
 fn bake_behind(state: &Arc<AppState>, missing: &[String]) {
     let revision = read(&state.project).revision;
     let todo: Vec<String> = {

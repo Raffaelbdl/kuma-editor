@@ -1,32 +1,19 @@
 // Keyframes, as something you point at rather than type.
-//
-// Nothing here decides what a value at 1.3s *is*: `types.ts` holds the one sampler
-// (`paramAt`, `sampleEffect`) that the preview, a split and this panel read through. The
-// panel's own two rules are that the **playhead is the clock** — a field shows the value
-// there, and writing it writes the key there — and that animation is **opt-in**.
-//
-// A key that omits a field means the effect's *static* value, not "unchanged", so a key is
-// a full sample: inserting one writes every animated field and therefore moves nothing.
 
 import { store } from "./store";
 import type { Clip, Ease, Effect, Keyframe } from "./types";
 import { ANIMATABLE, clipPathOf, covers, keyframesOf, nearest, paramAt, sampleEffect } from "./types";
 
-/** The keyframes of one effect, and everything the panel does to them. Times are read from
- *  the store on demand, never captured: the playhead moves under a panel that is
- *  deliberately not re-rendered while it does. */
+/** The keyframes of one effect, and everything the panel does to them. */
 export class Animation {
-  /** `commit` writes the effect back, whole, as one patch. `clip` is where the keys' time
-   *  counts from and how long it runs: a clip, or a sequence's own span when the effect is
-   *  on the sequence (open, so the playhead is in its time). */
+  /** `commit` writes the effect back, whole, as one patch. */
   constructor(private effect: Effect, private clip: Pick<Clip, "start" | "end">, private commit: (next: Effect, note: string) => void) {}
 
   get keys(): Keyframe[] {
     return keyframesOf(this.effect);
   }
 
-  /** The numeric fields a key of this effect carries — the ones the panel reads at the
-   *  playhead rather than statically. */
+  /** The numeric fields a key of this effect carries. */
   get fields(): string[] {
     return Object.keys(ANIMATABLE[this.effect.type] ?? {});
   }
@@ -44,8 +31,7 @@ export class Animation {
     return Math.min(this.duration, Math.max(0, store.state.playhead - this.clip.start));
   }
 
-  /** Whether it really is in there. Outside, there is no "the value now" to write to, so
-   *  the fields are shown read-only and the buttons that would add a key are off. */
+  /** Whether it really is in there. */
   get inside(): boolean {
     return covers(this.clip, store.state.playhead);
   }
@@ -55,8 +41,7 @@ export class Animation {
     return this.keyAt(this.local);
   }
 
-  /** The key at clip-local `t`, or -1. Within half a frame counts as on it: the playhead
-   *  is on the frame grid and a key need not be. */
+  /** The key at clip-local `t`, or -1. */
   keyAt(t: number): number {
     return this.keys.findIndex((k) => Math.abs(k.t - t) < store.halfFrame);
   }
@@ -71,8 +56,8 @@ export class Animation {
     return paramAt(this.effect, field, t);
   }
 
-  /** Every field at `t`, and the ease in force there: what a new key carries, so adding
-   *  one moves nothing — including inside a hold, which a linear key would break. */
+  /** Every field at `t`, and the ease in force there: what a new key carries, so adding one
+   *  moves nothing — including inside a hold, which a linear key would break. */
   sample(t: number): Keyframe {
     return sampleEffect(this.effect, t);
   }
@@ -85,8 +70,7 @@ export class Animation {
   setEase(ease: Ease) {
     const i = this.index;
     if (i < 0) return;
-    // `linear` is the default and is not written: a project that does not ease should not
-    // grow a field saying so.
+    // `linear` is the default and is not written.
     const key = { ...this.keys[i] };
     if (ease === "linear") delete key.ease;
     else key.ease = ease;
@@ -95,13 +79,11 @@ export class Animation {
 
   private write(keys: Keyframe[], note: string) {
     // Sorted, because the validator requires it and a retimed key may have passed one.
-    // Only a kind that takes keyframes has an Animation, so the spread lands on one that
-    // can hold them.
     this.commit({ ...this.effect, keyframes: [...keys].sort((a, b) => a.t - b.t) } as Effect, note);
   }
 
-  /** Write a value at the playhead: into the key there, or into a new one carrying every
-   *  other field as it already was at that moment. */
+  /** Write a value at the playhead: into the key there, or into a new one carrying every other
+   *  field as it already was at that moment. */
   setAt(field: string, v: number) {
     const i = this.index;
     if (i >= 0) this.write(this.keys.map((k, j) => (j === i ? { ...k, [field]: v } : k)), `${field} at ${this.keys[i].t.toFixed(2)}s`);
@@ -128,8 +110,8 @@ export class Animation {
     if (this.keys[i] && this.clampT(t) !== this.keys[i].t) this.updateKey(i, { t }, "move key");
   }
 
-  /** Change one key outright — a value, a time, both — as the curve view does when a
-   *  point is dragged in two axes at once. One patch either way. */
+  /** Change one key outright — a value, a time, both — as the curve view does when a point is
+   *  dragged in two axes at once. */
   updateKey(i: number, patch: Partial<Keyframe>, note = "edit key") {
     if (i < 0 || !this.keys[i]) return;
     const next = { ...this.keys[i], ...patch };
@@ -137,9 +119,7 @@ export class Animation {
     this.write(this.keys.map((k, j) => (j === i ? next : k)), note);
   }
 
-  /** Stop keyframing, keeping the picture: the values at the playhead become the static
-   *  ones. Without that, un-animating would snap back to whatever the statics were before
-   *  the first key — which is never what you meant. */
+  /** Stop keyframing, keeping the picture: the values at the playhead become the static ones. */
   clear() {
     // `t` and `ease` belong to a key, not to the effect, which would refuse them.
     const { t: _t, ease: _e, ...values } = this.sample(this.local);
@@ -164,18 +144,12 @@ export class Animation {
   }
 }
 
-/** The keyframed effects of a clip, as the timeline draws them: which effect, and where
- *  its keys are in clip-local seconds. */
+/** The keyframed effects of a clip, as the timeline draws them. */
 export function keysOf(clip: Clip): { type: string; index: number; times: number[] }[] {
   return clip.effects.map((e, index) => ({ type: e.type, index, times: keyframesOf(e).map((k) => k.t) })).filter((k) => k.times.length > 0);
 }
 
-/**
- * The `Animation` for one effect of a clip, wired to write it back through a patch — or
- * null when the clip or the effect is not there (an undo, an agent edit). The inspector
- * and the timeline both build one, so a key dragged on the clip and a key dragged in the
- * panel go through the same code and the same rules.
- */
+/** The `Animation` for one effect of a clip, wired to write it back through a patch. */
 export function animationOf(clipId: string, ei: number): Animation | null {
   const f = store.findClip(clipId);
   const e = f?.clip.effects[ei];

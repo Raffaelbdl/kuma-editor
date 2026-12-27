@@ -12,17 +12,15 @@ async function json<T>(url: string, init?: RequestInit): Promise<T> {
   return body as T;
 }
 
-/** Where a render would write (`path` project-relative when it can be) and what it
- *  would replace: a file there already, or unfinished renders to the same place. And how
- *  many frames it would build at once, which is the daemon's machine's to say. */
+/** Where a render would write (`path` project-relative when it can be) and what it would
+ *  replace. */
 export interface RenderTarget { output: string; path: string; exists: boolean; pending: number[]; threads: number; max_threads: number }
 
-/** What a render changes of its preset, each left to the preset (or the machine) when
- *  absent. The daemon refuses what the preset does not offer. */
+/** What a render changes of its preset, each left to the preset (or the machine) when absent. */
 export interface RenderOptions { threads?: number; quality?: number; speed?: string }
 
-/** An export of text published beside a render: the `text` when nothing was written, else
- *  the `path` it went to (project-relative when inside the project); and what to know about it. */
+/** An export of text published beside a render: the `text` when nothing was written, else the
+ *  `path` it went to (project-relative when inside the project). */
 interface Exported { sequence: string; warnings: string[]; text?: string; path?: string }
 export interface SubtitlesExport extends Exported { cues: number; entries: string[] }
 export interface ChaptersExport extends Exported { chapters: { start: number; at: string; title: string; clip?: string }[] }
@@ -48,16 +46,15 @@ export const api = {
   openSequence: (sequence: string) =>
     json<{ current: string }>("/api/sequence", { method: "POST", body: JSON.stringify({ sequence }) }),
   fonts: () => json<FontFamily[]>("/api/fonts"),
-  /** Copy a font file (relative to the project, or absolute) into the project's `fonts/`,
-   *  or the user library's when `shared`. */
+  /** Copy a font file (relative to the project, or absolute) into the project's `fonts/`, or
+   *  the user library's when `shared`. */
   addFont: (path: string, shared: boolean) =>
     json<{ family: string; origin: string; path: string }>("/api/fonts", { method: "POST", body: JSON.stringify({ path, shared }) }),
   /** The libraries read and their blueprints, from one read. */
   libraries: () => json<Libraries>("/api/libraries"),
   /** Read the libraries again, the list of added ones included. */
   rescanLibraries: () => json<Libraries>("/api/libraries/rescan", { method: "POST", body: "{}" }),
-  /** Use a library folder in this project, as one edit (`revision` null when it already
-   *  did); nothing is copied. Answers with the library and what it holds. */
+  /** Use a library folder in this project, as one edit (`revision` null when it already did). */
   addLibrary: (path: string) => json<{ library: LibraryInfo & { contents: { blueprints: string[] } }; revision: number | null }>("/api/libraries", { method: "POST", body: JSON.stringify({ path, origin: "ui: add library" }) }),
   /** Stop using one of this project's libraries, as one edit; its folder is left alone. */
   removeLibrary: (path: string) => json<{ revision: number }>("/api/libraries/remove", { method: "POST", body: JSON.stringify({ path, origin: "ui: remove library" }) }),
@@ -76,16 +73,14 @@ export const api = {
   effectPresets: () => json<EffectPreset[]>("/api/presets/effects"),
   /** Render previews of the given blueprints and overlay entries. */
   thumbs: (which: { blueprints?: string[]; bins?: string[] }) => json<{ job: number }>("/api/blueprints/thumbs", { method: "POST", body: JSON.stringify({ ...which, origin: "ui: thumbs" }) }),
-  /** What the timeline draws on a media entry's clips, made on first asking: its waveform,
-   *  and the index of its filmstrip (`/api/bin/{id}/strip.jpg`). Looking, not an edit. */
+  /** What the timeline draws on a media entry's clips, made on first asking. */
   peaks: (bin: string) => json<{ rate: number; peaks: number[] }>(`/api/bin/${encodeURIComponent(bin)}/peaks.json`),
   strip: (bin: string) => json<{ strip: { count: number; step: number; width: number; height: number } }>(`/api/bin/${encodeURIComponent(bin)}/strip.json`),
   /** Check an overlay folder against the authoring contract. Reads only. */
   lintOverlay: (path: string) => json<LintReport>(`/api/overlays/lint?${new URLSearchParams({ path })}`),
-  /** Add a media file, a folder's media files (`ids`, and what it passed over in
-   *  `skipped`), or an overlay folder of the project (or its `overlay.json`). */
-  /** One edit for every file. A folder is passed over (a person dropping one is not asking
-   *  for all it holds), except an overlay folder on its own, which is imported. */
+  /** Add a media file, a folder's media files (`ids`, and what it passed over in `skipped`), or
+   *  an overlay folder of the project (or its `overlay.json`). */
+  /** One edit for every file. */
   addMedia: (paths: string[], base_revision: number, parent?: string | null) =>
     json<{ id: string | null; ids: string[]; skipped: { path: string; reason: string }[]; revision: number }>("/api/bin", {
       method: "POST",
@@ -95,41 +90,32 @@ export const api = {
   reprobe: (bins: string[]) =>
     json<{ changed: { id: string; changes: Record<string, { from: unknown; to: unknown }> }[]; unchanged: string[]; failed: { id: string; reason: string }[]; revision: number }>(
       "/api/bin/reprobe", { method: "POST", body: JSON.stringify({ bins, origin: "ui: reload media" }) }),
-  /** Speech to text. From a `bin` entry the result is added unplaced; from a `clip` it is
-   *  placed over that clip, aligned. `replace` overwrites the transcript of an entry that
-   *  already exists instead of refusing, keeping its styling and where it is placed. No
-   *  `base_revision`: the model runs for minutes, and the daemon composes the patch
-   *  against the project as it is when the words are in. */
+  /** Speech to text. */
   /** The whisper models installed, by file name; the first is the default. */
   whisperModels: () => json<{ whisper_models?: string[] }>("/api/health").then((h) => h.whisper_models ?? []),
   transcribe: (req: ({ bin: string } | { clip: string }) & { id?: string; language?: string; replace?: boolean; model?: string; snap?: boolean; split?: number }) =>
     json<{ job: number }>("/api/transcribe", { method: "POST", body: JSON.stringify({ ...req, origin: "ui: transcribe" }) }),
-  /** Line mic recordings up with camera clips: each mic placed under its clip, the clip
-   *  muted, both grouped, as one edit composed when the measuring ends. */
+  /** Line mic recordings up with camera clips: each mic placed under its clip, the clip muted,
+   *  both grouped. */
   syncAudio: (pairs: { clip: string; audio: string; track?: string }[]) =>
     json<{ job: number }>("/api/audio/sync", { method: "POST", body: JSON.stringify({ pairs, origin: "ui: sync audio" }) }),
   /** Bring a media entry to an integrated loudness by its `volume`, measured through the
    *  entry's own effects. */
   normalizeAudio: (bin: string, target: number) =>
     json<{ job: number }>("/api/audio/normalize", { method: "POST", body: JSON.stringify({ bin, target, origin: "ui: normalize audio" }) }),
-  /** Queue a render of `sequence`, or of the project's master when it is left out — the
-   *  daemon's own default, so the two agree without the client having to know which is
-   *  the master. `output` is project-relative; the daemon names one when it is left out. */
+  /** Queue a render of `sequence`, or of the project's master when it is left out. */
   render: (preset: string, sequence?: string, output?: string, options: RenderOptions = {}) =>
     json<{ job: number }>("/api/render", { method: "POST", body: JSON.stringify({ preset, sequence, output, ...options, origin: "ui: render" }) }),
-  /** Where a render would write, whether a file is there already, and which unfinished
-   *  renders will write the same path. Reads only. */
+  /** Where a render would write, whether a file is there already. */
   renderTarget: (preset: string, sequence: string, output?: string) => {
     const q = new URLSearchParams({ preset, sequence });
     if (output) q.set("output", output);
     return json<RenderTarget>(`/api/render/target?${q}`);
   },
-  /** `sequence`'s subtitles as SRT, in its own seconds: the daemon maps every cue through
-   *  the clips placing it. With `write`, saved beside the renders. Reads only the document. */
+  /** `sequence`'s subtitles as SRT, in its own seconds. */
   exportSubtitles: (sequence: string, opts: { write?: boolean; words_per_line?: number } = {}) =>
     json<SubtitlesExport>("/api/export/subtitles", { method: "POST", body: JSON.stringify({ sequence, ...opts }) }),
-  /** `sequence`'s chapters as YouTube description timestamps, and why YouTube might not
-   *  read them as chapters. Reads only. */
+  /** `sequence`'s chapters as YouTube description timestamps. */
   exportChapters: (sequence: string) =>
     json<ChaptersExport>("/api/export/chapters", { method: "POST", body: JSON.stringify({ sequence }) }),
   /** The jobs the daemon still remembers, oldest first. */
@@ -141,13 +127,11 @@ export const api = {
   cache: () => json<CacheUsage>("/api/cache"),
   /** A job: delete what `.kuma/` holds that the project no longer uses. */
   pruneCache: () => json<{ job: number }>("/api/cache/prune", { method: "POST", body: JSON.stringify({ origin: "ui: prune" }) }),
-  /** Compile the open sequence for the engine; `force` hands it over even unchanged. Says
-   *  what it did: which halves the engine took, and the nested overlays it baked or not. */
+  /** Compile the open sequence for the engine; `force` hands it over even unchanged. */
   previewReload: (opts: { scale?: number; force?: boolean } = {}) =>
     json<{ mlt: string; scale: number; changed: boolean; baked: number; baking: string[] }>("/api/preview/reload", { method: "POST", body: JSON.stringify(opts) }),
   /** The live document for an overlay **bin entry**, at the length and in the frame the
-   *  workbench is looking at. No clip: an entry is editable before anything places it.
-   *  `rev` only defeats the browser cache when the iframe is recreated. */
+   *  workbench is looking at. */
   overlayEntryUrl: (id: string, duration: number, width: number, height: number, rev: number) =>
     `/overlay-entry/${encodeURIComponent(id)}?duration=${duration.toFixed(3)}&width=${width}&height=${height}&rev=${rev}`,
   snapshotUrl: (t: number, width = 960) => `/api/snapshot?t=${t.toFixed(3)}&width=${width}&_=${Date.now()}`,

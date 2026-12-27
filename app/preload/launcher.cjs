@@ -1,5 +1,4 @@
-// Preload for the launcher page. Hand-written CommonJS: it is the security boundary, so
-// it stays small enough to read in one go and exposes named calls, never `ipcRenderer`.
+// Preload for the launcher page.
 
 const { contextBridge, ipcRenderer, webUtils } = require("electron");
 

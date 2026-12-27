@@ -1,8 +1,4 @@
 //! kuma-daemon — the single owner of project state.
-//!
-//! Both the browser UI and the MCP server are thin clients of this process. Everything
-//! UI-relevant (project, revision, undo history, jobs, preview) lives here, which is what
-//! makes multi-window and agent+human editing trivial: there is nothing to sync.
 
 pub mod api;
 pub mod cache;
@@ -25,9 +21,7 @@ use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-/// This build of kuma, `0.1.0 (<commit>)`: what `kuma --version` prints and `/api/health`
-/// reports. A client attaching to a daemon another process started compares it with its
-/// own: a daemon older than its MCP server lacks routes the server's tools call.
+/// This build of kuma, `0.1.0 (<commit>)`: what `kuma --version` prints and `/api/health` reports.
 pub const BUILD: &str = concat!(env!("CARGO_PKG_VERSION"), " (", env!("KUMA_GIT"), ")");
 
 pub use state::{add_missing, copy_tree, user_library, AppState, Config, Libraries, LibrarySource};
@@ -61,10 +55,7 @@ pub struct RepoRoot {
     pub from: String,
 }
 
-/// The repository root (holding `node_modules/hyperframes`, `ui/dist`, `engine/build`):
-/// `KUMA_REPO`, else the nearest ancestor of the executable or the cwd that is one, else the
-/// `KUMA_REPO` that `kuma mcp-config` wrote in the `.mcp.json` beside `project_file` (for a
-/// `kuma` installed out of the checkout), else the source tree this binary was built from.
+/// The repository root (holding `node_modules/hyperframes`, `ui/dist`, `engine/build`).
 pub fn locate_repo_root(project_file: Option<&Path>) -> Option<RepoRoot> {
     let env = std::env::var_os("KUMA_REPO").map(PathBuf::from);
     let starts = [(std::env::current_exe().ok(), "the executable's location"), (std::env::current_dir().ok(), "the working directory")];
@@ -105,8 +96,8 @@ mod tests {
         d
     }
 
-    /// Asked for wins; then a checkout above the executable or the cwd; then the one the
-    /// project's `.mcp.json` names; then the tree the binary was built in.
+    /// Asked for wins; then a checkout above the executable or the cwd; then the one the project's
+    /// `.mcp.json` names.
     #[test]
     fn the_repo_root_is_found_in_order() {
         let tmp = tempfile::tempdir().unwrap();

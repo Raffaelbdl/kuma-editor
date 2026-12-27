@@ -20,8 +20,8 @@ pub struct Config {
     pub project_file: PathBuf,
     /// Repository root: `node_modules/hyperframes`, `ui/dist`, `engine/build`.
     pub repo_root: PathBuf,
-    /// The asset libraries read. The project's own `presets/` and `fonts/` are searched
-    /// after them; its `overlays/` is never a library.
+    /// The asset libraries read. The project's own `presets/` and `fonts/` are searched after them;
+    /// its `overlays/` is never a library.
     pub libraries: Libraries,
     pub bind: SocketAddr,
 }
@@ -42,9 +42,8 @@ impl Config {
     pub fn thumbs_dir(&self) -> PathBuf {
         self.cache_dir().join("thumbs")
     }
-    /// Which of this project's markers are answered (`markers::Answers`), so a restart does
-    /// not reopen them. Named after the project file, since projects may share a folder;
-    /// never pruned, since nothing makes it again.
+    /// Which of this project's markers are answered (`markers::Answers`). Named after the project
+    /// file, since projects may share a folder; never pruned, since nothing makes it again.
     pub fn answers_file(&self) -> PathBuf {
         self.cache_dir().join("answers").join(self.project_file.file_name().unwrap_or_default())
     }
@@ -59,8 +58,8 @@ impl Config {
     pub fn luts_dir(&self) -> PathBuf {
         kuma_mlt::luts::dir(&self.compile_cache_dir())
     }
-    /// Where a bin entry's generated files live: its still (`png`), moving preview
-    /// (`webp`), or a media entry's waveform and filmstrip (`peaks.json`, `strip.…`).
+    /// Where a bin entry's generated files live: its still (`png`), moving preview (`webp`), or a
+    /// media entry's waveform and filmstrip (`peaks.json`, `strip.…`).
     pub fn thumb_path(&self, bin_id: &str, ext: &str) -> PathBuf {
         self.thumbs_dir().join(format!("{bin_id}.{ext}"))
     }
@@ -72,9 +71,8 @@ impl Config {
     pub fn blueprint_dirs(&self) -> Vec<PathBuf> {
         self.libraries.dirs().iter().map(|d| d.join("blueprints")).collect()
     }
-    /// Every library's shared `_vendor/`, highest precedence first, each consulted file by
-    /// file (`Baker::vendor_layers`): one library's helpers never hide another's. Project
-    /// overlays use them too.
+    /// Every library's shared `_vendor/`, highest precedence first, each consulted file by file
+    /// (`Baker::vendor_layers`): one library's helpers never hide another's.
     pub fn vendor_dirs(&self) -> Vec<PathBuf> {
         self.blueprint_dirs().into_iter().rev().map(|d| d.join("_vendor")).collect()
     }
@@ -83,8 +81,7 @@ impl Config {
         self.libraries.user.join("blueprints")
     }
     /// Where `font` vars look, lowest precedence first: every library's `fonts/`, then the
-    /// project's own, which wins — so a project carrying a font renders it wherever it is
-    /// opened.
+    /// project's own, which wins.
     pub fn font_dirs(&self) -> Vec<(PathBuf, kuma_overlay::Origin)> {
         use kuma_overlay::Origin;
         self.libraries.dirs().iter().map(|d| (d.join("fonts"), Origin::Library)).chain([(self.project_font_dir(), Origin::Project)]).collect()
@@ -105,9 +102,7 @@ impl Config {
     pub fn all_preset_dirs(&self) -> Vec<PathBuf> {
         self.libraries.dirs().iter().map(|d| d.join("presets")).chain([self.project_root().join("presets")]).collect()
     }
-    /// Where installed design systems are looked for. Unlike blueprints and presets these
-    /// are not read at runtime: one is **copied into the project** and the agent reads it
-    /// there, so the project is the destination rather than the last search path entry.
+    /// Where installed design systems are looked for.
     pub fn design_system_dirs(&self) -> Vec<PathBuf> {
         self.libraries.dirs().iter().map(|d| d.join("design-systems")).collect()
     }
@@ -116,9 +111,7 @@ impl Config {
         let d = self.project_root().join("design-system/DESIGN.md");
         d.is_file().then_some(d)
     }
-    /// Design systems installed on the search path, by id: the folder and the title from
-    /// its `DESIGN.md` (the first heading). Later directories win, as they do for
-    /// blueprints. A folder without a `DESIGN.md` is not one.
+    /// Design systems installed on the search path, by id.
     pub fn installed_design_systems(&self) -> BTreeMap<String, (PathBuf, String)> {
         let mut out = BTreeMap::new();
         for dir in self.design_system_dirs() {
@@ -134,8 +127,7 @@ impl Config {
     }
 }
 
-/// Copy a folder, recursively. Shared by the library install and the design-system copy;
-/// the baker has its own because it also filters what it stages.
+/// Copy a folder, recursively.
 pub fn copy_tree(src: &Path, dst: &Path) -> std::io::Result<()> {
     copy_files(src, dst, true).map(drop)
 }
@@ -171,19 +163,18 @@ pub fn user_library() -> PathBuf {
 }
 
 /// The asset libraries a daemon reads, each with `blueprints/`, `presets/`, `fonts/` and
-/// `design-systems/`, kept by where each comes from rather than as one list: what can be
-/// taken off, and what stands in for what, is then never guessed back from a path.
+/// `design-systems/`, kept by where each comes from rather than as one list: what can be taken off,
+/// and what stands in for what, is then never guessed back from a path.
 #[derive(Debug, Clone)]
 pub struct Libraries {
-    /// The user library, read by every project: where saved blueprints, shared fonts and
-    /// whisper models go.
+    /// The user library, read by every project: where saved blueprints, shared fonts and whisper
+    /// models go.
     pub user: PathBuf,
     /// The checkout's starter set, standing in while the user library has no blueprints.
     pub starter: Option<PathBuf>,
     /// `KUMA_LIBRARY`'s, lowest precedence first.
     pub env: Vec<PathBuf>,
-    /// The libraries the open project names (`Project::libraries`), resolved: set whenever
-    /// the document's list changes (`follow`). Shared by clones.
+    /// The libraries the open project names (`Project::libraries`), resolved.
     project: Arc<RwLock<Vec<PathBuf>>>,
 }
 
@@ -193,10 +184,7 @@ impl Libraries {
         Libraries { user, starter: None, env: Vec::new(), project: Arc::default() }
     }
 
-    /// What every daemon and command reads besides a project's own: the user library,
-    /// `KUMA_LIBRARY`'s (a `:`-separated list), and — when that is unset and the user
-    /// library holds no blueprints — the checkout's own `library/`, the starter set (as the
-    /// desktop shell's `libraryFallback` reports).
+    /// What every daemon and command reads besides a project's own.
     pub fn from_env(repo_root: &Path) -> Self {
         let mut libraries = Libraries::new(user_library());
         let asked = std::env::var_os("KUMA_LIBRARY");
@@ -205,15 +193,14 @@ impl Libraries {
         libraries
     }
 
-    /// Read `project`'s libraries from now on, resolved against `root`, its folder, each in
-    /// its one spelling (`crate::libraries::spelling`).
+    /// Read `project`'s libraries from now on, resolved against `root`, its folder, each in its one
+    /// spelling (`crate::libraries::spelling`).
     pub fn follow(&self, project: &kuma_core::Project, root: &Path) {
         *write(&self.project) = project.library_dirs(root).into_iter().map(|d| crate::libraries::spelling(&d)).collect();
     }
 
-    /// Every library, lowest precedence first, with where it comes from: the user library
-    /// and the starter set standing in for it, the project's, then `KUMA_LIBRARY`'s. A
-    /// project's library also named otherwise is read where it is named.
+    /// Every library, lowest precedence first, with where it comes from. A project's library also
+    /// named otherwise is read where it is named.
     pub fn sources(&self) -> Vec<(PathBuf, LibrarySource)> {
         let named = |d: &PathBuf| *d == self.user || self.starter.as_ref() == Some(d) || self.env.contains(d);
         std::iter::once((self.user.clone(), LibrarySource::User))
@@ -230,8 +217,7 @@ impl Libraries {
 }
 
 /// The checkout's `library/`, when nothing else was asked for and the user library has no
-/// blueprints. Libraries added to the user library do not count: they are someone's own
-/// blueprints beside kuma's, which still need kuma's titles and runtime.
+/// blueprints.
 fn starter_set(user: &Path, asked: bool, repo_root: &Path) -> Option<PathBuf> {
     let installed = std::fs::read_dir(user.join("blueprints")).is_ok_and(|mut d| d.next().is_some());
     let shipped = repo_root.join("library");
@@ -285,19 +271,15 @@ pub enum Event {
     JobsCleared { ids: Vec<u64> },
     /// A revision was made, or a patch refused (`crate::history`).
     History(crate::history::Entry),
-    /// The marker list, whole and as `GET /api/markers` lists it, sent whenever it can
-    /// have changed: a marker edited (by an edit, a step or a restore), answered, ticked or
-    /// unticked. At most one per operation, after its `history`.
+    /// The marker list, whole and as `GET /api/markers` lists it, sent whenever it can have
+    /// changed.
     Markers { markers: Vec<crate::markers::MarkerInfo> },
-    /// The libraries and their blueprints, whole and as `GET /api/libraries` lists them,
-    /// sent at every scan (`reload_blueprints`): a rescan, or the project's libraries changed
-    /// by an edit, a step or a restore — before that edit's `project_changed`.
+    /// The libraries and their blueprints, whole and as `GET /api/libraries` lists them, sent at
+    /// every scan (`reload_blueprints`).
     Libraries { libraries: Vec<LibraryInfo>, blueprints: Vec<BlueprintInfo> },
 }
 
 /// Documents to step back and forward to, each with the origin of the edit that left it.
-/// Snapshots, shared with the history's: the document a step leaves is the one the history
-/// kept when it was made, so it costs nothing more to keep here.
 pub struct UndoStack {
     pub past: Vec<(Snapshot, String)>,
     pub future: Vec<(Snapshot, String)>,
@@ -313,31 +295,25 @@ pub struct Blueprints {
 pub struct AppState {
     pub config: Config,
     pub project: RwLock<Project>,
-    /// Held for the whole of every mutation (check → validate → swap → save) so two
-    /// edits against the same base revision cannot both succeed.
+    /// Held for the whole of every mutation (check → validate → swap → save) so two edits against
+    /// the same base revision cannot both succeed.
     edit: Mutex<()>,
     pub undo: Mutex<UndoStack>,
     pub blueprints: RwLock<Blueprints>,
     pub baker: Baker,
-    /// whisper.cpp, for the `transcribe` job. Discovered like the baker; absent is a job
-    /// error naming what to install, never a daemon that will not start.
+    /// whisper.cpp, for the `transcribe` job. Discovered like the baker; absent is a job error
+    /// naming what to install, never a daemon that will not start.
     pub transcriber: Transcriber,
     pub events: broadcast::Sender<Event>,
     pub jobs: crate::jobs::Jobs,
     pub preview: crate::preview::PreviewHandle,
-    /// Which sequence is open for editing and preview. Session state, not document state:
-    /// it is nobody's edit, it must not bump the revision or land in the undo stack, and a
-    /// project reopened tomorrow should start on its master. `None` follows the master.
+    /// Which sequence is open for editing and preview.
     open_sequence: Mutex<Option<kuma_core::BinId>>,
-    /// Shared by renders, samples, bakes and thumbnails while they read the cache;
-    /// exclusive for a prune.
+    /// Shared by renders, samples, bakes and thumbnails while they read the cache.
     pub cache_users: RwLock<()>,
-    /// Every revision made and patch refused, and recent documents to restore. Appended
-    /// under the edit lock, where the change happens, so its order is the revisions' order.
+    /// Every revision made and patch refused, and recent documents to restore.
     pub history: Mutex<History>,
     /// The agent's recent tool calls, as the MCP server reports them.
-    /// Which markers are done, by id. Not the document's, but kept beside it
-    /// (`Config::answers_file`) so a restart does not reopen what was answered.
     answers: Mutex<crate::markers::Answers>,
 }
 
@@ -358,8 +334,7 @@ pub struct Step<'a> {
     pub answers: &'a [String],
 }
 
-/// An edit's result as `AppState::edit` wants it from the closure that makes it: the
-/// document, and what the history says it touched and changed.
+/// An edit's result as `AppState::edit` wants it from the closure that makes it.
 struct Edited {
     outcome: edit::EditOutcome,
     targets: Vec<Target>,
@@ -389,8 +364,8 @@ pub(crate) fn library_of(blueprint: &Path) -> PathBuf {
     blueprint.parent().and_then(Path::parent).map(Path::to_path_buf).unwrap_or_default()
 }
 
-/// Locks guard data that is only ever swapped whole, so a panic while holding one leaves
-/// nothing half-updated: keep serving instead of bricking the daemon.
+/// Locks guard data that is only ever swapped whole, so a panic while holding one leaves nothing
+/// half-updated.
 pub fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     m.lock().unwrap_or_else(PoisonError::into_inner)
 }
@@ -405,8 +380,8 @@ impl AppState {
     pub fn load(config: Config) -> anyhow::Result<Self> {
         let project = if config.project_file.is_file() {
             let text = std::fs::read_to_string(&config.project_file)?;
-            // Through `parse_project`, so a file an older kuma wrote is brought forward
-            // rather than refused by the validator for its version alone.
+            // Through `parse_project`, so a file an older kuma wrote is brought forward rather than
+            // refused by the validator for its version alone.
             kuma_core::parse_project(&text)?
         } else {
             Project::new_default(Project::name_from_path(&config.project_file), 1920, 1080, kuma_core::Fps::default())
@@ -474,8 +449,8 @@ impl AppState {
         read(&self.blueprints).loaded.get(id).map(|(dir, _)| dir.clone()).ok_or_else(|| anyhow::anyhow!("no blueprint `{id}` in the library; `kuma library` installs the starter set"))
     }
 
-    /// [`blueprint_dir`](Self::blueprint_dir), reading the libraries again when `id` is not
-    /// among the blueprints: its folder may be newer than the last scan. Blocking.
+    /// [`blueprint_dir`](Self::blueprint_dir), reading the libraries again when `id` is not among
+    /// the blueprints.
     pub fn find_blueprint(&self, id: &str) -> anyhow::Result<PathBuf> {
         self.blueprint_dir(id).or_else(|_| {
             self.reload_blueprints();
@@ -496,11 +471,7 @@ impl AppState {
         self.config.libraries.sources().into_iter().map(|(path, source)| LibraryInfo { missing: !path.is_dir(), name: source.name(&path), path, source }).collect()
     }
 
-    /// The sequence being edited. A chosen one that has since been deleted (or turned into
-    /// something that is not a sequence) falls back to the master rather than failing every
-    /// compile until someone notices — and is *forgotten*, so that re-creating an id by
-    /// that name (an undo, an agent re-adding it) does not silently reopen it here while
-    /// every client is still showing the master.
+    /// The sequence being edited.
     pub fn current_sequence(&self) -> kuma_core::BinId {
         let p = read(&self.project);
         let mut open = lock(&self.open_sequence);
@@ -520,8 +491,7 @@ impl AppState {
         Ok(self.current_sequence())
     }
 
-    /// What `validate_project` and `kuma validate` report: the document's issues, and the
-    /// text its overlay entries will not be drawn in (`fonts::check`).
+    /// What `validate_project` and `kuma validate` report.
     pub fn validate(&self, p: &Project) -> Vec<Issue> {
         let mut issues = kuma_core::validate(p, &self.validation_context());
         issues.extend(crate::fonts::check(self, p, &p.bin.keys().map(String::as_str).collect::<Vec<_>>()));
@@ -545,16 +515,15 @@ impl AppState {
         Ok(())
     }
 
-    /// Persist `next`, then make it current, handing back the document it replaced. Nothing
-    /// changes in memory if the write fails, so a failed edit never leaves clients on a
-    /// revision the disk lacks.
+    /// Persist `next`, then make it current, handing back the document it replaced. Nothing changes
+    /// in memory if the write fails, so a failed edit never leaves clients on a revision the disk
+    /// lacks.
     fn commit(&self, next: Project, origin: &str) -> anyhow::Result<Project> {
         self.write_file(&next)?;
         let rev = next.revision;
         let libraries_differ = next.libraries != read(&self.project).libraries;
         let prev = std::mem::replace(&mut *write(&self.project), next);
-        // The project's libraries are what its blueprints, `_vendor/` and fonts come from:
-        // read them again before anyone is told, an undo or a restore as much as an edit.
+        // The project's libraries are what its blueprints, `_vendor/` and fonts come from.
         if libraries_differ {
             self.config.libraries.follow(&read(&self.project), &self.config.project_root());
             self.reload_blueprints();
@@ -568,13 +537,12 @@ impl AppState {
         F: FnOnce(&Project) -> Result<Edited, EditError>,
     {
         let _guard = lock(&self.edit);
-        // Read in place, not copied: `commit` is the only writer and runs under the edit
-        // lock held here, so the read lock blocks nobody while `f` runs. Let go before the
-        // commit takes the write lock.
+        // Read in place, not copied: `commit` is the only writer and runs under the edit lock held
+        // here.
         let current = read(&self.project);
         let Edited { mut outcome, targets, changes, ops } = f(&current)?;
-        // A step restores a document as it was; an edit's new markers say who left them,
-        // in what is saved and what the history keeps.
+        // A step restores a document as it was; an edit's new markers say who left them, in what is
+        // saved and what the history keeps.
         if kind == Kind::Edit {
             crate::markers::stamp(&current, &mut outcome.project, origin);
         }
@@ -595,25 +563,22 @@ impl AppState {
         Ok((rev, outcome.warnings))
     }
 
-    /// `p`, a document just replaced, as the snapshot the history kept when it landed — it
-    /// was current, so it is the newest kept — or serialised afresh should it not be there.
+    /// `p`, a document just replaced, as the snapshot the history kept when it landed — it was
+    /// current.
     fn kept(&self, p: &Project) -> Snapshot {
         let kept = lock(&self.history).snapshot(p.revision);
         // It was written to disk as JSON when it landed, so it serialises.
         kept.unwrap_or_else(|| history::snapshot(p).expect("a committed document serialises"))
     }
 
-    /// What every step does once committed at `revision`, the history's entry and where the
-    /// markers went worked out from the two documents before: `push` onto the undo stack,
-    /// record `entry`, send the markers if they can have changed, keep `next` (the committed
-    /// document) to restore.
+    /// What every step does once committed at `revision`, the history's entry and where the markers
+    /// went worked out from the two documents before.
     fn landed(&self, revision: u64, next: Snapshot, entry: history::Entry, moves: Option<crate::markers::Moves>, push: impl FnOnce(&mut UndoStack)) {
         push(&mut lock(&self.undo));
         let (answered, by) = (entry.answers.clone(), entry.author.clone());
         self.record(entry);
         if !answered.is_empty() || moves.is_some() {
-            // An entry naming markers answers them, by the ids they had before it; then an
-            // answer follows the marker the step moved, and goes with one it took away.
+            // An entry naming markers answers them, by the ids they had before it.
             self.change_answers(|answers, _| {
                 let answering = !answered.is_empty();
                 for id in answered {
@@ -632,23 +597,19 @@ impl AppState {
         let _ = self.events.send(Event::History(entry));
     }
 
-    /// Every marker, the master's first, each with who left it and whether it is done:
-    /// `GET /api/markers`.
+    /// Every marker, the master's first, each with who left it and whether it is done.
     pub fn marker_list(&self) -> Vec<crate::markers::MarkerInfo> {
         let answers = lock(&self.answers);
         crate::markers::list(&read(&self.project), &answers)
     }
 
-    /// Broadcast the marker list. Built and sent while `answers` (its lock) is held, so
-    /// whichever list is sent last was built last and clients end on the current one. The
-    /// answers lock is always taken before the project's.
+    /// Broadcast the marker list.
     fn send_markers(&self, answers: &crate::markers::Answers) {
         let markers = crate::markers::list(&read(&self.project), answers);
         let _ = self.events.send(Event::Markers { markers });
     }
 
-    /// A patch, naming the markers it answers (none: `&[]`). A refusal is recorded too: the
-    /// person sees what was tried and why it did not land, not only what did.
+    /// A patch, naming the markers it answers (none: `&[]`).
     pub fn apply_patch(&self, patch: &[json_patch::PatchOperation], base: Option<u64>, origin: &str, answers: &[String]) -> Result<(u64, Vec<Issue>), EditError> {
         let step = Step { base_revision: base, answers };
         let ctx = self.validation_context();
@@ -661,11 +622,8 @@ impl AppState {
         applied
     }
 
-    /// Compose a patch *from the project as it is now* and apply it, both under the edit
-    /// lock. For work that takes minutes before it knows what to write — a transcription —
-    /// where deciding against a snapshot taken at the start would race every edit made
-    /// meanwhile. `build` must stay cheap: it runs with the lock held. `base` is checked
-    /// like any patch's.
+    /// Compose a patch *from the project as it is now* and apply it, both under the edit lock.
+    /// `build` must stay cheap: it runs with the lock held.
     pub fn apply_built<T>(&self, origin: &str, base: Option<u64>, build: impl FnOnce(&Project) -> anyhow::Result<(Vec<json_patch::PatchOperation>, T)>) -> anyhow::Result<(T, u64, Vec<Issue>)> {
         self.apply_built_answering(origin, base, &[], build)
     }
@@ -682,9 +640,8 @@ impl AppState {
         Ok((carried.expect("build ran"), rev, warnings))
     }
 
-    /// Make the document what it was at `revision`, as one new edit: validated, undoable,
-    /// and at a new revision number, so no client mistakes it for the old one — the stance
-    /// undo takes. `origin` says who asked (`ui`, `mcp`).
+    /// Make the document what it was at `revision`, as one new edit: validated, undoable, and at a
+    /// new revision number, so no client mistakes it for the old one.
     pub fn restore(&self, revision: u64, origin: Option<&str>) -> Result<(u64, Vec<Issue>), RestoreError> {
         // Copied out (a shared handle) and parsed after the history is let go of.
         let snap = lock(&self.history).snapshot(revision).ok_or(RestoreError::Unknown(revision))?;
@@ -700,10 +657,7 @@ impl AppState {
         })?)
     }
 
-    /// Tick a marker done by hand (the current revision, by the user), or untick it, which
-    /// forgets an edit's answer too, and send the list. `false` when there is no such marker.
-    /// Tick a marker done, or untick it. `origin` says who (`ui`, `cli: …`), read as an
-    /// edit's author is, so a tick from anywhere but the editor is not taken for a person's.
+    /// Tick a marker done by hand (the current revision, by the user), or untick it.
     pub fn tick_marker(&self, id: &str, done: bool, origin: &str) -> bool {
         // Not between an edit's landing and its carrying the answers over.
         let _guard = lock(&self.edit);
@@ -721,10 +675,9 @@ impl AppState {
         true
     }
 
-    /// The one way the answers change: `f` changes them under their lock, given the document
-    /// as it is, and says whether it did — if so they are written to disk, so the file is
-    /// always what the daemon holds — then the markers are sent. A failed write costs the
-    /// next restart these answers, never the edit or the tick.
+    /// The one way the answers change: `f` changes them under their lock, given the document as it
+    /// is, and says whether it did — if so they are written to disk. A failed write costs the next
+    /// restart these answers, never the edit or the tick.
     fn change_answers(&self, f: impl FnOnce(&mut crate::markers::Answers, &Project) -> bool) {
         let mut answers = lock(&self.answers);
         // The document is let go of before `send_markers` reads it again.
@@ -737,10 +690,8 @@ impl AppState {
         self.send_markers(&answers);
     }
 
-    /// Undo/redo swap whole snapshots; the revision keeps increasing so clients never
-    /// confuse an undone state with an older one. `Ok(None)` means nothing to undo/redo.
-    /// `by` is the origin of the request (`ui`, `mcp`), which the history names as the
-    /// step's author; the step itself is the same either way.
+    /// Undo/redo swap whole snapshots; the revision keeps increasing so clients never confuse an
+    /// undone state with an older one.
     pub fn undo(&self, by: Option<&str>) -> anyhow::Result<Option<u64>> {
         self.swap(false, by)
     }
@@ -751,8 +702,7 @@ impl AppState {
 
     fn swap(&self, redo: bool, by: Option<&str>) -> anyhow::Result<Option<u64>> {
         let _guard = lock(&self.edit);
-        // The undo stack is only ever changed under the edit lock, so it can be let go of
-        // between the pop and the push without anyone seeing the step missing.
+        // The undo stack is only ever changed under the edit lock.
         let popped = {
             let mut u = lock(&self.undo);
             if redo { u.future.pop() } else { u.past.pop() }
@@ -810,8 +760,7 @@ mod tests {
         Config { project_file: dir.join("p/t.kuma.json"), repo_root: dir.to_path_buf(), libraries, bind: "127.0.0.1:0".parse().unwrap() }
     }
 
-    /// Later libraries shadow earlier ones by id, the title is the first heading, and a
-    /// folder without a `DESIGN.md` is not a design system.
+    /// Later libraries shadow earlier ones by id, the title is the first heading.
     #[test]
     fn design_systems_are_found_by_their_design_md() {
         let tmp = tempfile::tempdir().unwrap();
@@ -830,8 +779,8 @@ mod tests {
         assert!(config(tmp.path(), vec![a]).project_design_system().is_none());
     }
 
-    /// A daemon reads the starter set only while the user has no library of their own and
-    /// asked for none: never shadowing blueprints they installed and edited.
+    /// A daemon reads the starter set only while the user has no library of their own and asked for
+    /// none: never shadowing blueprints they installed and edited.
     #[test]
     fn the_starter_set_stands_in_for_a_missing_library() {
         let tmp = tempfile::tempdir().unwrap();
@@ -848,10 +797,8 @@ mod tests {
         assert_eq!(starter(&tmp.path().join("elsewhere"), false), None, "no checkout, nothing to fall back on");
     }
 
-    /// A project's libraries sit after the user library and the starter set standing in
-    /// for it, before `KUMA_LIBRARY`'s, and change only with the document. Where each comes
-    /// from is kept, never read off a path: `KUMA_LIBRARY` naming the checkout's `library/`
-    /// is still `KUMA_LIBRARY`'s, and a project naming it too reads it there.
+    /// A project's libraries sit after the user library and the starter set standing in for it,
+    /// before `KUMA_LIBRARY`'s.
     #[test]
     fn a_projects_libraries_come_after_the_user_library() {
         let tmp = tempfile::tempdir().unwrap();

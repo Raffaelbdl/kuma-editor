@@ -1,5 +1,5 @@
-//! The `.kuma/` cache: its size, and a prune of what the project no longer uses. Pruning is
-//! asked for, never automatic: a cap could evict the bake a render is about to read.
+//! The `.kuma/` cache: its size, and a prune of what the project no longer uses. Pruning is asked
+//! for, never automatic: a cap could evict the bake a render is about to read.
 
 use std::collections::{HashMap, HashSet};
 use std::fs::Metadata;
@@ -60,13 +60,10 @@ pub fn usage(state: &AppState) -> std::io::Result<Usage> {
     Ok(Usage::of(tally(&c.bakes_dir())?, tally(&c.samples_dir())?, tally(&c.thumbs_dir())?, tally(&c.luts_dir())?, tally(&c.proxies_dir())?))
 }
 
-/// Names of the LUT files the project's grades compile to. A grade whose own LUT will not
-/// read has none, and cannot compile until it does, which writes it again.
+/// Names of the LUT files the project's grades compile to.
 pub fn live_luts(state: &AppState, project: &Project) -> HashSet<String> {
     let root = state.config.project_root();
-    // Each distinct grade once: clips graded alike share a file. A grade is floats, so
-    // this is a list, not a set. The clips' grades, and the entries' own, which every
-    // placement applies; each as the files it compiles to.
+    // Each distinct grade once: clips graded alike share a file.
     let clips = project.all_clips().flat_map(|(_, _, c)| c.effects.iter());
     let entries = project.bin.values().flat_map(|i| i.effects.iter());
     let mut seen = Vec::new();
@@ -78,9 +75,7 @@ pub fn live_luts(state: &AppState, project: &Project) -> HashSet<String> {
     seen.iter().filter_map(|g| kuma_mlt::luts::name(g, &root).ok().flatten()).collect()
 }
 
-/// Keys of the bakes the project still wants: every overlay clip in every sequence (the
-/// preview bakes nested ones, `kuma bake` warms unplaced ones), plus each overlay entry's
-/// thumbnail bake. Recomputed, since a key is a pure function of folder, vars and clip.
+/// Keys of the bakes the project still wants.
 pub fn live_bakes(state: &AppState, project: &Project) -> HashSet<String> {
     // Hash each folder once however many clips use it; one that does not resolve cannot bake.
     let folders: Folders = project
@@ -108,12 +103,10 @@ fn overlay<'f, 'i>(folders: &'f Folders, item: &'i BinItem) -> Option<(&'f (Reso
     }
 }
 
-/// Delete bakes whose key is not live, sampled frames older than [`SAMPLE_GRACE`],
-/// thumbnails of entries gone from the bin, LUTs no grade compiles to and proxies of files
-/// the bin no longer has as they are (`proxies::live`). `all` deletes every bake, frame and
-/// proxy too, but keeps the bin's thumbnails, which nothing regenerates
-/// until asked, and the live LUTs, which the preview engine may have loaded. Waits for whatever
-/// holds `cache_users`, and never touches scratch still being written (`is_in_flight`).
+/// Delete bakes whose key is not live, sampled frames older than [`SAMPLE_GRACE`], thumbnails of
+/// entries gone from the bin, LUTs no grade compiles to and proxies of files the bin no longer has
+/// as they are (`proxies::live`). Waits for whatever holds `cache_users`, and never touches scratch
+/// still being written (`is_in_flight`).
 pub fn prune(state: &AppState, all: bool, progress: &dyn Fn(u8, &str)) -> anyhow::Result<Pruned> {
     let freed = {
         let _alone = exclusive(state, progress);
@@ -136,8 +129,7 @@ pub fn prune(state: &AppState, all: bool, progress: &dyn Fn(u8, &str)) -> anyhow
     Ok(Pruned { freed, kept: usage(state)? })
 }
 
-/// Hold the cache alone. Polled: a writer blocked on the lock would stall every sample
-/// behind a render that may encode for an hour.
+/// Hold the cache alone.
 fn exclusive<'a>(state: &'a AppState, progress: &dyn Fn(u8, &str)) -> std::sync::RwLockWriteGuard<'a, ()> {
     let mut said = false;
     loop {

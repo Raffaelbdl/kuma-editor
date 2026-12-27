@@ -1,14 +1,5 @@
 // `m` — markers: moments on the open sequence, each with a comment or none, then every other
-// sequence's under its name — `list_markers` gives the agent all of them, so a comment left
-// inside a nested sequence is not one the person can no longer see from the sequence that
-// nests it. A person's marker with a comment is how the editor writes to the agent:
-// `list_markers` lists it as waiting, with an id the agent answers in `apply_edits`. The agent leaves markers too —
-// its notes, a TODO, the two edges of a zone — and the daemon stamps who left each
-// (`origin`), so its own are never read back to it as feedback.
-//
-// A person's comment is waiting, or answered
-// in rN: a later revision said it answered it, or you ticked it. That is the daemon's session
-// state, not the document's — the marker itself never changes when it is answered.
+// sequence's under its name — `list_markers` gives the agent all of them.
 
 import { markersOn, who } from "../authors";
 import { Cmd, command } from "../commands";
@@ -26,8 +17,7 @@ export function markersPanel(): { body: HTMLElement; note: HTMLElement } {
   const list = el("div", "mk-list");
   // The draft: "+ marker at playhead", which becomes a field when pressed (or on P).
   const draft = el("div", "mk-draft");
-  // A textarea, because a note on a frame is a sentence or two: Enter sends it, Shift+Enter
-  // starts another line.
+  // A textarea, because a note on a frame is a sentence or two.
   const input = el("textarea");
   input.rows = 1;
   let at = 0;
@@ -93,23 +83,21 @@ function markerCard(m: MarkerInfo): HTMLElement {
   card.appendChild(el("span", "mk-n", String(m.index)));
   const main = el("div", "mk-main");
   main.appendChild(el("div", m.label ? "mk-text" : "mk-text muted", m.label || "no comment"));
-  // What it is to the agent: its own note, a person's comment waiting or answered, or just a
-  // moment marked (no comment, nothing to answer).
+  // What it is to the agent: its own note, a person's comment waiting or answered, or just a moment
+  // marked (no comment, nothing to answer).
   const state = !mine ? `${who("agent")}'s note`
     : done !== null ? `answered in r${done}${m.done_by === "user" ? " · ticked" : ""}`
     : m.waiting ? "waiting" : "a moment marked";
   main.appendChild(el("div", "mk-meta", `${fmtTime(m.t, store.fps)} · ${state}`));
   card.appendChild(main);
   const acts = el("div", "mk-acts");
-  // Ticking by hand is for an answer the agent did not say it gave — on a comment left for
-  // it. The daemon tells every client, this one included, with the new list.
+  // Ticking by hand is for an answer the agent did not say it gave — on a comment left for it.
   if (mine && m.label) {
     acts.appendChild(button(done !== null ? "↺" : "✓", async () => {
       try { await api.markerDone(m.id, done === null); } catch (e) { toast(`Cannot tick markers with this daemon: ${(e as Error).message}`, "err"); }
     }, done !== null ? "Waiting again" : "Mark it answered yourself", "mk-act"));
   }
-  // Removing is an edit like any other, so it is undoable — and anyone's to make, the
-  // agent's notes included.
+  // Removing is an edit like any other, so it is undoable.
   acts.appendChild(button("✕", () => void removeMarkerAt(m.t, m.sequence), "Remove this marker (undoable)", "mk-act mk-remove"));
   acts.onpointerdown = (e) => e.stopPropagation();
   card.appendChild(acts);

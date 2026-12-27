@@ -1,19 +1,11 @@
 // Asking the user for something, in a dialog.
-//
-// Not `window.prompt`/`confirm`: Electron does not implement them — they throw "prompt()
-// is not supported" — so anything built on them works in a browser tab and silently does
-// nothing in the app. A `<dialog>` works in both, looks like the rest of the editor, and
-// brings modality, focus and Escape with it.
 
 import { button, el } from "./dom";
 
 export interface FormRow { label: string; input: HTMLElement }
 
-/**
- * The shell every dialog here shares: modal, dismissed by Escape and by the backdrop,
- * cleaned up on the way out and settled exactly once. The caller fills `dlg` and decides
- * what else counts as accepting.
- */
+/** The shell every dialog here shares: modal, dismissed by Escape and by the backdrop, cleaned
+ *  up on the way out and settled exactly once. */
 function shell(onClose?: (ok: boolean) => void): { dlg: HTMLDialogElement; done: (ok: boolean) => void } {
   const dlg = el("dialog", "modal");
   let settled = false;
@@ -30,8 +22,7 @@ function shell(onClose?: (ok: boolean) => void): { dlg: HTMLDialogElement; done:
   return { dlg, done };
 }
 
-/** A dialog that stays up while its owner keeps it live — the render dialog's queue ticks
- *  under it. Closed by `close`, Escape or the backdrop; `onClose` runs once, however. */
+/** A dialog that stays up while its owner keeps it live. */
 export function openDialog(className = "", onClose?: () => void): { dlg: HTMLDialogElement; close: () => void } {
   const { dlg, done } = shell(onClose);
   if (className) dlg.classList.add(className);
@@ -39,8 +30,8 @@ export function openDialog(className = "", onClose?: () => void): { dlg: HTMLDia
   return { dlg, close: () => done(false) };
 }
 
-/** Show something to read — no question, one way out. `className` widens or otherwise
- *  shapes the dialog for the content it is holding. */
+/** Show something to read — no question, one way out. `className` widens or otherwise shapes
+ *  the dialog for the content it is holding. */
 export function showInfo(opts: { title: string; body: HTMLElement; className?: string }): void {
   const { dlg, done } = shell();
   if (opts.className) dlg.classList.add(opts.className);
@@ -61,11 +52,7 @@ export interface AskFormOptions {
   ok?: string;
 }
 
-/**
- * Show `rows` as a modal form. Resolves true when it is submitted and false when it is
- * cancelled; the caller owns the inputs and reads their values itself, so a dialog is
- * built from the same `dom.ts` helpers as the inspector's fields.
- */
+/** Show `rows` as a modal form. */
 export function askForm(opts: AskFormOptions): Promise<boolean> {
   return new Promise((resolve) => {
     const { dlg, done } = shell(resolve);
@@ -80,8 +67,7 @@ export function askForm(opts: AskFormOptions): Promise<boolean> {
     actions.append(cancel, ok);
 
     form.appendChild(el("h3", "", opts.title));
-    // Enter in a textarea is a new line, so a form holding one sends on Ctrl+Enter — and
-    // says so, since nothing else would tell you.
+    // Enter in a textarea is a new line, so a form holding one sends on Ctrl+Enter.
     const multiline = opts.rows.some((r) => r.input instanceof HTMLTextAreaElement);
     const note = [opts.note, multiline ? "Ctrl+Enter to save" : ""].filter(Boolean).join(" · ");
     if (note) form.appendChild(el("p", "muted tiny", note));
@@ -93,8 +79,7 @@ export function askForm(opts: AskFormOptions): Promise<boolean> {
     form.appendChild(actions);
     dlg.appendChild(form);
 
-    // Submitting is the only path that accepts; Escape and the backdrop cancel, which the
-    // shell already does.
+    // Submitting is the only path that accepts; Escape and the backdrop cancel.
     form.onsubmit = (e) => { e.preventDefault(); done(true); };
     form.onkeydown = (e) => { if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) { e.preventDefault(); form.requestSubmit(); } };
 

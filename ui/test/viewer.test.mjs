@@ -1,13 +1,4 @@
-// The viewer, in a real browser against a real daemon: a picture, a sound and a video open
-// from the bin in a tab of their own, each shown on its own and none of them placed.
-//
-// What it pins is what a Rust test cannot see: that the bytes the daemon serves are a file
-// the browser actually plays — a sound with a length, a picture with a size — that the
-// file's own clock is what Space and the arrows drive there, and that a file the browser
-// cannot decode says so rather than leaving a black box. Looking is never an edit.
-//
-// Skips, loudly, without a browser, a binary or `ui/dist`, as its neighbours do; the video
-// case also wants ffmpeg with libvpx, and skips without it.
+// The viewer, in a real browser against a real daemon. Looking is never an edit.
 
 import { strict as assert } from "node:assert";
 import { spawnSync } from "node:child_process";
@@ -21,7 +12,6 @@ import { encodePng } from "./png.mjs";
 
 const track = (id, kind, clips = []) => ({ id, kind, name: kind, muted: false, hidden: false, transitions: [], clips });
 
-/** `seconds` of a quiet 440 Hz tone as 16-bit mono PCM WAV. */
 function wav(seconds, rate = 8000) {
   const n = Math.round(seconds * rate);
   const data = Buffer.alloc(n * 2);
@@ -35,7 +25,6 @@ function wav(seconds, rate = 8000) {
 }
 
 const why = missing();
-/** Whether ffmpeg here can make a video the browser plays; decided before the cases are. */
 const vp9 = spawnSync("ffmpeg", ["-hide_banner", "-encoders"], { encoding: "utf8" }).stdout?.includes("libvpx-vp9") ?? false;
 
 describe("the viewer", { skip: why ? `skipping: ${why}` : false }, () => {
@@ -56,7 +45,6 @@ describe("the viewer", { skip: why ? `skipping: ${why}` : false }, () => {
     fs.mkdirSync(path.join(tmp, "media"));
     fs.writeFileSync(path.join(tmp, "media/still.png"), encodePng(64, 48, [200, 40, 40]));
     fs.writeFileSync(path.join(tmp, "media/tone.wav"), wav(2));
-    // Named like a video and nothing like one: what a codec the browser lacks looks like.
     fs.writeFileSync(path.join(tmp, "media/broken.mp4"), Buffer.from("not a video at all"));
     fs.writeFileSync(path.join(tmp, "media/broken.wav"), Buffer.from("not a sound either"));
     const bin = {
@@ -76,10 +64,8 @@ describe("the viewer", { skip: why ? `skipping: ${why}` : false }, () => {
 
     daemon = await startDaemon(projectFile, path.join(tmp, "library"));
     page = await driver(daemon.url);
-    // An engine to play the sequence on, for "one thing plays at a time".
     await page.onNewDocument(FAKE_ENGINE);
     await page.eval(`(location.reload(), true)`);
-    // `__engine` is the reloaded page's: tabs alone could still be the first load's.
     await page.until(`!!window.__engine && document.querySelectorAll("#editor-tabs .etab").length > 0`);
   });
 
@@ -98,7 +84,6 @@ describe("the viewer", { skip: why ? `skipping: ${why}` : false }, () => {
     const size = await page.until(`(() => { const i = document.querySelector("#viewer img.vw-picture"); return i && i.complete && i.naturalWidth ? [i.naturalWidth, i.naturalHeight] : null; })()`);
     assert.deepEqual(size, [64, 48]);
     assert.equal(await page.eval(`document.querySelector("#viewer .wb-foot").hidden`), true, "a still has no clock to drive");
-    // Opening it selects it, so the inspector is on the entry being looked at.
     await page.until(`document.querySelector("#inspector").textContent.includes("still")`);
     assert.equal(await page.eval(REVISION), revision, "looking is not an edit");
   });
@@ -108,15 +93,12 @@ describe("the viewer", { skip: why ? `skipping: ${why}` : false }, () => {
     await page.until(`${TABS} === "Main | Still | Tone*"`);
     const duration = await page.until(`${AUDIO}?.readyState >= 1 && ${AUDIO}.duration`);
     assert.ok(Math.abs(duration - 2) < 0.05, `the file's own length, not ${duration}`);
-    // Its waveform is drawn: the daemon's peaks, across the whole file.
     assert.ok(await page.eval(`!!document.querySelector("#viewer .vw-wave canvas")`));
 
     await page.press("ArrowRight");
     await page.press("ArrowRight");
-    // Two frames at the project's rate, since a sound has none of its own.
     await page.until(`Math.abs(${AUDIO}.currentTime - 2 / 30) < 1e-3`);
     assert.match(await page.eval(`document.querySelector("#viewer .wb-foot .time").textContent`), /^00:00\.02 \/ 00:02\.00$/);
-    // Space is the viewer's play here, not the sequence's: the playhead does not move.
     const playhead = await page.eval(`document.querySelector("#transport .time")?.textContent`);
     await page.press(" ", "Space");
     await page.until(`!${AUDIO}.paused || ${AUDIO}.ended || ${AUDIO}.currentTime > 0.2`);
@@ -124,8 +106,6 @@ describe("the viewer", { skip: why ? `skipping: ${why}` : false }, () => {
     await page.until(`${AUDIO}.paused`);
     assert.equal(await page.eval(`document.querySelector("#transport .time")?.textContent`), playhead);
 
-    // One thing plays at a time: the sequence starting pauses the file, and the file
-    // starting stops the sequence, rather than two soundtracks over each other.
     const SEQ_PLAYING = `document.querySelector("#transport button[data-playing]").dataset.playing === "true"`;
     await page.press(" ", "Space");
     await page.until(`!${AUDIO}.paused`);
@@ -149,7 +129,6 @@ describe("the viewer", { skip: why ? `skipping: ${why}` : false }, () => {
   });
 
   it("leaves the sequence playing when it starts before the file has said it did", async () => {
-    // In one go, so the file's `play` event comes after the sequence has paused it.
     const seq = `document.querySelector("#transport button[data-playing]")`;
     await page.eval(`(async () => { const a = ${AUDIO}; const said = new Promise((r) => a.addEventListener("pause", r, { once: true }));
       a.play().catch(() => {}); ${seq}.click(); await said; return true; })()`);
@@ -173,7 +152,6 @@ describe("the viewer", { skip: why ? `skipping: ${why}` : false }, () => {
     assert.match(hint, /not affected/, "and that the timeline, preview and render are another matter");
     assert.equal(await page.eval(`document.querySelectorAll("#viewer video").length`), 0);
 
-    // A sound keeps its waveform under the message: the daemon draws it, not the browser.
     await page.eval(open("hiss"));
     await page.until(`document.querySelector("#viewer .wb-hint").textContent.includes("cannot play media/broken.wav")`);
     assert.ok(await page.eval(`!!document.querySelector("#viewer .vw-wave")`), "the waveform's place is kept");
@@ -185,7 +163,6 @@ describe("the viewer", { skip: why ? `skipping: ${why}` : false }, () => {
     await page.until(`${VIDEO}?.readyState >= 2 && ${VIDEO}.videoWidth === 160`);
     assert.equal(await page.eval(`document.querySelector("#viewer .wb-hint").textContent`), "");
     await page.press("ArrowRight");
-    // Shift is a second; a frame is a tenth of one, at the file's own rate.
     await page.press("ArrowRight", "ArrowRight", { shift: true });
     await page.until(`Math.abs(${VIDEO}.currentTime - 1.1) < 1e-3`);
     await page.eval(closeTab("Clip"));

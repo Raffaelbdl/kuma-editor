@@ -1,10 +1,4 @@
 // Properties panel.
-//
-// It shows one of two things, and the split is the model's, not a layout choice: what is
-// shown lives on the **bin entry** (its name, its file, an overlay's vars) and when it is
-// shown lives on the **clip** (start, end, speed, trim, effects). So selecting an entry
-// edits the thing itself — and every placement of it follows — while selecting a clip
-// edits only that placement. A clip has no name for the same reason; it has a label.
 
 import { api } from "../api";
 import { Cmd, run } from "../commands";
@@ -27,9 +21,7 @@ import { LUMAS, MASK_KEYED, maskAt, SEQUENCE_EFFECTS, entryTakes, sounds, source
 
 const presetsPromise = api.effectPresets().catch(() => []);
 
-/** What one field of an effect looks like. The shapes come from `props.ts` — a number you
- *  drag, a vector wearing its axis colours, a bounded amount with a slider — and this says
- *  which shape each field is. Nothing else in the panel needs to know. */
+/** What one field of an effect looks like. */
 type PropSpec =
   | ({ kind: "num"; key: string; label?: string } & NumberOpts)
   | ({ kind: "slider"; key: string; label?: string; min: number; max: number; /** The range is a suggestion, not a limit: the field may be typed past it. */ soft?: boolean } & NumberOpts)
@@ -41,12 +33,7 @@ type PropSpec =
   /** Where the effect acts: the whole picture, or inside a shape (`Mask`). */
   | { kind: "mask"; label: string };
 
-/** Per effect kind: the value `+ add effect` inserts, and the properties it shows, in
- *  order. Its name is its type, spaced (`title`). Adding a kind is one row here plus the
- *  Rust model (and its streams in `types.ts`); one the daemon knows and this table does not
- *  renders with no fields. A kind in `ANIMATABLE` gets the keyframe toggle in its head, and
- *  the keyframe row once it has keys. Units are the model's, and the tooltips say so where
- *  it is not obvious. */
+/** Per effect kind: the value `+ add effect` inserts, and the properties it shows, in order. */
 interface EffectSpec {
   add: Effect;
   props?: PropSpec[];
@@ -57,8 +44,7 @@ const fadeProps = (into: string, outOf: string): PropSpec[] => [{ kind: "vec", l
   { key: "in", tag: "In", step: 0.1, min: 0, suffix: "s", title: `Seconds to ${into}` },
   { key: "out", tag: "Out", step: 0.1, min: 0, suffix: "s", title: `Seconds to ${outOf}` },
 ] }];
-/** One row of a grade's per-channel numbers — R, G and B, neutral at 0, addressed as
- *  `lift.r`. */
+/** One row of a grade's per-channel numbers — R, G and B, neutral at 0, addressed as `lift.r`. */
 const CHANNELS = [["r", "x", "red"], ["g", "y", "green"], ["b", "z", "blue"]] as const;
 const channels = (key: string, what: string): PropSpec => ({ kind: "vec", label: capitalize(key), parts: CHANNELS.map(([ch, axis, name]) => (
   { key: `${key}.${ch}`, tag: ch.toUpperCase(), axis, step: 0.01, min: -1, max: 1, title: `${what}, on ${name}` }
@@ -95,8 +81,7 @@ const EFFECTS: Partial<Record<Effect["type"], EffectSpec>> = {
   blur: { add: { type: "blur", radius: 4 }, props: [{ kind: "num", key: "radius", step: 0.5, min: 0, suffix: "px" }, { kind: "mask", label: "Where" }] },
   color: {
     add: { type: "color", ...ANIMATABLE.color },
-    // Neutral is 0, 1, 1, 1. The ranges are what the eye uses; `soft` lets a typed value
-    // go past them, because the filter underneath takes more than the slider offers.
+    // Neutral is 0, 1, 1, 1.
     props: [
       { kind: "slider", key: "brightness", min: -1, max: 1, step: 0.01, soft: true },
       { kind: "slider", key: "contrast", min: 0, max: 3, step: 0.01, soft: true },
@@ -105,9 +90,7 @@ const EFFECTS: Partial<Record<Effect["type"], EffectSpec>> = {
       { kind: "mask", label: "Where" },
     ],
   },
-  // Compiled as one LUT, in this order (`kuma_core::grade`), so the rows read top to bottom
-  // the way a colour goes through it. Nothing here animates: a grade is the clip's, and
-  // grading two halves differently is a split.
+  // Compiled as one LUT, in this order (`kuma_core::grade`).
   grade: {
     add: { type: "grade", temperature: 0, tint: 0, exposure: 0, contrast: 1, curve: [], saturation: 1, look_amount: 1 },
     props: [
@@ -132,12 +115,10 @@ const EFFECTS: Partial<Record<Effect["type"], EffectSpec>> = {
       { kind: "mask", label: "Where" },
     ],
   },
-  // The picture's fade and the sound's are two kinds, so each clip is offered the one it
-  // can use, and a clip with both can give them different lengths.
+  // The picture's fade and the sound's are two kinds.
   fade: { add: { type: "fade", in: 0.5, out: 0.5 }, props: fadeProps("fade in from transparent", "fade out to transparent") },
   audio_fade: { add: { type: "audio_fade", in: 0.5, out: 0.5 }, props: fadeProps("rise from silence", "fall to silence") },
-  // A gain on top of the clip's own Volume, which is the placement's fader: this is the
-  // one that moves, once it is animated.
+  // A gain on top of the clip's own Volume, which is the placement's fader.
   volume: {
     add: { type: "volume", ...ANIMATABLE.volume },
     props: [
@@ -162,8 +143,7 @@ const EFFECTS: Partial<Record<Effect["type"], EffectSpec>> = {
       { kind: "num", key: "min_gain", label: "Most down", step: 1, min: -30, max: 0, suffix: "dB" },
     ],
   },
-  // A mic's chain, on its bin entry or a clip: the cut under the voice, the colour, the
-  // density. Nothing here animates.
+  // A mic's chain, on its bin entry or a clip: the cut under the voice, the colour, the density.
   high_pass: {
     add: { type: "high_pass", freq: 80, poles: 2 },
     props: [
@@ -194,7 +174,7 @@ const EFFECTS: Partial<Record<Effect["type"], EffectSpec>> = {
 };
 
 /** What carries a list of effects — a clip, or a sequence on its mix — and how the panel
- *  reaches it. One editor for both, so an effect looks and keys the same wherever it is. */
+ *  reaches it. */
 interface EffectOwner {
   /** Names it in view state (folds, curves): a clip id, or `seq:<id>`. */
   key: string;
@@ -214,26 +194,20 @@ interface EffectOwner {
   add: (type: Effect["type"]) => Effect;
 }
 
-/** The patch that adds `effects` after an owner's own. One with none may have no list yet
- *  (an entry writes none): then they are the list. */
+/** The patch that adds `effects` after an owner's own. */
 const appendOps = (owner: EffectOwner, effects: Effect[]): PatchOp[] =>
   owner.effects.length ? effects.map((value) => ({ op: "add", path: `${owner.path}/-`, value })) : [{ op: "add", path: owner.path, value: effects }];
 
-/** Which effects have their curve view open, and on which parameter — by `clip/effect`,
- *  so the view survives the re-render every edit causes. View state; nothing saves it. */
+/** Which effects have their curve view open, and on which parameter. */
 const openCurves = new Map<string, string>();
 
-/** Which effects are folded shut, by the same `clip/effect`. *Closed* is what is stored,
- *  so a new effect and a newly selected clip open. View state, like the curves. */
+/** Which effects are folded shut, by the same `clip/effect`. */
 const closedEffects = new Set<string>();
 
 /** How many points the curve is drawn with. Enough for a Catmull-Rom to look like one. */
 const CURVE_POINTS = 64;
 
-/** One parameter's value over the clip, its keys as points you can drag in both axes. The
- *  graph is what the strip cannot say: the *shape* between keys, which is the whole
- *  question with a hold or a smooth. It draws the curve the compiler will produce
- *  (`paramAt` is the preview's own sampler); it does not let you draw one. */
+/** One parameter's value over the clip, its keys as points you can drag in both axes. */
 function curveView(anim: Animation, param: string, onParam: (p: string) => void, follow: (fn: () => void) => void): HTMLElement {
   const wrap = el("div", "kf-curve");
   if (anim.fields.length > 1) {
@@ -244,14 +218,12 @@ function curveView(anim: Animation, param: string, onParam: (p: string) => void,
   const plot = el("div", "kf-plot");
   const dur = anim.duration;
 
-  // On a grid, at every key, and a hair *before* every key — so a hold draws as the step
-  // it is rather than a slant one grid-cell wide.
+  // On a grid, at every key, and a hair *before* every key.
   const times = new Set<number>(Array.from({ length: CURVE_POINTS + 1 }, (_, i) => (i / CURVE_POINTS) * dur));
   for (const k of anim.keys) { times.add(Math.max(0, k.t - 1e-6)); times.add(k.t); }
   const grid = [...times].sort((a, b) => a - b).map((t) => ({ t, v: anim.at(param, t) }));
   const samples = grid.map((g) => g.v);
-  // The axis fits the curve, which passes through every key, with a little room; a flat
-  // line gets a unit either side rather than a division by nothing.
+  // The axis fits the curve, which passes through every key, with a little room.
   let lo = Math.min(...samples);
   let hi = Math.max(...samples);
   if (hi - lo < 1e-9) { lo -= 1; hi += 1; }
@@ -317,14 +289,12 @@ function playheadInClip(): boolean {
 /** A key as a label: `brightness` → `Brightness`, `audio_fade` → `Audio fade`. */
 const title = (key: string) => capitalize(key.replace(/_/g, " "));
 
-/** How a row reads and writes its effect: the static fields, or — once there are keys —
- *  the value *at the playhead*, written into the key there. */
+/** How a row reads and writes its effect: the static fields, or — once there are keys — the
+ *  value *at the playhead*, written into the key there. */
 interface PropCtx {
   read: (key: string) => unknown;
   write: (key: string, v: unknown) => void;
-  /** What a numeric field needs on top of its own spec when the value is keyed: it is
-   *  read-only while the playhead is outside the clip (there is no "now" to write to),
-   *  and it follows the playhead. Empty for a field that is not keyed. */
+  /** What a numeric field needs on top of its own spec when the value is keyed. */
   timed: (key: string) => Pick<NumberOpts, "readOnly" | "live">;
   /** The clip the effect is on, when it is on one: what a match measures. */
   clip?: string;
@@ -336,8 +306,7 @@ interface PropCtx {
   follow: (fn: () => void) => void;
 }
 
-/** One property row, whatever shape it is. What it edits is on the row: the panel styles
- *  by it, and a test can name a property rather than counting divs. */
+/** One property row, whatever shape it is. */
 function propRow(p: PropSpec, ctx: PropCtx): HTMLElement {
   const { read, write, timed } = ctx;
   const num = (key: string) => Number(read(key) ?? 0);
@@ -358,8 +327,7 @@ function propRow(p: PropSpec, ctx: PropCtx): HTMLElement {
       {
         const now = String(read(p.key) ?? "");
         const options: { value: string; label?: string }[] = typeof p.options === "function" ? p.options() : p.options.map((value) => ({ value }));
-        // A value the list does not have — a log whose file is gone — is still shown, as
-        // what it is, rather than read as another.
+        // A value the list does not have — a log whose file is gone — is still shown.
         if (now && !options.some((o) => o.value === now)) options.push({ value: now, label: `${now} (not found)` });
         control = selectInput([...(p.optional ? [{ value: "", label: p.optional }] : []), ...options], now, (v) => write(p.key, v === "" && p.optional ? undefined : v));
         if (p.title) control.title = p.title;
@@ -384,10 +352,7 @@ function propRow(p: PropSpec, ctx: PropCtx): HTMLElement {
   return line;
 }
 
-/** The keyframe toggle, in the effect's head: an outlined diamond on an effect that could
- *  be keyframed, a filled one on an effect that is. It is how a keyframed effect says so
- *  while folded, and the one control for starting and stopping — a row of its own under
- *  every effect was a large button for something most effects never want. */
+/** The keyframe toggle, in the effect's head. */
 function keyToggle(anim: Animation): HTMLButtonElement {
   const on = anim.animated;
   const b = button(icon(on ? "key" : "key-open", 11), () => (on ? anim.clear() : anim.animate()),
@@ -397,15 +362,13 @@ function keyToggle(anim: Animation): HTMLButtonElement {
   return b;
 }
 
-/** The keyframe row: what there is to do to an effect's keys, and where they are — for an
- *  effect that has some. One row of buttons and a strip; the panel deliberately does not
- *  grow a track editor, and the clip in the timeline carries the same keys. */
+/** The keyframe row: what there is to do to an effect's keys, and where they are. */
 function keyRow(anim: Animation, id: string, follow: (fn: () => void) => void): HTMLElement {
   const wrap = el("div");
   wrap.dataset.prop = "keys";
 
-  // The whole width, not the value column: it is about the effect's timing rather than one
-  // of its values, and four buttons do not fit there.
+  // The whole width, not the value column: it is about the effect's timing rather than one of its
+  // values.
   const tools = el("div", "kf-tools");
   const prev = button(icon("chevron-left", 12), () => anim.step(-1), "Previous key", "icon");
   const next = button(icon("chevron-right", 12), () => anim.step(1), "Next key", "icon");
@@ -418,9 +381,8 @@ function keyRow(anim: Animation, id: string, follow: (fn: () => void) => void): 
     else openCurves.set(id, anim.fields[0]);
     showCurve();
   }, "Show this effect's values over the clip as a graph, with the keys to drag");
-  // One follower for whichever curve is showing: the view is rebuilt on every toggle and
-  // parameter pick, and each build must not leave the last one's marker following a
-  // detached graph.
+  // One follower for whichever curve is showing: the view is rebuilt on every toggle and parameter
+  // pick, and each build must not leave the last one's marker following a detached graph.
   let curveFollower: (() => void) | null = null;
   follow(() => curveFollower?.());
   const showCurve = () => {
@@ -430,14 +392,13 @@ function keyRow(anim: Animation, id: string, follow: (fn: () => void) => void): 
     curveHost.replaceChildren(...(param ? [curveView(anim, param, (p) => { openCurves.set(id, p); showCurve(); }, (fn) => { curveFollower = fn; })] : []));
   };
   // No caption: the strip under it says what these are, and the width is spoken for.
-  // Stopping is the diamond in the head, which is also where starting was.
   tools.append(prev, add, del, next, curve);
   wrap.appendChild(tools);
 
   wrap.appendChild(keyStrip({
     duration: anim.duration,
-    // The shape says how the key reaches the next one: a diamond runs straight there, a
-    // square holds, a circle curves — Kdenlive's shapes, for the same reason.
+    // The shape says how the key reaches the next one: a diamond runs straight there, a square
+    // holds, a circle curves.
     keys: anim.keys.map((k) => ({ t: k.t, kind: k.ease })),
     playhead: anim.inside ? anim.local : null,
     onSeek: (t) => anim.seek(t),
@@ -447,13 +408,12 @@ function keyRow(anim: Animation, id: string, follow: (fn: () => void) => void): 
     live: (set) => follow(() => set(anim.inside ? anim.local : null)),
   }));
 
-  // A property of the key under the playhead, so it sits under the strip rather than among
-  // the effect's values, and means nothing when the playhead is not on one.
+  // A property of the key under the playhead, so it sits under the strip rather than among the
+  // effect's values.
   const ease = selectInput(EASES.map((value) => ({ value })), anim.ease, (v) => anim.setEase(v as Ease));
   ease.className = "kf-ease";
   ease.title = "How the key under the playhead reaches the next one: a straight line, a hold, or a curve through its neighbours. It takes effect as you pick it.";
-  // "Ease → next", not "Ease": it describes the *segment* this key opens. "Ease" alone
-  // reads as the key's own, and then setting it on the last key looks like a bug.
+  // "Ease → next", not "Ease": it describes the *segment* this key opens.
   wrap.appendChild(field("Ease → next", ease));
 
   wrap.appendChild(curveHost);
@@ -462,9 +422,7 @@ function keyRow(anim: Animation, id: string, follow: (fn: () => void) => void): 
   const hint = el("div", "muted tiny kf-hint");
   const refresh = () => {
     const i = anim.index;
-    // The last key opens no segment, so its ease has nothing to describe. Rather than let
-    // it be set and do nothing — which is what it looked like — the control is off there
-    // and says where the ease you want lives.
+    // The last key opens no segment, so its ease has nothing to describe.
     const last = i >= 0 && i === anim.keys.length - 1;
     add.disabled = !anim.inside || i >= 0;
     del.disabled = !anim.inside || i < 0;
@@ -484,10 +442,7 @@ function keyRow(anim: Animation, id: string, follow: (fn: () => void) => void): 
   return wrap;
 }
 
-/** Where focus is inside `host`, as a way to put it back once `host` is rebuilt: the
- *  element at the same place — the same child of the same child, down from `host` — when it
- *  is the same kind of element in the same property row, with its text selected as it was.
- *  Null when focus is elsewhere. */
+/** Where focus is inside `host`, as a way to put it back once `host` is rebuilt. */
 function focusIn(host: HTMLElement): (() => void) | null {
   const at = document.activeElement;
   if (!(at instanceof HTMLElement) || at === host || !host.contains(at)) return null;
@@ -508,23 +463,16 @@ function focusIn(host: HTMLElement): (() => void) | null {
 }
 
 export class Inspector {
-  /** Subscriptions this render made — keyed values following the playhead — dropped when
-   *  the panel is rebuilt, or they would pile up one per render. */
+  /** Subscriptions this render made — keyed values following the playhead — dropped when the
+   *  panel is rebuilt, or they would pile up one per render. */
   private off: (() => void)[] = [];
 
   constructor(private host: HTMLElement) {
-    // The playhead is in here as a *flag*, not as a value: whether it is inside the
-    // selected clip decides what the panel can edit at all — a keyed value has no "now" to
-    // write to from outside it — and that flips rarely. The values themselves follow the
-    // playhead without a re-render; see `renderEffects`.
-    // Rebuilt while it is on screen; closed or behind a tab, it waits to be.
+    // The playhead is in here as a *flag*, not as a value.
     store.select((s) => [s.project, s.selection, s.manifests, s.fonts, s.blueprints, s.sequence, playheadInClip(), s.previewStamp], panels.lazily("inspector", () => this.render()).run);
   }
 
-  /** The panel rebuilt from the document — which every edit changes, so it runs as a field
-   *  commits. Tab commits one field and moves to the next, which the rebuild would throw
-   *  away: for the same selection, the focus, the text selected in it and the scroll are
-   *  put back where they were. */
+  /** The panel rebuilt from the document — which every edit changes. */
   private render() {
     const sel = JSON.stringify(store.state.selection);
     const focus = this.shown === sel ? focusIn(this.host) : null;
@@ -550,8 +498,7 @@ export class Inspector {
     if (!f) {
       this.host.innerHTML = `<h3>Inspector</h3>
         <p class="muted">Select a <b>bin entry</b> to change what it is, or a <b>clip</b> to change where and how it plays. Drag from the bin onto the timeline to place one.</p>`;
-      // Not a list of keys copied out here: there is one, it is the bindings themselves,
-      // and two copies of it would disagree within a week.
+      // Not a list of keys copied out here: there is one, it is the bindings themselves.
       this.host.appendChild(button("Keyboard shortcuts", () => run(Cmd.shortcuts), `Every key and gesture the editor has (${keysFor(Cmd.shortcuts)})`));
       this.renderSequenceEffects();
       return;
@@ -567,9 +514,7 @@ export class Inspector {
     const head = el("div", "insp-head");
     head.append(h, el("div", "insp-name", clip.label || item?.name || clip.bin), el("div", "insp-sub", `${f.track.kind} · ${f.track.name || f.track.id}`));
     this.host.appendChild(head);
-    // With several selected the panel still edits one — the last one clicked. Saying so is
-    // the honest version: the alternative is fields that look like they apply to all of
-    // them. Copy, cut, delete and split do apply to all of them, and say so in the strip.
+    // With several selected the panel still edits one — the last one clicked.
     const n = store.selectedClips.length;
     this.host.appendChild(el("p", "muted tiny", n > 1 ? `This placement only — ${n} clips are selected, and this is the last one clicked.` : "This placement only."));
 
@@ -578,15 +523,13 @@ export class Inspector {
     this.host.appendChild(field("End", numberField(clip.end, (v) => void rep("/end", v, "end"), { step: frame, min: 0, suffix: "s" })));
     // MLT cannot time-warp a timeline, so the field would only ever be refused.
     if (canTimeWarp(item)) {
-      // ±[0.01, 20] in the model; the ends are what a field can say, and the daemon still
-      // has the last word on the gap in the middle.
+      // ±[0.01, 20] in the model; the ends are what a field can say.
       this.host.appendChild(field("Speed", numberField(clip.speed, (v) => void rep("/speed", v, "speed"), { step: 0.05, min: -20, max: 20, suffix: "×" })));
     }
     if (isTimedMedia(item)) {
       this.host.appendChild(field("Source in", numberField(clip.in ?? 0, (v) => void rep("/in", v, "in"), { step: frame, min: 0, suffix: "s" })));
     }
-    // What the clip can show and sound: which effects it is offered, and whether it has a
-    // level to set at all. A capability, so a muted clip keeps its Muted box.
+    // What the clip can show and sound: which effects it is offered.
     const carries = clipStreams(store.state.project!, f.track, clip);
     if (carries.audio) {
       this.host.appendChild(field("Volume", sliderField(clip.volume, (v) => void rep("/volume", v, "volume"), { min: 0, max: 2, step: 0.01, soft: true, title: "Gain for this placement, on top of its bin entry's: 1 is the clip as recorded" })));
@@ -594,8 +537,7 @@ export class Inspector {
     }
     this.host.appendChild(field("Label", textInput(clip.label, (v) => rep("/label", v, "label"))));
 
-    // Not the entry's fields: those belong to every other placement too. A way through
-    // to them instead, so "where do I change the text" has an answer from here.
+    // Not the entry's fields: those belong to every other placement too.
     if (item) {
       const go = el("div", "field");
       go.append(el("label", "", "Plays"), linkButton(`${item.name || clip.bin} →`, () => store.selectItem("bin", clip.bin), "Edit the bin entry (changes every clip that plays it)"));
@@ -621,8 +563,7 @@ export class Inspector {
     // The command reads the selection: from a clip the subtitles land over it, aligned.
     if (hasAudio(item)) actions.appendChild(button("Transcribe → subtitles", () => run(Cmd.transcribe), "Transcribe the audio and place aligned subtitles over this clip"));
     if (hasAudio(item) && itemKind(item!) === "video" && !clip.muted) actions.appendChild(button("Sync sound from a mic…", () => run(Cmd.syncAudio), "Line a separately recorded sound up with this clip, place it under it, and mute the clip's own"));
-    // Grouping is Ctrl+G, and a keyboard shortcut is not a way to find out a feature
-    // exists — the desktop shell has a menu for it and a browser tab has nothing.
+    // Grouping is Ctrl+G, and a keyboard shortcut is not a way to find out a feature exists.
     if (clip.group) {
       actions.appendChild(button("Ungroup", () => run(Cmd.ungroup), `These ${plural(n, "clip")} move together (${clip.group}). Ungroup them (${keysFor(Cmd.ungroup)})`));
     } else if (n > 1) {
@@ -635,11 +576,7 @@ export class Inspector {
     this.host.appendChild(past.box);
   }
 
-  /**
-   * A transition: its kind, length and a wipe's pattern, and the handles it plays — the
-   * footage beyond the two clips' edit points, which is what the clips being end to end
-   * in the document costs, and so what is worth being told about.
-   */
+  /** A transition: its kind, length and a wipe's pattern, and the handles it plays. */
   private renderTransition(sel: { track: string; from: string; to: string }) {
     const p = store.state.project!;
     const found = store.findTransition(p, sel);
@@ -703,11 +640,7 @@ export class Inspector {
     this.host.appendChild(actions);
   }
 
-  /**
-   * A bin entry: what it *is*. Every clip that places it follows these, which is why the
-   * panel says so rather than leaving it to be discovered by editing one and watching
-   * another change.
-   */
+  /** A bin entry: what it *is*. */
   private renderBinEntry(id: string) {
     const p = store.state.project!;
     const item = p.bin[id];
@@ -719,16 +652,15 @@ export class Inspector {
 
     const places = placementsOf(p, id);
     this.host.appendChild(el("p", "muted tiny", places === 0 ? "Not placed on any timeline yet." : `Placed by ${plural(places, "clip")} — these apply to all of them.`));
-    // Where it is listed: any folder, or wherever it already is (a transcript under its
-    // media), never inside itself.
+    // Where it is listed: any folder, or wherever it already is (a transcript under its media),
+    // never inside itself.
     const choices = Object.entries(p.bin).filter(([pid, i]) => (isFolderSource(i.source) || pid === item.parent) && !wouldNest(p, id, pid));
     this.host.appendChild(field("Under", selectInput(choices.map(([pid, i]) => ({ value: pid, label: i.name || pid })), item.parent, (v) => void moveBinItem(id, v || null, null), "(top level)")));
 
     this.host.appendChild(field("Name", textInput(item.name, (v) => store.patch([{ op: "replace", path: `${bp}/name`, value: v }], `name ${id}`))));
     this.renderSource(p, id, item, bp);
-    // What the source is, set once for every clip that places it: the grade
-    // that makes the footage match the rest; the recording's chain, where the entry's
-    // Volume acts at its `volume` effect, else first, and Normalize sets it.
+    // What the source is, set once for every clip that places it: the grade that makes the footage
+    // match the rest.
     const picture = entryTakes(item, "grade");
     const audible = sounds(item);
     if (picture || audible) {
@@ -753,8 +685,7 @@ export class Inspector {
     if (canPlace(p, id, store.state.sequence)) {
       actions.appendChild(button("Add at playhead", () => placeBinItem(id, store.state.playhead)));
     }
-    // From the entry the subtitles are listed under it and left for you to place; to get
-    // them aligned on the timeline, transcribe from a clip instead.
+    // From the entry the subtitles are listed under it and left for you to place.
     if (hasAudio(item)) actions.appendChild(button("Transcribe → subtitles", () => run(Cmd.transcribe), "Run the local speech-to-text model and add a subtitles entry under this one"));
     if (audible) actions.appendChild(button("Normalize loudness…", () => void normalizeAudio(id), "Set this entry's volume so it plays at a loudness, measured through its own effects"));
     if (isSequenceSource(item.source)) {
@@ -834,8 +765,7 @@ export class Inspector {
     const vars = source.vars ?? {};
     const setVar = (k: string, v: unknown) => store.patch([{ op: "add", path: `${bp}/source/vars`, value: { ...vars, [k]: v } }], `var ${k}`);
     const value = (k: string) => (k in vars ? vars[k] : manifest.vars[k]?.default);
-    // A control whose `when` does not hold is left out: an outline colour means nothing
-    // with the outline off. The value stays, and comes back with the switch.
+    // A control whose `when` does not hold is left out.
     const shown = (spec: VarSpec) => Object.entries(spec.when ?? {}).every(([k, want]) => (Array.isArray(want) ? want.includes(value(k)) : want === value(k)));
     for (const [group, entries] of varGroups(manifest.vars)) {
       const host = group ? varSection(this.host, group) : this.host;
@@ -848,11 +778,7 @@ export class Inspector {
     }
   }
 
-  /**
-   * The open sequence's own effects, when nothing is selected: they act on its mix, so a
-   * gain and a limiter here are the master stage when the master is open. Keys count in the
-   * sequence's own seconds, which is what the playhead is while it is open.
-   */
+  /** The open sequence's own effects, when nothing is selected. */
   private renderSequenceEffects() {
     const p = store.state.project;
     const id = store.state.sequence;
@@ -884,12 +810,10 @@ export class Inspector {
     owner.effects.forEach((e, ei) => {
       const id = `${owner.key}/${ei}`;
       const box = el("div", `effect${closedEffects.has(id) ? " closed" : ""}`);
-      // The fields live in a box of their own so that folding is one class on the effect,
-      // and so the head — the one thing a closed effect still shows — is never part of it.
+      // The fields live in a box of their own so that folding is one class on the effect, and so
+      // the head — the one thing a closed effect still shows — is never part of it.
       const body = el("div", "effect-body");
-      /** This effect's followers. They are the outer list's, but held here first: a closed
-       *  effect follows nothing, and this is what makes that one check rather than one per
-       *  field. */
+      /** This effect's followers. */
       const mine: (() => void)[] = [];
 
       const head = el("div", "head");
@@ -904,13 +828,12 @@ export class Inspector {
         if (!opening) closedEffects.add(id);
         box.classList.toggle("closed", !opening);
         disclose.setAttribute("aria-expanded", String(opening));
-        // Catch up on the way open: a closed effect's keyed fields have been sitting out
-        // the playhead, so they read whatever they did when it was shut.
+        // Catch up on the way open: a closed effect's keyed fields have been sitting out the
+        // playhead.
         if (opening) for (const f of mine) f();
       };
-      // Not offered for this clip, but here — by patch, or because the clip moved to a
-      // track that takes away what it acted on. The validator warns too; this says it where
-      // the effect is, so it does not read as broken.
+      // Not offered for this clip, but here — by patch, or because the clip moved to a track that
+      // takes away what it acted on.
       if (!actsOn(e.type, owner.carries)) {
         box.classList.add("inert");
         disclose.append(el("span", "inert-note", "no effect here"));
@@ -922,8 +845,8 @@ export class Inspector {
       box.append(head, body);
       const rec = e as unknown as Record<string, unknown>;
       const defaults = spec.add as unknown as Record<string, unknown>;
-      // A key may name one part of an object field — a grade's `lift.r` — which reads and
-      // writes that part, keeping the rest of the object.
+      // A key may name one part of an object field — a grade's `lift.r` — which reads and writes
+      // that part, keeping the rest of the object.
       const cur = (key: string): unknown => {
         const [k, part] = key.split(".");
         const v = rec[k] ?? defaults[k];
@@ -939,18 +862,17 @@ export class Inspector {
       };
       const set = (key: string, v: unknown) => replace(withValue(key, v), key);
 
-      // Keyframes, when this kind takes them: an animatable field reads through the one
-      // sampler (which is the static value until there are keys), and once there are keys
-      // it writes the value *at the playhead* rather than a static one.
+      // Keyframes, when this kind takes them: an animatable field reads through the one sampler
+      // (which is the static value until there are keys).
       const anim = ANIMATABLE[e.type] ? owner.anim(ei) : null;
       const animatable = (key: string) => !!anim && anim.fields.includes(key);
       const timed = (key: string) => animatable(key) && anim!.animated;
       const ctx: PropCtx = {
         read: (key) => (animatable(key) ? anim!.at(key) : cur(key)),
         write: (key, v) => (timed(key) ? anim!.setAt(key, Number(v)) : set(key, v)),
-        // A keyed field follows the playhead: one subscription per effect updates the
-        // values in place, because re-rendering this panel 25 times a second is what
-        // `store.select` exists to prevent.
+        // A keyed field follows the playhead: one subscription per effect updates the values in
+        // place, because re-rendering this panel 25 times a second is what `store.select` exists to
+        // prevent.
         timed: (key) => (timed(key) ? { readOnly: !anim!.inside, live: (set) => mine.push(() => set(anim!.at(key))) } : {}),
         clip: owner.clip,
         anim,
@@ -966,8 +888,8 @@ export class Inspector {
       if (mine.length) followers.push(() => { if (!closedEffects.has(id)) for (const f of mine) f(); });
       this.host.appendChild(box);
     });
-    // Only what can act on this clip: a volume on a still, or a picture fade on a song,
-    // would be accepted and do nothing, and that reads as a broken effect.
+    // Only what can act on this clip: a volume on a still, or a picture fade on a song, would be
+    // accepted and do nothing.
     const add = el("select");
     const offered = (Object.keys(EFFECTS) as Effect["type"][]).filter((type) => owner.offers(type));
     options(add, offered.map((value) => ({ value, label: title(value).toLowerCase() })), undefined, "+ add effect…");
@@ -985,8 +907,7 @@ export class Inspector {
     }
   }
 
-  /** Presets expand to ordinary effects; their params are edited here before applying.
-   *  Only those `owner` can take whole are offered: a picture preset is no use on a sound. */
+  /** Presets expand to ordinary effects; their params are edited here before applying. */
   private presetPicker(owner: EffectOwner): HTMLElement {
     const wrap = el("div");
     const preset = el("select");
@@ -1029,8 +950,8 @@ function startingMask(shape: "ellipse" | "rectangle"): Mask {
   return { shape, x: Math.round(W / 4), y: Math.round(H / 4), w: Math.round(W / 2), h: Math.round(H / 2), feather: Math.round(Math.min(W, H) / 20) };
 }
 
-/** Where an effect acts: the whole picture, or a shape — placed by its numbers or drawn on
- *  the frame — with another window of the same kind one click away. */
+/** Where an effect acts: the whole picture, or a shape — placed by its numbers or drawn on the
+ *  frame — with another window of the same kind one click away. */
 function maskControls(ctx: PropCtx): HTMLElement {
   const m = ctx.read("mask") as Mask | undefined;
   const wrap = el("div", "mask-field wide");
@@ -1041,15 +962,14 @@ function maskControls(ctx: PropCtx): HTMLElement {
   wrap.appendChild(row("mask-head", shape, more));
   if (!m) return wrap;
 
-  // A moving mask: its fields read and write the shape at the playhead, a key there made
-  // when there is none, and outside the clip there is no "now" to write to.
+  // A moving mask: its fields read and write the shape at the playhead, a key there made when there
+  // is none.
   const a = ctx.anim;
   const keys = m.keyframes ?? [];
   const keyed = keys.length > 0 && !!a;
   const now = () => maskAt(m, a?.local ?? 0);
   const keyIndex = () => (a ? keys.findIndex((k) => Math.abs(k.t - a.local) < store.halfFrame) : -1);
-  /** The keys, copied, with `fields` in the key at the playhead — made, in its place in
-   *  time and holding the shape there, when there is none. */
+  /** The keys, copied, with `fields` in the key at the playhead. */
   const keyedHere = (at: Animation, fields: Partial<Mask>): Keyframe[] => {
     const ks = keys.map((k) => ({ ...k }));
     let i = keyIndex();
@@ -1129,8 +1049,7 @@ function jsonInput(value: unknown, onChange: (v: unknown) => void): HTMLTextArea
   return t;
 }
 
-/** Subtitle cues as editable rows — start, end, text, remove — plus a row to add one.
- *  Every change commits the whole list, which is one var patch like any other. */
+/** Subtitle cues as editable rows — start, end, text, remove — plus a row to add one. */
 function cuesInput(cues: Cue[], onChange: (v: Cue[]) => void): HTMLElement {
   const wrap = el("div", "cues wide");
   const change = (i: number, patch: Partial<Cue>) => onChange(cues.map((c, j) => (j === i ? { ...c, ...patch } : c)));
@@ -1148,8 +1067,7 @@ function cuesInput(cues: Cue[], onChange: (v: Cue[]) => void): HTMLElement {
   return wrap;
 }
 
-/** A manifest's vars by `group`, the ungrouped first, then each group where its first var
- *  is; within a group, in the order written. */
+/** A manifest's vars by `group`, the ungrouped first, then each group where its first var is. */
 function varGroups(vars: Record<string, VarSpec>): [string, [string, VarSpec][]][] {
   const groups = new Map<string, [string, VarSpec][]>([["", []]]);
   for (const [k, spec] of Object.entries(vars)) {
@@ -1160,8 +1078,7 @@ function varGroups(vars: Record<string, VarSpec>): [string, [string, VarSpec][]]
   return [...groups].filter(([, entries]) => entries.length);
 }
 
-/** Folded var sections, by label: a Box section folded on one title stays folded on the
- *  next, which is what someone working through a set of them wants. */
+/** Folded var sections, by label: a Box section folded on one title stays folded on the next. */
 const closedSections = new Set<string>();
 
 /** A foldable section of vars under `host`; returns where its fields go. */
@@ -1183,11 +1100,7 @@ function varSection(host: HTMLElement, label: string): HTMLElement {
   return body;
 }
 
-/**
- * A font var: the installed families, the project's first, shown in the chosen face; and
- * a way to add one. A family the entry names that is not installed stays selectable as
- * itself, marked, rather than silently becoming another.
- */
+/** A font var: the installed families, the project's first, shown in the chosen face. */
 function fontInput(cur: string, onChange: (v: string) => void): HTMLElement {
   const fonts = store.state.fonts;
   const s = el("select");
@@ -1219,10 +1132,7 @@ function fontInput(cur: string, onChange: (v: string) => void): HTMLElement {
   return row("row", s, add);
 }
 
-/**
- * Add fonts by path, as media is added: the app's picker, or a typed path in a browser tab,
- * which cannot say where a file is. Ask where they go, add them, use the first one's family.
- */
+/** Add fonts by path, as media is added: the app's picker, or a typed path in a browser tab. */
 export async function addFonts(use: (family: string) => void = () => {}): Promise<void> {
   const app = desktop();
   const typed = el("input");
@@ -1267,8 +1177,7 @@ function varInput(spec: VarSpec, cur: unknown, onChange: (v: unknown) => void, k
     case "font":
       return fontInput(String(cur ?? ""), onChange);
     case "number":
-      // A var that named its bounds gets the slider; one that did not is a bare number,
-      // rather than a slider over a range nobody declared.
+      // A var that named its bounds gets the slider.
       return spec.min !== undefined && spec.max !== undefined
         ? sliderField(Number(cur), onChange, { min: spec.min, max: spec.max, step: spec.step ?? 0.01, soft: true })
         : numberField(Number(cur), onChange, { step: spec.step ?? 0.01, min: spec.min, max: spec.max });

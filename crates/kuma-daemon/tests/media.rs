@@ -1,6 +1,5 @@
-//! Media in the bin: added by the list or by the folder as one edit, probed again when a
-//! file is replaced, and the entries nothing uses. Real ffmpeg makes the files, so these
-//! skip without one.
+//! Media in the bin: added by the list or by the folder as one edit, probed again when a file is
+//! replaced.
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -16,7 +15,6 @@ fn state(dir: &Path) -> Arc<AppState> {
     Arc::new(AppState::load(config).unwrap())
 }
 
-/// A second of sound (or `seconds`) at `path`, made by ffmpeg.
 fn beep(path: &Path, seconds: u32) {
     std::fs::create_dir_all(path.parent().unwrap()).unwrap();
     kuma_overlay::media::ffmpeg(&["-f".into(), "lavfi".into(), "-i".into(), format!("sine=duration={seconds}"), path.to_string_lossy().into_owned()]).unwrap();
@@ -35,9 +33,6 @@ fn skipped(added: &media::Added) -> Vec<(String, String)> {
     added.skipped.iter().map(|s| (s.path.clone(), s.reason.clone())).collect()
 }
 
-/// A folder adds the media directly in it, ids minted apart even when two names slug
-/// alike, as one revision that one undo takes back; what is not media is said, not added.
-/// Added again it adds only what is new, and `recursive` reaches into subfolders.
 #[test]
 fn a_folder_of_media_is_added_in_one_edit_and_says_what_it_passed_over() {
     if !kuma_overlay::media::ffprobe_available() {
@@ -84,15 +79,12 @@ fn a_folder_of_media_is_added_in_one_edit_and_says_what_it_passed_over() {
     assert!(nothing.contains("no media to add") && nothing.contains("already in the bin"), "{nothing}");
     assert_eq!(revision(&state), before, "nothing to add is no edit");
 
-    // The editor's drop passes over a folder and adds the files dropped with it.
     beep(&dir.path().join("loose.wav"), 1);
     let dropped = media::add(&state, &[PathBuf::from("media"), PathBuf::from("loose.wav")], AddHow { files_only: true, ..Default::default() }, None, "test").unwrap();
     assert_eq!(dropped.ids, ["loose"]);
     assert_eq!(skipped(&dropped), [("media".to_string(), "a folder: add the files in it".to_string())]);
 }
 
-/// A list is one edit too, and a file it names that cannot be added refuses the call: it
-/// was asked for, so it is not skipped. An SVG is refused with how to rasterise it.
 #[test]
 fn a_list_of_files_is_one_edit_and_one_bad_file_refuses_it_whole() {
     if !kuma_overlay::media::ffprobe_available() {
@@ -116,15 +108,12 @@ fn a_list_of_files_is_one_edit_and_one_bad_file_refuses_it_whole() {
     }
     let e = media::add(&state, &["c.wav".into(), "a.wav".into()], AddHow { id: Some("x".into()), ..Default::default() }, None, "test").unwrap_err().to_string();
     assert!(e.contains("`id` names one entry"), "{e}");
-    // One file by its own name, again, is a second entry under a free id, as one always was.
     let again = media::add(&state, &["a.wav".into()], AddHow::default(), None, "test").unwrap();
     assert_eq!(again.ids, ["a-2"]);
 }
 
-/// A file replaced on disk is corrected only when asked: the entries whose probe says
-/// something new, and only those fields, in one undoable revision that names each change.
-/// Asking again finds nothing and writes nothing. A kind change that would break a
-/// placement is refused whole, like any edit.
+/// A file replaced on disk is corrected only when asked. A kind change that would break a placement
+/// is refused whole, like any edit.
 #[test]
 fn a_replaced_file_is_probed_again_on_asking_and_only_what_changed_is_written() {
     if !kuma_overlay::media::ffprobe_available() {
@@ -153,8 +142,6 @@ fn a_replaced_file_is_probed_again_on_asking_and_only_what_changed_is_written() 
     assert_eq!((out["changed"].clone(), out["revision"].clone()), (json!([]), json!(before)), "nothing new, nothing written");
     assert!(media::reprobe(&state, Some(&["main".into()]), None, "test").is_err(), "a sequence has no file");
 
-    // A video placed from 0.5 s in, replaced by a still: a still has no `in`, so the
-    // correction is refused and says why; placed from its start, the kind follows the file.
     let clip = dir.path().join("v.mp4");
     kuma_overlay::media::ffmpeg(&["-f".into(), "lavfi".into(), "-i".into(), "testsrc=duration=2:size=64x48".into(), "-pix_fmt".into(), "yuv420p".into(), clip.to_string_lossy().into_owned()]).unwrap();
     media::add(&state, &[clip.clone()], AddHow::default(), None, "test").unwrap();

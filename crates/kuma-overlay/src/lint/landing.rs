@@ -1,23 +1,11 @@
 //! Where a var's text lands, and the `lang` there: what `cjk_lang` reads (`lint.rs`).
-//!
-//! Chromium picks the regional forms of han characters, and the font a missing one falls
-//! back to, by the nearest `lang` — a Japanese name in a French page is `<span lang="ja">`,
-//! and the page stays French. Text reaches an overlay through vars at run time, so this
-//! reads the overlay's own scripts for the contract's setter, `text("id", …vars.name…)` (as
-//! `text`, `tpl.text`, or the name `text: setText` gives it), whose text lands in `#id`
-//! under the nearest `lang` the markup gives it. Any other write of a var's text — a DOM
-//! write (`textContent`, `innerHTML`, `append`…), a template literal — lands on the page, and
-//! so does a var found landing nowhere; a read that writes nothing (`if (vars.name)`, a
-//! length) is no landing. What it cannot place is judged by the page's `lang`, so the check
-//! errs towards warning. The one way to silence it wrongly is a var set into a `lang="ja"`
-//! element and also written by a route that is not a write here (through a local first).
 
 use std::collections::HashMap;
 
 use crate::inject::{attr, is_void, tags};
 
-/// A place a var's text is written: an element (`at`, `#id`) or the page (`None`), with the
-/// nearest `lang` it gives (`None`: the page's).
+/// A place a var's text is written: an element (`at`, `#id`) or the page (`None`), with the nearest
+/// `lang` it gives (`None`: the page's).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct Landing {
     pub lang: Option<String>,
@@ -65,8 +53,8 @@ enum Sink {
     Page,
 }
 
-/// What each byte of a script is: code, a quoted string, or inside a template literal
-/// (its `${…}` included).
+/// What each byte of a script is: code, a quoted string, or inside a template literal (its `${…}`
+/// included).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Kind {
     Code,
@@ -277,8 +265,8 @@ impl<'a> Js<'a> {
     }
 }
 
-/// Each element of `html` with an id, by id, with the nearest `lang` on it or an ancestor
-/// below `<html>` (whose `lang` is the page's, which the caller has).
+/// Each element of `html` with an id, by id, with the nearest `lang` on it or an ancestor below
+/// `<html>` (whose `lang` is the page's, which the caller has).
 fn element_langs(html: &str) -> HashMap<String, Option<String>> {
     let mut out = HashMap::new();
     // Open elements, each with its name and the nearest `lang` from it up.
@@ -311,8 +299,7 @@ fn is_ident(c: u8) -> bool {
     c.is_ascii_alphanumeric() || c == b'_' || c == b'$'
 }
 
-/// A quoted string's contents, when the whole expression is one (a template without `${`
-/// counts).
+/// A quoted string's contents, when the whole expression is one (a template without `${` counts).
 fn string_literal(expr: &str) -> Option<String> {
     let q = expr.chars().next().filter(|q| matches!(q, '"' | '\'' | '`'))?;
     let inner = expr.strip_prefix(q)?.strip_suffix(q)?;
@@ -346,8 +333,8 @@ mod tests {
         assert_eq!(at(html, r#"text("name", vars.other); text("name", myvars.name)"#, "name"), [ON_PAGE]);
     }
 
-    /// Any other write lands on the page, so a var set into a `lang="ja"` element and also
-    /// written elsewhere is seen landing twice.
+    /// Any other write lands on the page, so a var set into a `lang="ja"` element and also written
+    /// elsewhere is seen landing twice.
     #[test]
     fn other_writes_land_on_the_page() {
         let html = r#"<div id="a" lang="ja"></div>"#;

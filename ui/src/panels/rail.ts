@@ -1,6 +1,4 @@
-// The rail: a letter per side panel, lit while that panel is on screen. The letters are the
-// keys, and each is a command: a docked panel comes to the front of its group, a closed one
-// goes back where it was.
+// The rail: a letter per side panel, lit while that panel is on screen.
 
 import { Cmd, run } from "../commands";
 import { el } from "../dom";
@@ -36,8 +34,7 @@ export function mountRail(host: HTMLElement): void {
   };
   document.addEventListener("kuma:panels", markLock);
   markLock();
-  // `m` has a dot while a marker on any sequence is waiting for the agent: the panel lists
-  // them all, as `list_markers` does.
+  // `m` has a dot while a marker on any sequence is waiting for the agent.
   const markers = keys.find((b) => b.dataset.panel === "markers");
   store.select((s) => [s.markerList], (s) => markers?.classList.toggle("flag", s.markerList.some((m) => m.waiting)));
 }

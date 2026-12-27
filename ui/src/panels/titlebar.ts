@@ -1,12 +1,4 @@
-// The window's own title bar, VS Code style: menu names on the left, the project in the
-// middle, window buttons on the right.
-//
-// Only in the desktop shell, whose editor windows are frameless. In a browser there is
-// nothing to draw and `init` does nothing, so the page is unchanged there.
-//
-// The bar is ours; the menus are not. Clicking a name asks the main process to pop that
-// submenu natively, so accelerator labels, separators and platform behaviour are the real
-// thing rather than an HTML imitation that drifts from the application menu.
+// The window's own title bar, VS Code style.
 
 import { el } from "../dom";
 import type { DesktopBridge } from "../desktop";
@@ -27,8 +19,7 @@ export function initTitlebar(app: DesktopBridge, title: string): void {
   const controls = el("div", "tb-controls");
   host.append(menu, label, controls);
 
-  // One button open at a time, and the native popup closes itself, so the only state to
-  // keep is which button should look pressed while its menu is down.
+  // One button open at a time, and the native popup closes itself.
   let open: HTMLButtonElement | null = null;
   const clear = () => {
     open?.classList.remove("open");
@@ -63,10 +54,8 @@ export function initTitlebar(app: DesktopBridge, title: string): void {
     const b = noDrag(el("button", `tb-btn ${cls}`));
     b.title = title;
     b.setAttribute("aria-label", title);
-    // Inline SVG rather than glyphs: the box-drawing characters these usually use are
-    // not in every font and fall back to tofu. `path` is a literal defined below, never
-    // anything from the project or an overlay, so this is not the `innerHTML` that
-    // `dom.ts` warns about.
+    // Inline SVG rather than glyphs: the box-drawing characters these usually use are not in every
+    // font and fall back to tofu.
     b.innerHTML = `<svg viewBox="0 0 12 12" width="12" height="12" aria-hidden="true">${path}</svg>`;
     b.onclick = () => void app.windowControl(action);
     return b;

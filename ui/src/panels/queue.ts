@@ -1,9 +1,6 @@
-// `r` — the render queue as a panel: every job the daemon runs, whoever asked for it (the
-// editor, an agent, the CLI), newest first, each with its progress and a way to stop it;
-// then "render master", which is the one render nobody has to choose anything for. The
-// render dialog still holds the choices (another sequence, a preset, an output, threads).
-//
-// The rows are the dialog's list (`jobList`), drawn smaller.
+// `r` — the render queue as a panel: every job the daemon runs, whoever asked for it (the editor,
+// an agent, the CLI), newest first, each with its progress and a way to stop it; then "render
+// master", which is the one render nobody has to choose anything for.
 
 import { who } from "../authors";
 import { api } from "../api";
@@ -77,8 +74,7 @@ function jobRow(id: number): JobRow {
       state.title = j.message;
       // Moved only when it changes: a press on cancel must outlast a progress event.
       reconcile(action, !isFinal(j) && j.cancellable ? [cancel] : j.state === "done" && file && desktop() ? [open] : []);
-      // Who asked, as the history says who edited: you, the agent (its client and tool), or
-      // the CLI or another client by its origin.
+      // Who asked, as the history says who edited.
       const a = j.asked_by;
       const asked = !a ? "" : ` · asked by ${a.author === "agent" ? `${who("agent")}${a.client ? ` (${a.client}${a.tool ? ` · ${a.tool}` : ""})` : ""}` : a.author === "user" ? who("user") : a.origin}`;
       root.title = `#${j.id} · ${j.kind}${asked}${j.state === "queued" ? ` · ${plural(1, "job")} ahead or more` : ""}`;

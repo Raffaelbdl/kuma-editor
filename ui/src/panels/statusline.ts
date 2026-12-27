@@ -1,5 +1,4 @@
-// The status line: the revision, what is selected and where the playhead is; then the frame
-// and the jobs. Everything here is read off the store.
+// The status line: the revision, what is selected and where the playhead is.
 
 import { Cmd, run } from "../commands";
 import { el, plural, setText } from "../dom";
@@ -26,9 +25,7 @@ export function mountStatusline(host: HTMLElement): void {
     sel.textContent = n ? `${plural(n, "clip")} selected` : s.selection?.kind === "bin" ? "1 entry selected" : "";
     sel.title = n > 1 ? "Copy, cut, delete and split act on all of them" : "";
   });
-  // Where the playhead is, to the frame when it is still; while it plays the transport
-  // counts every frame, and this says it a few times a second rather than restyling the
-  // window's foot 25 times a second too.
+  // Where the playhead is, to the frame when it is still.
   let said = 0;
   store.select((s) => [s.playhead, s.playing, s.project], (s) => {
     const now = performance.now();

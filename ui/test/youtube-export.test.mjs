@@ -1,10 +1,5 @@
-// "For YouTube" in the render dialog: the subtitles of the sequence picked written as an
-// SRT beside the renders, and its chapters shown (and copied where the browser lets it) as
-// description timestamps. The daemon works both out; the page only asks and shows, so
-// this checks the wiring and what a person reads, not the time mapping (Rust tests that).
-//
-// A real daemon and the shipped `subtitles` blueprint. No melt: nothing is rendered.
-// Skips, loudly, without a browser, a binary or `ui/dist`, as its neighbours do.
+// "For YouTube" in the render dialog: the subtitles of the sequence picked written as an SRT beside
+// the renders.
 
 import { strict as assert } from "node:assert";
 import { after, before, describe, it } from "node:test";
@@ -72,7 +67,6 @@ describe("exporting for YouTube from the render dialog", { skip: why ? `skipping
     const text = `${dialog}.querySelector(".render-chapters")`;
     await page.until(`!${text}.hidden && ${text}.value`);
     assert.equal(await page.eval(`${text}.value`), "0:00 Intro\n0:12 The middle\n0:32 Body\n");
-    // Copied, or left selected to copy by hand where the clipboard is refused.
     assert.match(await page.eval(note), /^3 chapters/);    assert.deepEqual(await page.eval(`[...${dialog}.querySelectorAll(".render-export-warnings li")].map(l => l.textContent)`), []);
   });
 

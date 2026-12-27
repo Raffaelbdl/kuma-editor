@@ -1,6 +1,5 @@
-//! What a library holds, and the design systems the libraries offer: what an agent needs
-//! to use a library it was told about — add it to the project, read what it says about
-//! itself, take its design system, then place its blueprints and presets.
+//! What a library holds, and the design systems the libraries offer: what an agent needs to use a
+//! library it was told about.
 
 use std::path::{Path, PathBuf};
 
@@ -11,8 +10,7 @@ use crate::state::{read, AppState};
 /// Files at a library's top level written for whoever uses it, in the order to read them.
 const DOCS: [&str; 4] = ["README.md", "LIBRARY.md", "CLAUDE.md", "AGENTS.md"];
 
-/// A folder's one spelling: canonical when it is there, else with `..` taken out, so a
-/// library on a drive not mounted is still the folder it names.
+/// A folder's one spelling: canonical when it is there, else with `..` taken out.
 pub fn spelling(dir: &Path) -> PathBuf {
     dir.canonicalize().unwrap_or_else(|_| dir.components().fold(PathBuf::new(), |mut out, c| {
         match c {
@@ -25,8 +23,7 @@ pub fn spelling(dir: &Path) -> PathBuf {
 }
 
 /// `dir` as a project names it: relative to `root`, the project's folder, wherever it is
-/// (`../house-style`), so a folder that moves together with its library keeps finding it;
-/// absolute only when they share nothing (another drive). Both are absolute.
+/// (`../house-style`).
 pub fn relative_to(dir: &Path, root: &Path) -> PathBuf {
     let (a, b): (Vec<_>, Vec<_>) = (dir.components().collect(), root.components().collect());
     let common = a.iter().zip(&b).take_while(|(x, y)| x == y).count();
@@ -37,8 +34,7 @@ pub fn relative_to(dir: &Path, root: &Path) -> PathBuf {
     if rel.as_os_str().is_empty() { PathBuf::from(".") } else { rel }
 }
 
-/// The project's libraries made `next`, as one edit. A whole-list `add`, which replaces the
-/// member when there is one: no special case for a project that names none yet.
+/// The project's libraries made `next`, as one edit.
 fn set_libraries(state: &AppState, origin: &str, next: impl FnOnce(&kuma_core::Project) -> anyhow::Result<Vec<String>>) -> anyhow::Result<u64> {
     let (_, rev, _) = state.apply_built(origin, None, |p| {
         let ops = serde_json::from_value(json!([{ "op": "add", "path": "/libraries", "value": next(p)? }]))?;
@@ -47,9 +43,7 @@ fn set_libraries(state: &AppState, origin: &str, next: impl FnOnce(&kuma_core::P
     Ok(rev)
 }
 
-/// Name the library at `path` in this project, as one edit: nothing is copied, and no other
-/// project sees it. Its `blueprints/` folder names it too. Answers with its folder and the
-/// revision, none when the project already named it.
+/// Name the library at `path` in this project, as one edit.
 pub fn add(state: &AppState, path: &Path, origin: &str) -> anyhow::Result<(PathBuf, Option<u64>)> {
     let mut dir = path.canonicalize().map_err(|e| anyhow::anyhow!("cannot open {}: {e}", path.display()))?;
     if dir.file_name().is_some_and(|n| n == "blueprints") && !kuma_core::is_library(&dir) {
@@ -66,9 +60,8 @@ pub fn add(state: &AppState, path: &Path, origin: &str) -> anyhow::Result<(PathB
     Ok((dir, Some(rev)))
 }
 
-/// Stop naming a library in this project — by the name the project gives it, or a path to
-/// the folder — as one edit. Its folder is left as it is, and so is every overlay the
-/// project copied from it.
+/// Stop naming a library in this project — by the name the project gives it, or a path to the
+/// folder — as one edit.
 pub fn remove(state: &AppState, path: &str, origin: &str) -> anyhow::Result<u64> {
     let root = state.config.project_root();
     let wanted = spelling(&root.join(path));
@@ -79,9 +72,7 @@ pub fn remove(state: &AppState, path: &str, origin: &str) -> anyhow::Result<u64>
     })
 }
 
-/// What each library gives a project, by folder: its blueprints (those another library does
-/// not shadow), presets, design systems and font families, and the documents it carries about
-/// itself. What every library shares (design systems, font families) is read once.
+/// What each library gives a project, by folder.
 pub fn contents(state: &AppState, dirs: &[PathBuf]) -> Vec<Value> {
     let loaded = read(&state.blueprints);
     let systems = state.config.installed_design_systems();
@@ -129,9 +120,8 @@ pub fn design_systems(state: &AppState) -> Value {
     json!({ "design_systems": installed, "project": state.config.project_design_system() })
 }
 
-/// Copy design system `id` into the project's `design-system/`, the one place an agent looks
-/// for it; refused over one already there unless `force`. Not an edit of the document: what
-/// applying it changes is the overlays and vars an agent then edits, each an edit of its own.
+/// Copy design system `id` into the project's `design-system/`, the one place an agent looks for
+/// it.
 pub fn apply_design_system(state: &AppState, id: &str, force: bool) -> anyhow::Result<Value> {
     let (src, title) = state.config.installed_design_systems().remove(id).ok_or_else(|| anyhow::anyhow!("no design system `{id}` in this project's libraries (`list_libraries`, `kuma design-system`)"))?;
     let dst = state.config.project_root().join("design-system");

@@ -1,8 +1,5 @@
-// Blueprints and overlays, in a real browser against a real daemon: a blueprint reaches
-// the video by being **copied** into the project, never by being pointed at, and two
-// entries that share a folder are told so, next to the way to split them.
-//
-// Skips, loudly, without a browser, a binary or `ui/dist`, as its neighbours do.
+// Blueprints and overlays, in a real browser against a real daemon: a blueprint reaches the video
+// by being **copied** into the project, never by being pointed at.
 
 import { strict as assert } from "node:assert";
 import { after, before, describe, it } from "node:test";
@@ -14,8 +11,6 @@ import { driver, missing, startDaemon } from "./harness.mjs";
 
 const track = (id, kind, clips = []) => ({ id, kind, name: kind, muted: false, hidden: false, transitions: [], clips });
 
-/** Two entries on one folder — two wordings of one design — and an overlay track to
- *  drop on. */
 const PROJECT = JSON.stringify({
   version: 7, name: "blueprints", master: "main",
   fps: { num: 30, den: 1 }, width: 1920, height: 1080, sample_rate: 48000,
@@ -63,7 +58,6 @@ describe("blueprints and overlays", { skip: why ? `skipping: ${why}` : false }, 
   });
 
   it("lists the library's blueprints, and none of the project's overlays", async () => {
-    // The rail's P: the blueprints, in the bin's place.
     await page.eval(`document.querySelector('#rail .rail-key[data-panel="blueprints"]').click()`);
     await page.until(`document.querySelectorAll("#blueprints .lib-item").length > 0`);
     assert.deepEqual(await page.eval(`[...document.querySelectorAll("#blueprints .lib-item .title")].map(t => t.firstChild.textContent)`), ["Card"]);

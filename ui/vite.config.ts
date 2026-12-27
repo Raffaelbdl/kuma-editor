@@ -1,7 +1,6 @@
 import { defineConfig } from "vite";
 
-// The daemon serves ui/dist at `/` in production. In dev, proxy the API, overlay
-// previews and vendor files to it so the same relative URLs work.
+// The daemon serves ui/dist at `/` in production.
 const daemon = process.env.KUMA_DAEMON_URL ?? "http://127.0.0.1:7455";
 
 export default defineConfig({

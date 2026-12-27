@@ -1,9 +1,4 @@
-// Titles, made the way Kdenlive's "Add Title Clip" makes them: from the bin, with no
-// detour through the Blueprints tab. The New menu is every blueprint whose manifest says
-// `create`, so this runs against the starter library, which is where `title` lives — and
-// against its fonts, which the title's font picker lists.
-//
-// Skips, loudly, without a browser, a binary or `ui/dist`, as its neighbours do.
+// Titles, made the way Kdenlive's "Add Title Clip" makes them.
 
 import { strict as assert } from "node:assert";
 import { after, before, describe, it } from "node:test";
@@ -68,7 +63,6 @@ describe("titles from the bin", { skip: why ? `skipping: ${why}` : false }, () =
     const { name, parent, source } = p.bin.title;
     assert.deepEqual({ name, parent, source }, { name: "Title", parent: "intro", source: { overlay: "overlays/title", vars: {} } });
     assert.ok(fs.existsSync(path.join(tmp, "overlays/title/index.html")), "the blueprint was copied into the project");
-    // On the workbench, its vars in the inspector: what is shown, not yet when.
     await page.until(`document.querySelector("#editor-tabs")?.textContent.includes("Title")`);
     await page.until(`document.querySelectorAll("#inspector .var-group").length > 0`);
     assert.equal(p.bin.main.source.tracks[0].clips.length, 0, "nothing is placed");
@@ -88,8 +82,6 @@ describe("titles from the bin", { skip: why ? `skipping: ${why}` : false }, () =
   });
 
   it("picks a font from the installed families", async () => {
-    // The families come from the daemon's first font scan, which can still be under way
-    // (most of a second in a debug build): the picker fills in when they arrive.
     await page.until(`[...${fieldInput("Text", "Font", "select")}.options].length > 1`);
     const families = await page.eval(`[...${fieldInput("Text", "Font", "select")}.options].map(o => o.value)`);
     assert.ok(families.includes("Inter") && families.includes("Bebas Neue"), families.join(", "));

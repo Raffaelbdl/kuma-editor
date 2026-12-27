@@ -1,5 +1,4 @@
-// Mirrors crates/kuma-core/src/model.rs. Keep in sync (the daemon exposes the JSON
-// Schema at /api/schema if you want to check).
+// Mirrors crates/kuma-core/src/model.rs.
 
 export interface Fps { num: number; den: number }
 
@@ -12,8 +11,7 @@ export interface MediaMeta {
 /** A media file on disk: what a picture, video or sound bin entry is. */
 export interface FileSource { path: string; kind: MediaKind; proxy?: string | null }
 
-/** A timeline: what a sequence bin entry holds, master included. `effects` act on its mix
- *  (`SEQUENCE_EFFECTS`), keyed in its own seconds; the master's are the master stage. */
+/** A timeline: what a sequence bin entry holds, master included. */
 export interface Sequence { tracks: Track[]; markers?: Marker[]; effects?: Effect[] }
 
 /** An overlay entry: a project folder (`overlays/<name>`) and its vars. */
@@ -27,9 +25,7 @@ export type BinSource =
   | { folder: true }
   | Sequence;
 
-/** One entry in the project bin: media, a configured overlay, a colour, a sequence or a
- *  folder. `parent` is where it is listed in the browser (a transcript under its media);
- *  absent means the top level, and nothing about rendering reads it. */
+/** One entry in the project bin: media, a configured overlay, a colour, a sequence or a folder. */
 export interface BinItem {
   name: string; source: BinSource; meta?: MediaMeta | null; parent?: string; order?: number; volume?: number;
   /** On the source, before every placement's own: a video or image file's grade. */
@@ -43,21 +39,15 @@ export interface Track {
   clips: Clip[]; transitions: Transition[];
 }
 
-/** How a keyframe reaches the **next** one, MLT's rule: the key that opens a segment
- *  decides that segment's shape, so the last key's ease never means anything. */
+/** How a keyframe reaches the **next** one, MLT's rule: the key that opens a segment decides
+ *  that segment's shape, so the last key's ease never means anything. */
 export type Ease = "linear" | "hold" | "smooth";
 
-/** One keyframe of any effect: when, how it reaches the next one, and whichever of the
- *  effect's numeric parameters it sets, by the names the static fields have. A parameter
- *  a key leaves out means the effect's static value — the same rule as `compile.rs`. */
+/** One keyframe of any effect: when, how it reaches the next one. */
 export type Keyframe = { t: number; ease?: Ease } & { [param: string]: number | Ease | undefined };
 
-/**
- * What each effect can animate, and what a parameter means when the effect does not state
- * it (its own default). Mirrors `Effect::animatable` in `model.rs`; a kind absent here
- * takes no keyframes — a fade's numbers are lengths of time, a blend mode is a choice, and
- * `mlt` properties are strings MLT reads.
- */
+/** What each effect can animate, and what a parameter means when the effect does not state it
+ *  (its own default). */
 export const ANIMATABLE: Partial<Record<Effect["type"], Record<string, number>>> = {
   transform: { x: 0, y: 0, scale: 1, rotation: 0, opacity: 1 },
   crop: { left: 0, right: 0, top: 0, bottom: 0, radius: 0 },
@@ -71,8 +61,7 @@ export const ANIMATABLE: Partial<Record<Effect["type"], Record<string, number>>>
 /** What a clip can show and sound — what an effect has to act on to do anything. */
 export interface Streams { video: boolean; audio: boolean }
 
-/** What each effect acts on. Mirrors `Effect::streams` in `model.rs`: `mlt`'s service is
- *  opaque, so it is both. A record over every kind, so a new one is a compile error here. */
+/** What each effect acts on. */
 const EFFECT_STREAMS: Record<Effect["type"], Streams> = {
   transform: { video: true, audio: false },
   crop: { video: true, audio: false },
@@ -95,9 +84,7 @@ const EFFECT_STREAMS: Record<Effect["type"], Streams> = {
 /** The kinds a sequence may carry, on its mix. Mirrors `Effect::fits_a_sequence`. */
 export const SEQUENCE_EFFECTS: Effect["type"][] = ["volume", "limiter", "auto_level", "high_pass", "eq", "compressor"];
 
-/** The kinds a sound file's bin entry may carry on its source. Mirrors
- *  `Effect::fits_a_source_sound`: a mic's chain, the entry's own volume acting at its
- *  `volume` (else first). */
+/** The kinds a sound file's bin entry may carry on its source. */
 export const SOURCE_SOUND_EFFECTS: Effect["type"][] = ["high_pass", "eq", "compressor", "volume", "limiter"];
 
 /** What a sequence's own effects have to act on: its sound, if anything in it sounds. */
@@ -112,13 +99,10 @@ export function actsOn(type: Effect["type"], clip: Streams): boolean {
   return (s.video && clip.video) || (s.audio && clip.audio);
 }
 
-/** A fade: two lengths of time, at the clip's start and its end, whichever stream it fades.
- *  What a split does to one is the same for both. */
+/** A fade: two lengths of time, at the clip's start and its end, whichever stream it fades. */
 const isFade = (e: Effect): e is Extract<Effect, { type: "fade" | "audio_fade" }> => e.type === "fade" || e.type === "audio_fade";
 
-/** What a clip on `track` can show and sound. Mirrors `Project::clip_streams` in
- *  `model.rs`: a capability, not a state, so a mute changes nothing; picture is the
- *  track's to allow and the source's to have, sound the source's alone. */
+/** What a clip on `track` can show and sound. */
 export function clipStreams(p: Project, track: Track, clip: Clip): Streams {
   const item = binItem(p, clip);
   if (!item) return { video: false, audio: false };
@@ -128,9 +112,7 @@ export function clipStreams(p: Project, track: Track, clip: Clip): Streams {
   return { video: video && track.kind !== "audio", audio };
 }
 
-/** Whether a sequence carries any sound, following nested ones; the inner mutes are its
- *  content, so they count. Mirrors `Project::seq_has_audio`, and walks as `reachableFrom`
- *  does, less what is muted. Cycle-safe. */
+/** Whether a sequence carries any sound, following nested ones. */
 function sequenceSounds(p: Project, id: string, seen = new Set<string>()): boolean {
   const seq = sequenceOf(p, id);
   if (!seq || seen.has(id)) return false;
@@ -163,15 +145,14 @@ export type Effect =
 /** One band of an `eq` (`kuma_core::EqBand`): Hz, dB, octaves. */
 export interface EqBand { freq: number; gain: number; width?: number }
 
-/** Where an effect acts (`kuma_core::Mask`): the rectangle `region` is, in composition
- *  pixels, or the ellipse inscribed in it. */
+/** Where an effect acts (`kuma_core::Mask`): the rectangle `region` is, in composition pixels,
+ *  or the ellipse inscribed in it. */
 export interface Mask { shape?: "ellipse" | "rectangle"; x: number; y: number; w: number; h: number; rotation?: number; feather?: number; invert?: boolean; keyframes?: Keyframe[] }
 
 /** What a mask's keys may set (`Mask::KEYED`). */
 export const MASK_KEYED = ["x", "y", "w", "h", "rotation"] as const;
 
-/** The shape a mask has `local` seconds into its clip: its keys read as the compiler's
- *  `rotoscoping` reads them, straight between keys, a field a key leaves out the static one. */
+/** The shape a mask has `local` seconds into its clip. */
 export function maskAt(m: Mask, local: number): Mask {
   const keys = m.keyframes ?? [];
   if (!keys.length) return m;
@@ -182,12 +163,11 @@ export function maskAt(m: Mask, local: number): Mask {
 /** Where `e` acts, when it is limited to a shape (`Effect::mask`). */
 export const maskOf = (e: Effect): Mask | undefined => ("mask" in e ? e.mask : undefined);
 
-/** Whether `e` takes its clip's one place of its kind (`Effect::one_per_clip`): every kind
- *  but `mlt`, unless masked — a window of its own. */
+/** Whether `e` takes its clip's one place of its kind (`Effect::one_per_clip`): every kind but
+ *  `mlt`, unless masked. */
 export const onePerClip = (e: Effect): boolean => e.type !== "mlt" && !maskOf(e);
 
-/** A colour grade's settings, every one neutral when absent. Mirrors `Grade` in `model.rs`,
- *  which says what each does; the compiler bakes them into one LUT. */
+/** A colour grade's settings, every one neutral when absent. */
 export interface Grade {
   input_lut?: string; mask?: Mask; temperature?: number; tint?: number; exposure?: number;
   lift?: Rgb; gamma?: Rgb; gain?: Rgb; contrast?: number;
@@ -198,8 +178,7 @@ export interface Grade {
   luma_sat?: [number, number][]; sat_sat?: [number, number][]; keyframes?: Keyframe[];
 }
 
-/** A rectangle of the picture in composition pixels, as `sample_frames`
- *  takes one. */
+/** A rectangle of the picture in composition pixels, as `sample_frames` takes one. */
 export interface Region { x: number; y: number; w: number; h: number }
 
 /** One number per channel, each 0 when absent. */
@@ -209,23 +188,19 @@ export interface Rgb { r?: number; g?: number; b?: number }
 export interface Clip {
   id: string; start: number; end: number; bin: string; in?: number;
   speed: number; volume: number; muted: boolean; effects: Effect[]; label: string;
-  /** The group this clip belongs to, or absent. Clips sharing a group are selected
-   *  together and move together; the compiler never reads it. See `model.rs`. */
+  /** The group this clip belongs to, or absent. Clips sharing a group are selected together and
+   *  move together; the compiler never reads it. */
   group?: string;
 }
 
 export interface Transition { from: string; to: string; kind: "dissolve" | "wipe"; duration: number; luma?: string | null; softness?: number }
-/** The wipe patterns the compiler draws itself — `kuma_core::LUMAS`. A `luma` may also be a
- *  PGM/PNG under the project, which the inspector keeps but does not offer. */
+/** The wipe patterns the compiler draws itself — `kuma_core::LUMAS`. */
 export const LUMAS = ["wipe_left", "wipe_right", "wipe_up", "wipe_down", "iris", "diagonal"];
 
-/** A marker: a moment on a sequence, with a comment or none. `origin` says who left it
- *  (`ui`, `mcp`, `cli`…), stamped by the daemon from the edit that added it; absent on an
- *  older file's, which read as a person's. */
+/** A marker: a moment on a sequence, with a comment or none. */
 export interface Marker { t: number; label: string; color?: string | null; origin?: string | null }
 
-/** There is no project-level `tracks`: every timeline is a sequence entry in the bin, and
- *  `master` names the one that gets rendered. */
+/** There is no project-level `tracks`: every timeline is a sequence entry in the bin. */
 export interface Project {
   version: number; name: string; revision: number; fps: Fps; width: number; height: number; sample_rate: number;
   bin: Record<string, BinItem>; master: string;
@@ -233,8 +208,7 @@ export interface Project {
   libraries?: string[];
 }
 
-/** What the daemon says about the sequence currently open (session state, not document).
- *  Which sequences exist comes from the project, not from here. */
+/** What the daemon says about the sequence currently open (session state, not document). */
 export interface SequenceState { current: string }
 
 /** One subtitle line, seconds into the source, `end` exclusive. */
@@ -248,8 +222,7 @@ export interface VarSpec {
   /** Shown only while each named var has this value (or one of these values). */
   when?: Record<string, unknown>;
 }
-/** `overlay.json`: the same shape for a project's overlay and a library blueprint. Vars
- *  arrive in the order the manifest writes them, which is the order they are shown in. */
+/** `overlay.json`: the same shape for a project's overlay and a library blueprint. */
 export interface OverlayManifest {
   name: string; description: string; duration_default: number; static: boolean;
   vars: Record<string, VarSpec>; tags: string[];
@@ -264,11 +237,9 @@ export interface FontFamily {
   scripts: string[];
   faces: { weight: [number, number]; italic: boolean; scripts: string[] }[];
 }
-/** A reusable overlay in a library, and the library (`LibraryInfo.path`) it comes from.
- *  Copied into a project to be used. */
+/** A reusable overlay in a library, and the library (`LibraryInfo.path`) it comes from. */
 export interface BlueprintInfo { id: string; library: string; manifest: OverlayManifest }
-/** A library the daemon reads (`GET /api/libraries`), lowest precedence first: the user's
- *  own, the starter set standing in for it, the project's, then `KUMA_LIBRARY`'s. */
+/** A library the daemon reads (`GET /api/libraries`), lowest precedence first. */
 export interface LibraryInfo { path: string; name: string; source: "user" | "starter" | "project" | "env"; missing: boolean }
 /** An overlay folder the bin uses: its manifest, or why it will not load. */
 export interface OverlayInfo { manifest?: OverlayManifest; error?: string }
@@ -277,8 +248,7 @@ export interface OverlayInfo { manifest?: OverlayManifest; error?: string }
 export interface Finding { level: "error" | "warning"; code: string; message: string; fix?: string }
 export interface LintReport { overlay: string; findings: Finding[]; renderer_skipped?: string }
 
-/** An export preset, and what a render may change of it: the codec's rate factor (lower
- *  is better and larger) and its speed, each with the preset's own value. */
+/** An export preset, and what a render may change of it. */
 export interface Preset {
   id: string; description: string; extension: string;
   quality: { key: string; default: number; min: number; max: number } | null;
@@ -296,13 +266,11 @@ export interface EffectPreset {
   effects: unknown[];
 }
 
-/**
- * Expand `$expr` placeholders (param names, numbers, + - * / and parentheses) with the
- * given values (defaults for the rest). `values` may carry extra names such as the
- * project `width`/`height`, which presets use for centring. Inside an `mlt` effect's
- * `properties` the result is a string, as the model requires. A tiny recursive-descent
- * evaluator, so param names like `in` are fine and nothing reaches `eval`.
- */
+/** Expand `$expr` placeholders (param names, numbers, + - * / and parentheses) with the given
+ *  values (defaults for the rest). `values` may carry extra names such as the project
+ *  `width`/`height`, which presets use for centring. Inside an `mlt` effect's `properties` the
+ *  result is a string, as the model requires. A tiny recursive-descent evaluator, so param
+ *  names like `in` are fine and nothing reaches `eval`. */
 export function expandPreset(preset: EffectPreset, values: Record<string, number>): Effect[] {
   const vars: Record<string, number> = { ...values };
   for (const [n, spec] of Object.entries(preset.params)) vars[n] ??= Number(spec.default);
@@ -364,9 +332,7 @@ export interface Job {
   cancellable?: boolean;
   /** What it was asked to do, settled when it started — a render's `{sequence, preset, output}`. */
   params?: unknown;
-  /** Who asked for it, as an edit's history says who made it: the author its origin speaks
-   *  for (`ui…` you, `mcp…` the agent, the CLI and the rest other), and for the agent the
-   *  tool and client. Null from a client that did not say. */
+  /** Who asked for it, as an edit's history says who made it. */
   asked_by?: { author: "user" | "agent" | "other"; origin: string; tool: string | null; client: string | null } | null;
 }
 
@@ -375,8 +341,7 @@ export interface CachePart { entries: number; bytes: number }
 /** How big the cache is, by part. */
 export interface CacheUsage { bakes: CachePart; samples: CachePart; thumbs: CachePart; luts: CachePart; proxies: CachePart; bytes: number }
 
-/** One step of the project's history: the daemon's undo stack, with who made each step,
- *  and the patches it refused (`revision` null). */
+/** One step of the project's history: the daemon's undo stack, with who made each step. */
 export interface HistoryEntry {
   revision: number | null;
   kind: "edit" | "undo" | "redo" | "restore" | "refused";
@@ -393,9 +358,8 @@ export interface HistoryEntry {
 }
 
 /** A marker as the daemon lists it (`/api/markers`): every sequence's, with an id
- *  (`<sequence>@<t>`, the format having no marker ids), who left it, and whether it is
- *  waiting — a person's comment for the agent, not yet answered. The agent's own markers
- *  (its notes, the edges of a zone) never wait. */
+ *  (`<sequence>@<t>`, the format having no marker ids), who left it, and whether it is waiting.
+ *  The agent's own markers (its notes, the edges of a zone) never wait. */
 export interface MarkerInfo {
   id: string; sequence: string; index: number; t: number; label: string; color: string | null;
   origin: string | null; author: "user" | "agent" | "other";
@@ -411,8 +375,7 @@ export type DaemonEvent =
   | ({ type: "history" } & HistoryEntry)
   /** The marker list, whenever it may have changed: a marker edited, answered or ticked. */
   | { type: "markers"; markers: MarkerInfo[] }
-  /** The libraries and their blueprints, at every scan: a rescan, or the project's libraries
-   *  changed (an edit, an undo, an agent), sent before that edit's `project_changed`. */
+  /** The libraries and their blueprints, at every scan. */
   | { type: "libraries"; libraries: LibraryInfo[]; blueprints: BlueprintInfo[] };
 
 export const fpsValue = (f: Fps) => f.num / f.den;
@@ -457,16 +420,12 @@ export function seqDuration(p: Project, id: string): number {
   return end;
 }
 
-/** Every clip in the project, whichever sequence it sits on. Ids are unique across all of
- *  them, which is what lets anything address a clip by id alone — but this walks the whole
- *  project, so it is for whole-project questions, never a lookup (see `store.findClip`). */
+/** Every clip in the project, whichever sequence it sits on. */
 export const allClips = (p: Project): Clip[] => sequenceIds(p).flatMap((id) => sequenceOf(p, id)!.tracks.flatMap((t) => t.clips));
 
 // ---- the parent relation, defined once, the way the sequence relation is below ----
 
-/** The bin grouped by parent, each group in browser order: entries with an `order`
- *  first, by it, then the rest by id (the document's own order). A parent that is not in
- *  the bin (mid-edit) counts as the top level, so nothing is ever lost from the tree. */
+/** The bin grouped by parent, each group in browser order. */
 export function childrenMap(p: Project): Map<string | null, [string, BinItem][]> {
   const m = new Map<string | null, [string, BinItem][]>();
   for (const [id, item] of Object.entries(p.bin)) {
@@ -493,17 +452,16 @@ export function ancestorsOf(p: Project, id: string): Set<string> {
   return seen;
 }
 
-/** Would listing `id` under `parent` put it inside itself? The validator refuses the
- *  ring; this is the same rule so the gesture is never offered. */
+/** Would listing `id` under `parent` put it inside itself? The validator refuses the ring; this
+ *  is the same rule so the gesture is never offered. */
 export const wouldNest = (p: Project, id: string, parent: string | null): boolean =>
   parent !== null && (parent === id || ancestorsOf(p, parent).has(id));
 
-/** How many clips place this bin entry. The delete guard and the "used by N clips" hint
- *  are the same question and must stay the same answer. */
+/** How many clips place this bin entry. The delete guard and the "used by N clips" hint are the
+ *  same question and must stay the same answer. */
 export const placementsOf = (p: Project, binId: string): number => allClips(p).filter((c) => c.bin === binId).length;
 
-/** The sequences reachable from `id`, itself included — what a compile of it would touch,
- *  and therefore the only part of the project that can change its picture. Cycle-safe. */
+/** The sequences reachable from `id`, itself included. */
 export function reachableFrom(p: Project, id: string, seen = new Set<string>()): Set<string> {
   const seq = sequenceOf(p, id);
   if (!seq || seen.has(id)) return seen;
@@ -512,33 +470,25 @@ export function reachableFrom(p: Project, id: string, seen = new Set<string>()):
   return seen;
 }
 
-/** Would placing `binId` on sequence `seqId` make a sequence contain itself? The validator
- *  refuses the patch either way; this is so the UI does not offer the gesture. */
+/** Would placing `binId` on sequence `seqId` make a sequence contain itself? */
 export const wouldRecurse = (p: Project, binId: string, seqId: string): boolean => reachableFrom(p, binId).has(seqId);
 
-/** The track an entry goes on when placed, or `null` for one that cannot be placed. One
- *  table, keyed over every kind, so a new kind is a compile error here rather than a
- *  guard somewhere else. */
+/** The track an entry goes on when placed, or `null` for one that cannot be placed. */
 const TRACK_FOR: Record<ItemKind, TrackKind | null> = { overlay: "overlay", audio: "audio", video: "video", image: "video", color: "video", sequence: "video", folder: null };
 export const trackFor = (item: BinItem): TrackKind | null => TRACK_FOR[itemKind(item)];
 
-/** Whether `binId` can go on sequence `seqId` at all: something a track takes, and not a
- *  sequence that would contain itself. */
+/** Whether `binId` can go on sequence `seqId` at all. */
 export const canPlace = (p: Project, binId: string, seqId: string): boolean =>
   !!p.bin[binId] && !!trackFor(p.bin[binId]) && !wouldRecurse(p, binId, seqId);
 
-/** True when a clip placing this entry could be given a speed: MLT cannot time-warp a
- *  timeline. The validator enforces it; this is the same rule for the inspector. */
+/** True when a clip placing this entry could be given a speed: MLT cannot time-warp a timeline. */
 export const canTimeWarp = (item: BinItem | undefined): boolean => !item || itemKind(item) !== "sequence";
 
-/** JSON pointers into the document. Bin ids are validated to `[A-Za-z_][A-Za-z0-9_-]*` so
- *  the escaping never fires; it is here so every pointer is built one way, and a daemon
- *  that ever loosens that rule cannot silently address a different entry. */
+/** JSON pointers into the document. */
 const segment = (id: string) => id.replace(/~/g, "~0").replace(/\//g, "~1");
 export const binPath = (binId: string) => `/bin/${segment(binId)}`;
 export const seqPath = (seqId: string) => `${binPath(seqId)}/source`;
-/** …and to a found clip's track and to the clip itself, from where `findClip` says it is:
- *  the one spelling of `/bin/<seq>/source/tracks/<i>/clips/<j>`. */
+/** …and to a found clip's track and to the clip itself, from where `findClip` says it is. */
 export const trackPathOf = (f: { seq: string; ti: number }): string => `${seqPath(f.seq)}/tracks/${f.ti}`;
 export const clipPathOf = (f: { seq: string; ti: number; ci: number }): string => `${trackPathOf(f)}/clips/${f.ci}`;
 
@@ -546,21 +496,18 @@ export const clipPathOf = (f: { seq: string; ti: number; ci: number }): string =
 export const binItem = (p: Project, c: Clip): BinItem | undefined => p.bin[c.bin];
 export const isOverlayClip = (p: Project, c: Clip): boolean => !!binItem(p, c) && itemKind(binItem(p, c)!) === "overlay";
 /** True when `in` and a time warp mean something: video and audio only. */
-/** True when `in` means something: video, audio and sequences have a timeline to offset
- *  into; a still, a colour and an overlay are generated to fit the clip. */
+/** True when `in` means something: video, audio and sequences have a timeline to offset into. */
 export const isTimedMedia = (item: BinItem | undefined): boolean =>
   !!item && ["video", "audio", "sequence"].includes(itemKind(item));
 
-/** A media entry whose audio can be transcribed: what the probe said, and the daemon's
- *  own rule when nothing was probed (it tries). */
+/** A media entry whose audio can be transcribed. */
 export const hasAudio = (item: BinItem | undefined): boolean =>
   !!item && isFileSource(item.source) && (item.meta?.has_audio ?? true);
 
 /** A video or audio file with sound. Mirrors `BinItem::sounds`. */
 export const sounds = (item: BinItem | undefined): boolean => isTimedMedia(item) && hasAudio(item);
 
-/** Whether an entry may carry an effect of this kind on its source: a grade on a file that
- *  shows a picture, a sound chain's kinds on one that sounds. Mirrors `BinItem::takes`. */
+/** Whether an entry may carry an effect of this kind on its source. */
 export function entryTakes(item: BinItem, type: Effect["type"]): boolean {
   const kind = itemKind(item);
   return type === "grade" ? kind === "video" || kind === "image" : SOURCE_SOUND_EFFECTS.includes(type) && sounds(item);
@@ -587,26 +534,18 @@ export function freeId(prefix: string, taken: Iterable<string>): string {
   return `${prefix}${n}`;
 }
 
-/** Catmull-Rom through four values — MLT's `~=`, and the same formula, so the preview
- *  curves the way the render will. */
+/** Catmull-Rom through four values — MLT's `~=`, and the same formula. */
 const catmull = (p0: number, p1: number, p2: number, p3: number, u: number) => {
   const u2 = u * u;
   return 0.5 * (2 * p1 + (p2 - p0) * u + (2 * p0 - 5 * p1 + 4 * p2 - p3) * u2 + (3 * p1 - p0 - 3 * p2 + p3) * u2 * u);
 };
 
-/**
- * Sample a scalar track at `t` (seconds from the clip's start), reading it the way MLT
- * reads an animation string: **the preceding key's ease decides the segment** — held to
- * the next key, a straight line to it, or a curve through the neighbours. Before the first
- * key and after the last, the track holds. `value` reads a key's value, so the keys are
- * sampled as they are rather than copied first: the preview asks this per parameter per
- * frame.
- */
+/** Sample a scalar track at `t` (seconds from the clip's start), reading it the way MLT reads
+ *  an animation string: **the preceding key's ease decides the segment**. */
 export function sampleTrack<K extends { t: number; ease?: Ease }>(keys: K[], t: number, value: (k: K) => number): number {
   if (!keys.length) return 0;
   if (t <= keys[0].t) return value(keys[0]);
-  // At a key's own time the value is the key's: the segment it *opens*, not the one
-  // that ends there. This is the whole difference after a hold, and `>` had it wrong.
+  // At a key's own time the value is the key's.
   let i = 0;
   while (i < keys.length - 1 && t >= keys[i + 1].t - 1e-9) i++;
   const a = keys[i];
@@ -638,12 +577,7 @@ export const staticOf = (e: Effect, param: string): number => {
   return typeof v === "number" ? v : (ANIMATABLE[e.type]?.[param] ?? 0);
 };
 
-/**
- * One parameter of an effect at `local` seconds into the clip: its keyframes read the way
- * the compiler reads them (a key that leaves the parameter out means the static value),
- * or simply the static value when it has none. Every consumer — the live preview, the
- * inspector, a split — asks here, so they cannot disagree about what a clip does at 1.3s.
- */
+/** One parameter of an effect at `local` seconds into the clip. */
 export function paramAt(e: Effect, param: string, local: number): number {
   const stat = staticOf(e, param);
   const kfs = keyframesOf(e);
@@ -654,16 +588,14 @@ export function paramAt(e: Effect, param: string, local: number): number {
 /** Whether `t` falls inside the clip: `end` is exclusive, as everywhere in the model. */
 export const covers = (c: { start: number; end: number }, t: number): boolean => t >= c.start && t < c.end;
 
-/** The nearest of `times` that way from `from`, ignoring any within `margin` of it — the
- *  one the playhead may already be standing on. Undefined when there is none. */
+/** The nearest of `times` that way from `from`, ignoring any within `margin` of it. */
 export function nearest(times: number[], from: number, dir: -1 | 1, margin: number): number | undefined {
   const ahead = dir < 0 ? times.filter((t) => t < from - margin) : times.filter((t) => t > from + margin);
   if (!ahead.length) return undefined;
   return dir < 0 ? Math.max(...ahead) : Math.min(...ahead);
 }
 
-/** Every animatable parameter at `local`, plus the ease in force there: what a key inserted
- *  at that moment carries, so that inserting it moves nothing. */
+/** Every animatable parameter at `local`, plus the ease in force there. */
 export function sampleEffect(e: Effect, local: number): Keyframe {
   const key: Keyframe = { t: local };
   for (const param of Object.keys(ANIMATABLE[e.type] ?? {})) key[param] = paramAt(e, param, local);
@@ -677,17 +609,16 @@ export function transformAt(e: Extract<Effect, { type: "transform" }>, local: nu
   return { x: paramAt(e, "x", local), y: paramAt(e, "y", local), scale: paramAt(e, "scale", local), rotation: paramAt(e, "rotation", local), opacity: paramAt(e, "opacity", local) };
 }
 
-/** Re-base a time-relative effect for a clip that starts `cut` seconds later (the right
- *  half of a split): keyframes shift, the value at the cut becomes the first keyframe. */
+/** Re-base a time-relative effect for a clip that starts `cut` seconds later (the right half of
+ *  a split). */
 export function shiftEffect(e: Effect, cut: number): Effect {
   if (isFade(e)) return { ...e, in: 0 };
   // The same frame is held on both halves: `t` counts from the clip's start, which moved.
   if (e.type === "freeze") return { ...e, t: (e.t ?? 0) - cut };
   const kfs = keyframesOf(e);
   if (!kfs.length) return e;
-  // The key the cut lands in carries that segment's ease (`sampleEffect` does), or a half
-  // cut out of a hold would come back interpolating.
-  // Only a kind that takes keyframes has any, so the spread lands on one that can hold them.
+  // The key the cut lands in carries that segment's ease (`sampleEffect` does), or a half cut out
+  // of a hold would come back interpolating.
   return { ...e, keyframes: [{ ...sampleEffect(e, cut), t: 0 }, ...kfs.filter((k) => k.t > cut).map((k) => ({ ...k, t: k.t - cut }))] } as Effect;
 }
 
@@ -699,9 +630,7 @@ export function trimEffect(e: Effect, cut: number): Effect {
   return { ...e, keyframes: [...kfs.filter((k) => k.t <= cut), sampleEffect(e, cut)] } as Effect;
 }
 
-/** Seconds of source a clip's entry has after the clip's out point, when that is knowable —
- *  a probed file or a sequence, as the validator's `source_duration` reads it. A still, a
- *  colour or an overlay is made to any length. What a transition out of it can play. */
+/** Seconds of source a clip's entry has after the clip's out point, when that is knowable. */
 export function sourceAfter(p: Project, c: Clip): number | undefined {
   const item = binItem(p, c);
   if (!isTimedMedia(item)) return undefined;

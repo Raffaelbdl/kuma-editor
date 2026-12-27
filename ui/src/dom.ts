@@ -1,5 +1,4 @@
-// Tiny DOM helpers. Everything user- or model-controlled goes through `textContent`,
-// never `innerHTML`, so a clip label or overlay description cannot inject markup.
+// Tiny DOM helpers.
 
 export function el<K extends keyof HTMLElementTagNameMap>(tag: K, className = "", text?: string): HTMLElementTagNameMap[K] {
   const e = document.createElement(tag);
@@ -38,28 +37,21 @@ export const plural = (n: number, one: string, many = `${one}s`) => `${n} ${n ==
 /** `brightness` → `Brightness`: a key or a kind as a label. */
 export const capitalize = (s: string) => s.charAt(0).toUpperCase() + s.slice(1);
 
-/** Make `parent`'s children exactly `kids`, in order, moving only what is out of place. An
- *  element re-inserted where it already is would still be detached and attached again —
- *  which reloads every iframe inside it (the dock's frame is full of them), and lays out a
- *  long list again when one row was added at its top. */
+/** Make `parent`'s children exactly `kids`, in order, moving only what is out of place. */
 export function reconcile(parent: HTMLElement, kids: HTMLElement[]): void {
-  // What goes, first: left in place, one replaced row would shift every row after it by
-  // one, and each would be moved.
+  // What goes, first: left in place, one replaced row would shift every row after it by one.
   const keep = new Set(kids);
   for (const c of [...parent.children]) if (!keep.has(c as HTMLElement)) c.remove();
   kids.forEach((k, i) => { if (parent.children[i] !== k) parent.insertBefore(k, parent.children[i] ?? null); });
 }
 
-/** Set `e`'s text only when it differs: an unchanged string written again still replaces
- *  the text node, and a page that changed lays itself out again. For what is written on
- *  every tick or every job event. */
+/** Set `e`'s text only when it differs: an unchanged string written again still replaces the
+ *  text node. */
 export function setText(e: HTMLElement, text: string): void {
   if (e.textContent !== text) e.textContent = text;
 }
 
-/** What this browser keeps for the editor (`localStorage`). A private window has no
- *  storage and throws on access, which must cost only the remembering: null then, and a
- *  write that keeps nothing beyond this session. */
+/** What this browser keeps for the editor (`localStorage`). */
 export const loadLocal = (key: string): string | null => { try { return localStorage.getItem(key); } catch { return null; } };
 export const saveLocal = (key: string, v: string): void => { try { localStorage.setItem(key, v); } catch { /* this session only */ } };
 /** A kept object, laid over `fallback` so a field added since it was kept has its default. */
@@ -70,14 +62,7 @@ export function loadLocalJSON<T extends object>(key: string, fallback: T): T {
 /** Under this many pixels a press is a click, not a drag. */
 export const DEAD_ZONE = 3;
 
-/**
- * The press-drag-or-click gesture, from a `pointerdown`. The window's `pointermove` and
- * `pointerup` are taken for the duration and let go on release; `move` gets the travel so
- * far and `end` whether there was any, so a press under the dead zone is a click rather
- * than a drag of nothing. The press itself is taken (no focus, no text selection) unless
- * the caller says otherwise, and only `dx` counts towards the dead zone unless `axes`
- * says both do.
- */
+/** The press-drag-or-click gesture, from a `pointerdown`. */
 export function dragPointer(e: PointerEvent, h: { move: (dx: number, dy: number, ev: PointerEvent) => void; end: (moved: boolean) => void; axes?: "x" | "xy"; keepDefault?: boolean }): void {
   if (!h.keepDefault) e.preventDefault();
   const startX = e.clientX;
@@ -118,8 +103,7 @@ export function dragPayload(e: DragEvent): DragPayload | null {
   try { return data ? (JSON.parse(data) as DragPayload) : null; } catch { return null; }
 }
 
-/** Whether a drag may carry files from outside the page. One with no types counts: GNOME on
- *  Wayland often sends a file drag with none, and every drag the page starts has one. */
+/** Whether a drag may carry files from outside the page. */
 export const isFileDrag = (e: DragEvent): boolean => {
   const types = e.dataTransfer?.types;
   return !!types && (types.length === 0 || types.includes("Files"));

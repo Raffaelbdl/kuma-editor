@@ -1,7 +1,4 @@
-//! The session state the editor reads beside the document: the revision history (with refusals and restores), and the markers' answers. None of it is in the project
-//! file, all of it is over HTTP, and every change of it is broadcast.
-//!
-//! Needs no browser and no engine: a daemon on a loopback port and raw requests.
+//! The session state the editor reads beside the document.
 
 use std::io::{Read as _, Write as _};
 use std::sync::Arc;
@@ -27,13 +24,11 @@ async fn daemon() -> (Arc<AppState>, String, tempfile::TempDir) {
     let project_file = dir.path().join("t.kuma.json");
     std::fs::write(&project_file, PROJECT).unwrap();
     let config = Config { project_file, repo_root: dir.path().join("repo"), libraries: Libraries::new(dir.path().join("library")), bind: "127.0.0.1:0".parse().unwrap() };
-    // Its note for `kuma servers` goes beside the project, not among this machine's daemons.
     std::env::set_var("KUMA_DAEMONS_DIR", dir.path().join("daemons"));
     let (state, addr) = serve(config).await.unwrap();
     (state, addr.to_string(), dir)
 }
 
-/// One HTTP/1.1 request: the status line and the body (read by `content-length`).
 fn request(addr: &str, method: &str, path: &str, body: &str) -> (String, Vec<u8>) {
     let mut s = std::net::TcpStream::connect(addr).unwrap();
     s.set_read_timeout(Some(std::time::Duration::from_secs(10))).unwrap();
@@ -84,8 +79,6 @@ fn revision(state: &AppState) -> u64 {
     state.project.read().unwrap().revision
 }
 
-/// An edit, its undo (authored by whoever asked) and a refused stale patch are each one
-/// entry, newest first, naming what they touched; each is broadcast.
 #[tokio::test(flavor = "multi_thread")]
 async fn the_history_names_edits_steps_and_refusals() {
     let (state, addr, _dir) = daemon().await;
@@ -125,8 +118,8 @@ async fn the_history_names_edits_steps_and_refusals() {
     assert_eq!((v["type"].as_str(), v["kind"].as_str(), v["revision"].as_u64()), (Some("history"), Some("edit"), Some(rev + 1)), "{v}");
 }
 
-/// A restore makes the document what it was, at a new revision, as an edit that undoes;
-/// a revision never kept is a 404.
+/// A restore makes the document what it was, at a new revision, as an edit that undoes; a revision
+/// never kept is a 404.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_revision_is_restored_as_one_undoable_edit() {
     let (state, addr, _dir) = daemon().await;
@@ -152,9 +145,6 @@ async fn a_revision_is_restored_as_one_undoable_edit() {
     assert!(status.contains("404") && v["error"].as_str().unwrap().contains("9999"), "{status} {v}");
 }
 
-/// The undo stack and the history keep documents as JSON, shared between them: undo walks
-/// back as far as the stack goes (the oldest steps past its 200 dropped), redo forward, and a
-/// revision an undo made restores to what that undo left.
 #[tokio::test(flavor = "multi_thread")]
 async fn undo_walks_back_through_many_edits() {
     let (state, _addr, _dir) = daemon().await;
@@ -173,15 +163,12 @@ async fn undo_walks_back_through_many_edits() {
     assert_eq!(state.redo(None).unwrap(), Some(undone + 1));
     assert_eq!(name(&state), "n5");
 
-    // r(edited + 10) is what the tenth undo left; its snapshot holds that document.
     let (rev, _) = state.restore(edited + 10, Some("ui")).unwrap();
     assert_eq!((rev, name(&state)), (undone + 2, "n194".to_string()));
     state.undo(None).unwrap();
     assert_eq!(name(&state), "n5", "the restore undoes");
 }
 
-/// The lists are written from their locks rather than copied into a `Value` first, and
-/// read byte for byte as the `json!` they used to be built into.
 #[tokio::test(flavor = "multi_thread")]
 async fn the_lists_read_as_they_always_did() {
     let (state, addr, _dir) = daemon().await;
@@ -200,9 +187,6 @@ async fn the_lists_read_as_they_always_did() {
     assert_eq!(raw("/api/markers"), json!({ "markers": state.marker_list() }).to_string());
 }
 
-/// Every marker is listed, numbered in time order per sequence, the master's first; an
-/// edit naming one answers it, and a tick by hand marks or clears it. Each of those sends
-/// the whole list, as `GET /api/markers` has it.
 #[tokio::test(flavor = "multi_thread")]
 async fn markers_are_listed_answered_and_ticked() {
     let (state, addr, _dir) = daemon().await;
@@ -238,8 +222,6 @@ async fn markers_are_listed_answered_and_ticked() {
     assert_eq!(sent[6], json!({ "type": "markers", "markers": markers() }), "the last list sent is the list");
 }
 
-/// A daemon started again on the project still knows which markers were answered, and by
-/// whom; an untick is kept as much as a tick, and the document is not what keeps them.
 #[tokio::test(flavor = "multi_thread")]
 async fn the_answers_outlive_the_daemon() {
     let (state, addr, _dir) = daemon().await;
@@ -264,8 +246,6 @@ async fn the_answers_outlive_the_daemon() {
     );
 }
 
-/// Deleting an answered marker deletes its answer: one put back at that moment starts
-/// unanswered, now and after a restart.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_deleted_marker_takes_its_answer_with_it() {
     let (state, addr, _dir) = daemon().await;
@@ -273,7 +253,6 @@ async fn a_deleted_marker_takes_its_answer_with_it() {
     post(&addr, "/api/markers/done", json!({ "id": "main@1.000", "done": true }));
     assert!(dark().unwrap()["done"].is_u64());
 
-    // The file's markers are 8.6, 1, 3: "too dark" is the second.
     post(&addr, "/api/project/patch", json!({ "patch": [{ "op": "remove", "path": "/bin/main/source/markers/1" }] }));
     assert!(dark().is_none());
     post(&addr, "/api/project/patch", json!({ "patch": [{ "op": "add", "path": "/bin/main/source/markers/-", "value": { "t": 1.0, "label": "a new note" } }] }));
@@ -284,16 +263,12 @@ async fn a_deleted_marker_takes_its_answer_with_it() {
     assert!(again.marker_list().iter().all(|m| m.done.is_none()), "and the file forgot it too");
 }
 
-/// An edit that retimes the sequence moves its markers, and their answers go with them,
-/// through undo, redo and a restart. The file's markers have no origin, as an older one's.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_moved_marker_keeps_its_answer() {
     let (state, addr, _dir) = daemon().await;
     let done = |st: &AppState| st.marker_list().into_iter().filter(|m| m.done.is_some()).map(|m| m.id).collect::<Vec<_>>();
     post(&addr, "/api/markers/done", json!({ "id": "main@1.000", "done": true }));
 
-    // Two seconds later, "too dark" lands where the empty marker was. The edit also answers
-    // the HUD's, by the id it had.
     let shift: Vec<Value> = [10.6, 3.0, 5.0].iter().enumerate().map(|(i, t)| json!({ "op": "replace", "path": format!("/bin/main/source/markers/{i}/t"), "value": t })).collect();
     post(&addr, "/api/project/patch", json!({ "patch": shift, "origin": "mcp: retime", "answers": ["main@8.600"] }));
     assert_eq!(done(&state), ["main@3.000", "main@10.600"]);
@@ -305,13 +280,10 @@ async fn a_moved_marker_keeps_its_answer() {
     post(&addr, "/api/project/redo", json!({ "origin": "ui" }));
     assert_eq!(done(&state), ["main@3.000", "main@10.600"]);
 
-    // Where it was before the move, a new marker is a new one.
     post(&addr, "/api/project/patch", json!({ "patch": [{ "op": "add", "path": "/bin/main/source/markers/-", "value": { "t": 1.0, "label": "too dark" } }] }));
     assert_eq!(done(&state), ["main@3.000", "main@10.600"]);
 }
 
-/// The markers are sent when an edit, an undo or a redo changes one, and not for an edit
-/// that leaves them alone.
 #[tokio::test(flavor = "multi_thread")]
 async fn the_markers_are_sent_when_they_change() {
     let (state, addr, _dir) = daemon().await;
@@ -335,10 +307,9 @@ async fn the_markers_are_sent_when_they_change() {
     assert_eq!(types(&drain(&mut events)), ["project_changed", "history"], "undoing the rename");
 }
 
-/// A marker says who left it: the daemon stamps the adding edit's origin into the
-/// document, keeps it whoever edits the marker after, and carries it over when a client
-/// writes the whole array back without it — so the agent's own markers are never read back
-/// to it as requests.
+/// A marker says who left it: the daemon stamps the adding edit's origin into the document, keeps
+/// it whoever edits the marker after, and carries it over when a client writes the whole array back
+/// without it — so the agent's own markers are never read back to it as requests.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_marker_says_who_left_it() {
     let (state, addr, dir) = daemon().await;
@@ -357,12 +328,10 @@ async fn a_marker_says_who_left_it() {
     assert_eq!(saved["bin"]["main"]["source"]["markers"][4]["origin"], "mcp", "stamped in the file");
     assert!(saved["bin"]["main"]["source"]["markers"][0].get("origin").is_none(), "an older marker is left unattributed");
 
-    // The other party edits each: the creator stays.
     post(&addr, "/api/project/patch", json!({ "patch": [{ "op": "replace", "path": "/bin/main/source/markers/3/label", "value": "cut the whole pause" }], "origin": "mcp: reword" }));
     post(&addr, "/api/project/patch", json!({ "patch": [{ "op": "replace", "path": "/bin/main/source/markers/4/color", "value": "#0f0" }], "origin": "ui" }));
     assert_eq!((&at(5.0)["origin"], &at(6.0)["origin"]), (&json!("ui"), &json!("mcp")));
 
-    // A client rewriting the whole array without origins re-attributes nothing.
     let bare: Vec<Value> = state.project.read().unwrap().seq("main").unwrap().markers.iter().map(|m| json!({ "t": m.t, "label": m.label, "color": m.color })).collect();
     post(&addr, "/api/project/patch", json!({ "patch": [{ "op": "replace", "path": "/bin/main/source/markers", "value": bare }], "origin": "ui" }));
     assert_eq!((&at(5.0)["origin"], &at(6.0)["origin"], &at(1.0)["origin"]), (&json!("ui"), &json!("mcp"), &Value::Null));
@@ -371,8 +340,6 @@ async fn a_marker_says_who_left_it() {
     assert_eq!(kept.seq("main").unwrap().markers[4].origin.as_deref(), Some("mcp"), "the document the history kept is the stamped one");
 }
 
-/// A person's marker put on the very moment of one of the agent's is theirs, and waits: only
-/// the same marker inherits who left it.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_marker_put_on_the_agents_is_its_authors() {
     let (state, addr, _dir) = daemon().await;
@@ -383,7 +350,6 @@ async fn a_marker_put_on_the_agents_is_its_authors() {
     assert_eq!(there, [("TODO: the zone starts here".into(), "agent".into(), false), ("too loud".into(), "user".into(), true)]);
 }
 
-/// Every event sent so far, as JSON.
 fn drain(events: &mut tokio::sync::broadcast::Receiver<kuma_daemon::state::Event>) -> Vec<Value> {
     std::iter::from_fn(|| events.try_recv().ok()).map(|ev| serde_json::to_value(ev).unwrap()).collect()
 }

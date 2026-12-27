@@ -1,15 +1,4 @@
 //! Fonts an overlay can name: `font` vars resolve against folders of font files.
-//!
-//! A family is whatever the files say it is (the `name` table), not what the file or its
-//! folder is called, so a font dropped in under any name is found under the name a person
-//! would type. Weight and italic come from the files too — a variable font's `wght` axis
-//! becomes a weight range — which is what lets kuma write the `@font-face` rules itself and
-//! an overlay only say `font-family: var(--var-font)`.
-//!
-//! Folders are searched lowest precedence first; a family found in a later folder replaces
-//! the earlier one whole, so a project's own copy of a family is the one that renders.
-//! Each face has one name inside its family, `<i>.<ext>` (`Family::files`): the bake
-//! stages the file under it and the preview serves it under it, so both read the same bytes.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -19,24 +8,16 @@ use std::time::SystemTime;
 use serde::Serialize;
 use sha2::{Digest, Sha256};
 
-/// Extensions read as fonts. A collection (`.ttc`/`.otc`) is split into these when it is
-/// added (`split_collection`), and a web font unwrapped into one (`unwrap_web_font`).
+/// Extensions read as fonts.
 pub const EXTENSIONS: &[&str] = &["ttf", "otf"];
 
-/// Web fonts: an sfnt (or a collection) wrapped for the web — each table zlib-compressed
-/// in WOFF, all of them Brotli-compressed in WOFF2, which also re-encodes `glyf`/`loca`.
-/// `add_font` unwraps one into the font it holds, so a font folder only ever holds what
-/// `EXTENSIONS` names and nothing downstream (the rules, the staging, the bake key) has a
-/// second kind of file to know about.
+/// Web fonts: an sfnt (or a collection) wrapped for the web.
 pub const WEB_FONTS: &[&str] = &["woff", "woff2"];
 
-/// Font collections: several faces sharing tables in one file, which is how CJK families
-/// usually ship. `@font-face` wants one face per file.
+/// Font collections: several faces sharing tables in one file.
 pub const COLLECTIONS: &[&str] = &["ttc", "otc"];
 
-/// Writing systems a face is asked about, each by one character it cannot set without:
-/// what `list_fonts` reports, so text in a script a family lacks is not left to whatever
-/// fallback the baking machine happens to have.
+/// Writing systems a face is asked about, each by one character it cannot set without.
 const SCRIPTS: &[(&str, char)] = &[
     ("latin", 'A'),
     ("greek", 'Ω'),
@@ -66,22 +47,20 @@ pub struct Face {
     /// `[min, max]`; equal for a static font, the `wght` axis for a variable one.
     pub weight: [u16; 2],
     pub italic: bool,
-    /// SHA-256 of the file, taken when it was read: what a bake key hashes, so a cached
-    /// bake is found without reading the font again.
+    /// SHA-256 of the file, taken when it was read.
     #[serde(skip)]
     pub digest: String,
     /// The writing systems it can set (`SCRIPTS`), in that order.
     pub scripts: Vec<&'static str>,
-    /// The family's other names in the file, localized ones included: a `font` var
-    /// written with one of them still finds the family (`FontLibrary::resolve`).
+    /// The family's other names in the file, localized ones included.
     #[serde(skip)]
     pub aliases: Vec<String>,
     /// The family the file reads as, which a legacy per-weight name may join another under
-    /// (`FontLibrary::families`); it still answers to this name, with this face alone.
+    /// (`FontLibrary::families`).
     #[serde(skip)]
     pub family: String,
-    /// Every character it has a glyph for: what says a text var's characters are drawn by
-    /// this font rather than by whatever the baking machine falls back to.
+    /// Every character it has a glyph for: what says a text var's characters are drawn by this font
+    /// rather than by whatever the baking machine falls back to.
     #[serde(skip)]
     pub coverage: Coverage,
 }
@@ -92,8 +71,7 @@ impl Face {
     }
 }
 
-/// The characters a font maps to glyphs, as sorted inclusive ranges of code points. Shared,
-/// since a face is cloned on every lookup and a CJK face maps tens of thousands.
+/// The characters a font maps to glyphs, as sorted inclusive ranges of code points.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Coverage(Arc<[(u32, u32)]>);
 
@@ -124,11 +102,10 @@ impl Coverage {
 pub struct Family {
     pub name: String,
     pub origin: Origin,
-    /// Writing systems any of its faces can set: text in another one is drawn by the
-    /// overlay's fallback stack, which is the baking machine's, not the project's.
+    /// Writing systems any of its faces can set: text in another one is drawn by the overlay's
+    /// fallback stack.
     pub scripts: Vec<&'static str>,
-    /// Other names its faces carry (`Face::aliases`); `css` declares the faces under
-    /// these too, since a `font` var's value is written into the CSS as it is.
+    /// Other names its faces carry (`Face::aliases`).
     pub aliases: Vec<String>,
     pub faces: Vec<Face>,
 }
@@ -139,9 +116,7 @@ impl Family {
         slug(&self.name)
     }
 
-    /// Whether some face of the family draws `c`. Per family, not per face: which face a
-    /// weight picks is the browser's business, and a family whose bold lacks a character its
-    /// regular has is rare enough not to guess about.
+    /// Whether some face of the family draws `c`.
     pub fn covers(&self, c: char) -> bool {
         self.faces.iter().any(|f| f.coverage.contains(c))
     }
@@ -151,10 +126,8 @@ impl Family {
         self.faces.iter().enumerate().map(|(i, f)| (format!("{i}.{}", f.ext()), f))
     }
 
-    /// `@font-face` rules for every face, under the family's name and each alias, with
-    /// sources at `<prefix><slug>/<file>`; then a face that joined the family from one of
-    /// its own (`Face::family`) under that name too, alone, so a var written with it draws
-    /// what it drew before the face joined.
+    /// `@font-face` rules for every face, under the family's name and each alias, with sources at
+    /// `<prefix><slug>/<file>`.
     pub fn css(&self, prefix: &str) -> String {
         let slug = self.slug();
         let mut css = String::new();
@@ -185,8 +158,7 @@ impl Family {
     }
 }
 
-/// What an overlay's `font` vars come to: the families found, the vars that are fonts, and
-/// each `(var, family)` that names a family nobody installed.
+/// What an overlay's `font` vars come to: the families found, the vars that are fonts.
 #[derive(Debug, Default, Clone)]
 pub struct Resolved {
     pub families: Vec<Family>,
@@ -220,9 +192,8 @@ pub fn css_string(s: &str) -> String {
     format!("\"{clean}\"")
 }
 
-/// The font a WOFF or WOFF2 file wraps, as the sfnt it was made from (a collection, when
-/// that is what was wrapped); `None` when `data` is not a web font, which is the file's to
-/// say rather than its extension's. An `Err` is a web font that does not decode.
+/// The font a WOFF or WOFF2 file wraps, as the sfnt it was made from (a collection, when that is
+/// what was wrapped).
 pub fn unwrap_web_font(data: &[u8]) -> Option<Result<Vec<u8>, String>> {
     let decoded = match data.get(..4)? {
         b"wOFF" => wuff::decompress_woff1(data),
@@ -238,8 +209,7 @@ pub fn sfnt_ext(data: &[u8]) -> &'static str {
     if data.starts_with(b"OTTO") { "otf" } else { "ttf" }
 }
 
-/// What a font file says about itself, or `None` when it is not one kuma can read. A web
-/// font is read as the font it wraps.
+/// What a font file says about itself, or `None` when it is not one kuma can read.
 pub fn read_face(path: &Path) -> Option<Face> {
     let data = std::fs::read(path).ok()?;
     let info = match unwrap_web_font(&data) {
@@ -265,10 +235,7 @@ pub struct FaceInfo {
 pub fn parse_face(data: &[u8]) -> Option<FaceInfo> {
     use ttf_parser::{name_id, Face as Ttf, Tag};
     let face = Ttf::parse(data, 0).ok()?;
-    // Every name for an id, English first: a CJK font often lists its localized names
-    // first, and "WenQuanYi Zen Hei" is what a person types, not "文泉驛正黑". The rest
-    // stay aliases, so a var written when the first record won still resolves. Windows
-    // English before any other English, as FreeType picks.
+    // Every name for an id, English first: a CJK font often lists its localized names first.
     let names = |id: u16| {
         let records: Vec<_> = face.names().into_iter().filter(|n| n.name_id == id).collect();
         let english = |n: &&ttf_parser::name::Name| n.language() == ttf_parser::Language::English_UnitedStates;
@@ -281,8 +248,7 @@ pub fn parse_face(data: &[u8]) -> Option<FaceInfo> {
         }
         out
     };
-    // The typographic family groups "Oswald Light" and "Oswald Bold" under "Oswald"; older
-    // fonts only have the legacy family, which is the whole name for a static weight.
+    // The typographic family groups "Oswald Light" and "Oswald Bold" under "Oswald".
     let mut family = Some(names(name_id::TYPOGRAPHIC_FAMILY)).filter(|n| !n.is_empty()).unwrap_or_else(|| names(name_id::FAMILY));
     let aliases = family.split_off(1.min(family.len()));
     let family = family.pop()?;
@@ -294,8 +260,7 @@ pub fn parse_face(data: &[u8]) -> Option<FaceInfo> {
         .map(|a| [a.min_value.round() as u16, a.max_value.round() as u16])
         .unwrap_or([fixed, fixed]);
     let scripts = SCRIPTS.iter().filter(|(_, c)| face.glyph_index(*c).is_some()).map(|(s, _)| *s).collect();
-    // Every Unicode subtable's mapped code points; a code point mapped to glyph 0 is
-    // `.notdef`, the missing-glyph box, and does not count.
+    // Every Unicode subtable's mapped code points.
     let mut points = Vec::new();
     for sub in face.tables().cmap.into_iter().flat_map(|c| c.subtables).filter(|s| s.is_unicode()) {
         sub.codepoints(|p| {
@@ -307,9 +272,8 @@ pub fn parse_face(data: &[u8]) -> Option<FaceInfo> {
     Some(FaceInfo { family, weight, italic: face.is_italic() || face.is_oblique(), scripts, aliases, coverage: Coverage::from_points(points) })
 }
 
-/// A name record's text: the Unicode ones `ttf-parser` decodes, and the Macintosh Roman ones
-/// it leaves as bytes when they are plain ASCII — the record that can name a face's whole
-/// family (`FontLibrary::families`). A font with other Macintosh names has Windows ones too.
+/// A name record's text: the Unicode ones `ttf-parser` decodes, and the Macintosh Roman ones it
+/// leaves as bytes when they are plain ASCII.
 fn name_string(n: &ttf_parser::name::Name) -> Option<String> {
     if n.platform_id == ttf_parser::PlatformId::Macintosh && n.encoding_id == 0 {
         return n.name.is_ascii().then(|| String::from_utf8_lossy(n.name).into_owned());
@@ -317,19 +281,16 @@ fn name_string(n: &ttf_parser::name::Name) -> Option<String> {
     n.to_string()
 }
 
-/// The faces of a font collection as standalone fonts, each with the extension its
-/// outlines call for (`otf` for CFF, else `ttf`); `None` when `data` is not a collection.
-/// A face is its own table directory pointing into the shared tables, so it is rewritten
-/// with its tables copied after it; nothing inside a table changes. Shared tables are
-/// copied into every face, which is the price of `@font-face` taking one face per file.
+/// The faces of a font collection as standalone fonts, each with the extension its outlines call
+/// for (`otf` for CFF, else `ttf`).
 pub fn split_collection(data: &[u8]) -> Option<Vec<(Vec<u8>, &'static str)>> {
     use ttf_parser::{fonts_in_collection, RawFace, Tag};
     (0..fonts_in_collection(data)?)
         .map(|i| {
             let records: Vec<_> = RawFace::parse(data, i).ok()?.table_records.into_iter().collect();
             let cff = records.iter().any(|r| r.tag == Tag::from_bytes(b"CFF ") || r.tag == Tag::from_bytes(b"CFF2"));
-            // The offset table: version, then numTables and the binary-search fields
-            // derived from it.
+            // The offset table: version, then numTables and the binary-search fields derived from
+            // it.
             let n = records.len();
             let log = n.checked_ilog2()? as usize;
             let mut out = if cff { b"OTTO".to_vec() } else { vec![0, 1, 0, 0] };
@@ -381,8 +342,7 @@ type Cached = ((SystemTime, u64), Option<Face>);
 #[derive(Debug, Default, Clone)]
 pub struct FontLibrary {
     dirs: Vec<(PathBuf, Origin)>,
-    /// Parsed files by path: a bake, a preview and every font request resolve fonts, and
-    /// reading each file's tables every time is the slow part. Shared by clones.
+    /// Parsed files by path: a bake, a preview and every font request resolve fonts.
     cache: Arc<Mutex<BTreeMap<PathBuf, Cached>>>,
 }
 
@@ -396,9 +356,9 @@ impl FontLibrary {
         FontLibrary { dirs, cache: self.cache.clone() }
     }
 
-    /// A font file anywhere, web fonts included (what an overlay's own `@font-face` rules
-    /// point at), from its stamp and the cache or, when it changed, read afresh. `None`
-    /// when it is not a font kuma can read. The lock is never held while reading a file.
+    /// A font file anywhere, web fonts included (what an overlay's own `@font-face` rules point
+    /// at), from its stamp and the cache or, when it changed, read afresh. The lock is never held
+    /// while reading a file.
     pub fn face(&self, path: &Path) -> Option<Face> {
         let meta = std::fs::metadata(path).ok()?;
         let stamp = (meta.modified().unwrap_or(SystemTime::UNIX_EPOCH), meta.len());
@@ -414,13 +374,6 @@ impl FontLibrary {
     }
 
     /// Every family, by name; a later folder's family replaces an earlier one's whole.
-    /// Within a family, upright before italic and light before heavy: a stable order,
-    /// since `Family::files` numbers them.
-    ///
-    /// A file whose other names (`Face::aliases`) include a family the same folder has joins
-    /// it, as fontconfig does: a face under a legacy per-weight name ("Rounded Mplus 1c Bold",
-    /// whose Macintosh name is "Rounded Mplus 1c"). Only into a family that joins no other,
-    /// so two files naming each other stay apart.
     pub fn families(&self) -> BTreeMap<String, Family> {
         let mut out = BTreeMap::new();
         for (dir, origin) in &self.dirs {
@@ -442,8 +395,7 @@ impl FontLibrary {
             for (name, mut faces) in found {
                 faces.sort_by(|a, b| (a.italic, a.weight, &a.path).cmp(&(b.italic, b.weight, &b.path)));
                 let scripts = SCRIPTS.iter().map(|(s, _)| *s).filter(|s| faces.iter().any(|f| f.scripts.contains(s))).collect();
-                // A face that joined brings its own name, not its other names: those are
-                // its legacy family's, not this one's.
+                // A face that joined brings its own name, not its other names.
                 let mut aliases: Vec<String> = faces.iter().filter(|f| f.family == name).flat_map(|f| f.aliases.iter().cloned()).collect();
                 aliases.sort();
                 aliases.dedup();
@@ -457,14 +409,12 @@ impl FontLibrary {
         out
     }
 
-    /// Collections left in a font folder as they are: not read, since a face has to be its
-    /// own file (`add_font` splits one). Named where a missing family is reported.
+    /// Collections left in a font folder as they are.
     pub fn collections(&self) -> Vec<PathBuf> {
         self.dirs.iter().flat_map(|(dir, _)| font_files(dir, COLLECTIONS)).collect()
     }
 
-    /// Web fonts left in a font folder as they are, copied in by hand: not read, since
-    /// `add_font` unwraps one into the font it holds. Named where a missing family is.
+    /// Web fonts left in a font folder as they are, copied in by hand.
     pub fn web_fonts(&self) -> Vec<PathBuf> {
         self.dirs.iter().flat_map(|(dir, _)| font_files(dir, WEB_FONTS)).collect()
     }
@@ -474,8 +424,7 @@ impl FontLibrary {
         self.families().into_values().find(|f| f.slug() == slug)?.file(file).map(Path::to_path_buf)
     }
 
-    /// Resolve `(var, family)` pairs: each family found once, in the order given, and the
-    /// pairs whose family is not installed.
+    /// Resolve `(var, family)` pairs: each family found once, in the order given.
     pub fn resolve(&self, wanted: Vec<(String, String)>) -> Resolved {
         let all = self.families();
         let mut out = Resolved::default();
@@ -507,8 +456,7 @@ mod tests {
         assert_eq!(css_string("A\"; } body {"), "\"A  body \"");
     }
 
-    /// The starter set reads as the families its folders are named after, which is the
-    /// name a person picks and a manifest writes.
+    /// The starter set reads as the families its folders are named after.
     #[test]
     fn the_starter_fonts_read_as_their_families() {
         let lib = FontLibrary::new(vec![(repo_fonts(), Origin::Library)]);
@@ -533,8 +481,8 @@ mod tests {
         assert_eq!(ubuntu.faces.iter().filter(|f| f.italic).count(), 4);
     }
 
-    /// A collection built from standalone fonts: each appended whole, its table offsets
-    /// moved by where it landed, and the header pointing at its table directory.
+    /// A collection built from standalone fonts: each appended whole, its table offsets moved by
+    /// where it landed.
     fn collection(fonts: &[Vec<u8>]) -> Vec<u8> {
         let mut out = b"ttcf\0\x01\0\0".to_vec();
         out.extend_from_slice(&(fonts.len() as u32).to_be_bytes());
@@ -566,9 +514,8 @@ mod tests {
         (1, 0, 0, id, s.to_vec())
     }
 
-    /// The starter set's Anton with its `name` table replaced by `records` and its OS/2
-    /// weight class by `weight`: a font that says what a test needs it to say. The outlines
-    /// are beside the point, and checksums are not read.
+    /// The starter set's Anton with its `name` table replaced by `records` and its OS/2 weight
+    /// class by `weight`.
     fn renamed(records: &[Record], weight: u16) -> Vec<u8> {
         use ttf_parser::{RawFace, Tag};
         let data = std::fs::read(repo_fonts().join("Anton/Anton-Regular.ttf")).unwrap();
@@ -611,10 +558,9 @@ mod tests {
         out
     }
 
-    /// `MPLUSRounded1c-Bold.ttf`, in miniature: the Medium and ExtraBold have a typographic
-    /// family, the Bold only a legacy Windows family with the weight in it and, on the
-    /// Macintosh, the whole family. One family of three weights, as fontconfig reads them —
-    /// and the legacy name still draws the face it named.
+    /// `MPLUSRounded1c-Bold.ttf`, in miniature: the Medium and ExtraBold have a typographic family,
+    /// the Bold only a legacy Windows family with the weight in it and, on the Macintosh, the whole
+    /// family.
     fn rounded(dir: &Path) {
         let typographic = |style: &str, weight: u16| {
             renamed(&[win(1, &format!("Rounded Test {style}")), win(2, "Regular"), win(16, "Rounded Test"), win(17, style)], weight)
@@ -660,9 +606,7 @@ mod tests {
         assert_eq!(lib.resolve(vec![("a".into(), "Rounded Test".into())]).families[0].name, "Rounded Test Bold");
     }
 
-    /// Joining reads only the names of the id the family came from: a typographic family is
-    /// the file's word, whatever its legacy one says, and two files naming each other are
-    /// left as they are rather than guessed between.
+    /// Joining reads only the names of the id the family came from.
     #[test]
     fn distinct_families_stay_distinct() {
         let tmp = tempfile::tempdir().unwrap();
@@ -697,9 +641,7 @@ mod tests {
         assert!(split_collection(&collection(&fonts)[..40]).is_none(), "a truncated file is refused, not read past");
     }
 
-    /// A web font unwraps into a font that reads exactly as the one it was made from: the
-    /// same family, weight, slant and characters. The fixtures are the starter set's Bebas
-    /// Neue as fontTools writes WOFF and WOFF2 (the latter with `glyf` transformed).
+    /// A web font unwraps into a font that reads exactly as the one it was made from.
     #[test]
     fn a_web_font_unwraps_into_the_font_it_was_made_from() {
         let original = parse_face(&std::fs::read(repo_fonts().join("Bebas Neue/BebasNeue-Regular.ttf")).unwrap()).unwrap();
@@ -715,9 +657,8 @@ mod tests {
         assert!(unwrap_web_font(b"wOF2 and then nothing").unwrap().is_err(), "a damaged one is refused, not read past");
     }
 
-    /// A family read under its English name still answers to the localized one a var may
-    /// have been written with, and declares its faces under both, since a var's value goes
-    /// into the CSS as it is. Needs a font with localized names; the starter set has none.
+    /// A family read under its English name still answers to the localized one a var may have been
+    /// written with, and declares its faces under both.
     #[test]
     fn a_family_answers_to_its_localized_names() {
         let Ok(ttc) = std::fs::read("/usr/share/fonts/truetype/wqy/wqy-zenhei.ttc") else {

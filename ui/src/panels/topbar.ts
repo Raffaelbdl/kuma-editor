@@ -1,9 +1,4 @@
 // The top bar: the bear and the wordmark, the editor tabs, ⌘K, Render and the queue.
-// Undo, redo, reload and the shortcut list are not buttons here any more:
-// they are commands, so ⌘K, the keys and the shell's menus reach them (`palette.ts`).
-//
-// Render opens the render dialog (`render.ts`); the queue button and its count open the
-// render queue panel (`r`), which lists every job the daemon runs, whoever asked for it.
 
 import bearIcon from "../assets/bear.png";
 import { Cmd, command, run } from "../commands";
@@ -32,8 +27,7 @@ export function mountTopbar(host: HTMLElement): void {
   k.append(el("kbd", "", navigator.platform.startsWith("Mac") ? "⌘K" : "Ctrl K"), el("span", "", "split, add track, render…"));
 
   const render = button("render", () => run(Cmd.render), "Render a sequence to a file — the master unless you pick another", "primary");
-  // What is running, and the way to the queue: a count, not a transcript. The detail —
-  // paths, frames, errors — is the queue's.
+  // What is running, and the way to the queue: a count, not a transcript.
   const status = el("span", "status");
   const queue = button("queue", () => run(Cmd.queue), "Every job: renders, samples, measurements, bakes, transcripts — from the editor, agents and the CLI", "queue-btn");
   queue.appendChild(status);

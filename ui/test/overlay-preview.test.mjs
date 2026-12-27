@@ -1,14 +1,4 @@
 // What an overlay can measure in the preview, and when.
-//
-// An overlay may measure itself — fitting a line of text to its box is the ordinary way —
-// and the bake loads the page full-size, so it works there. The preview did not agree: it
-// hid a clip that is not under the playhead with `display: none`, which gives the iframe a
-// 0×0 viewport, so the overlay read zeros and kept whatever it had.
-//
-// The clip here starts at 6s with the playhead at 0, the ordinary case. Only a real browser
-// answers this: a 0×0 layout is something only a layout engine produces.
-//
-// Skips, loudly, without a browser, a binary or `ui/dist`, as its neighbours do.
 
 import { strict as assert } from "node:assert";
 import { after, before, describe, it } from "node:test";
@@ -18,9 +8,6 @@ import path from "node:path";
 
 import { driver, missing, startDaemon } from "./harness.mjs";
 
-/** Records what it could measure while its own scripts ran — the only moment an overlay
- *  that fits itself to its box gets. The reset is inline so the fixture does not depend on
- *  a `_vendor/` being installed. */
 const TEMPLATE = `<!doctype html><html><head><style>
   html, body { margin: 0; width: 100%; height: 100%; background: transparent; }
   #root { position: absolute; inset: 0; }
@@ -75,16 +62,12 @@ describe("what an overlay can measure in the preview", { skip: why ? `skipping: 
 
   it("hands it the project's frame while its scripts run, off screen or not", async () => {
     // The playhead is at 0 and the clip starts at 6, so this page has never been shown.
-    // The measurement is asserted first, because it is the defect; the visibility below is
-    // only how it is achieved, and a failure should name the zeros.
     assert.deepEqual(await page.eval(`document.querySelector("#preview iframe").contentWindow.__atLoad`), { w: 1920, h: 1080, col: 960 },
       "a hidden overlay still lays out at the project frame; zeros here mean it was hidden with `display: none`");
     assert.equal(await page.eval(seen("visibility")), "hidden");
   });
 
   it("lays the hidden wrapper out rather than collapsing it", async () => {
-    // The distinction the fix turns on: hidden by visibility is still a box, hidden by
-    // display is nothing at all, and it is the box the iframe takes its viewport from.
     assert.equal(await page.eval(`${OV}.getBoundingClientRect().width > 0 && ${OV}.getBoundingClientRect().height > 0`), true);
   });
 

@@ -1,14 +1,6 @@
 #!/usr/bin/env bash
-# Rebuild every artifact kuma runs from, in dependency order, then run `kuma doctor`.
-#
-# Three of them are not in git — the `kuma` binary (built, and installed on PATH), `ui/dist`
-# and `app/dist` — so a pull updates the sources and leaves them behind, and a stale one
-# fails far from its cause.
-#
-# Two pieces are optional and may fail without failing the rebuild: the preview engine
-# (it needs system libraries; without it the preview falls back to single frames) and
-# whisper.cpp for subtitles (a clone, a build and a model download; without it Transcribe
-# says what is missing).
+# Rebuild every artifact kuma runs from, then run `kuma doctor`. The preview engine and
+# whisper.cpp may fail without failing the rebuild.
 
 set -euo pipefail
 
@@ -31,7 +23,6 @@ cargo build --release
 
 step "kuma on PATH (cargo install --path crates/kuma-cli)"
 # Reuses target/release from the step above, so this is mostly a copy into ~/.cargo/bin.
-# Without it an agent's `kuma mcp` keeps running whatever was installed last.
 cargo install --path crates/kuma-cli --locked
 
 step "editor UI (ui/dist — served by the daemon)"
@@ -54,10 +45,7 @@ else
 fi
 
 step "whisper.cpp for subtitles (optional)"
-# Cloned next to the other build trees and kept out of git; the daemon and `kuma doctor`
-# look for its whisper-cli here before PATH. The model goes to the user library, where
-# `kuma library` puts blueprints, so it is shared across checkouts. WHISPER_MODEL picks
-# the size (tiny, base, small, medium, large-v3; add `.en` for English-only).
+# Cloned next to the other build trees and kept out of git; the daemon and `kuma doctor` look for its whisper-cli here before PATH.
 models="${XDG_DATA_HOME:-$HOME/.local/share}/kuma/models"
 model="${WHISPER_MODEL:-base}"
 if ! command -v cmake >/dev/null 2>&1; then

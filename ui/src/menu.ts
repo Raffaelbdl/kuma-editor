@@ -1,9 +1,4 @@
-// A small popup menu, for the places the page offers a list of actions at the pointer:
-// the bin's New button and its right-click.
-//
-// HTML rather than the shell's native menus, which only the desktop app has: this works
-// the same in a browser tab. It closes on a choice, a click anywhere else, Escape, or the
-// window losing focus, and only one is ever open.
+// A small popup menu, for the places the page offers a list of actions at the pointer.
 
 import { el } from "./dom";
 

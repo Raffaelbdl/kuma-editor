@@ -9,7 +9,6 @@ use kuma_daemon::cache::{live_bakes, prune, usage};
 use kuma_daemon::{AppState, Config, Libraries};
 use kuma_overlay::BakeRequest;
 
-/// One overlay placed at two lengths: on the master, and in a sequence nothing places.
 const PROJECT: &str = r##"{
   "version": 7, "name": "t", "master": "main",
   "fps": { "num": 30, "den": 1 }, "width": 320, "height": 240, "sample_rate": 48000,
@@ -63,7 +62,6 @@ fn names(dir: &Path) -> Vec<String> {
     v
 }
 
-/// Keys written out independently, so a bake request the prune stops following fails here.
 #[test]
 fn the_live_set_is_every_clip_in_every_sequence_and_each_entrys_preview() {
     let (state, dir) = fixture();
@@ -140,7 +138,6 @@ fn prune_all_empties_bakes_and_samples_but_not_work_in_flight() {
     assert_eq!(pruned.freed.bakes.entries, 3);
 }
 
-/// A prune waits for a render, and waiting does not hold up a sample.
 #[test]
 fn a_prune_waits_for_readers_without_blocking_new_ones() {
     let (state, dir) = fixture();
@@ -159,8 +156,6 @@ fn a_prune_waits_for_readers_without_blocking_new_ones() {
     assert_eq!(rx.recv_timeout(Duration::from_secs(10)).unwrap(), 1);
 }
 
-/// A grade's LUT is kept while a grade in the project compiles to it — even by a prune of
-/// everything, since the preview engine may have it loaded — and goes once nothing does.
 #[test]
 fn a_prune_keeps_the_luts_the_projects_grades_compile_to() {
     let (state, dir) = fixture();
@@ -171,8 +166,6 @@ fn a_prune_keeps_the_luts_the_projects_grades_compile_to() {
         let Some(kuma_core::BinSource::Sequence(main)) = p.bin.get_mut("main").map(|i| &mut i.source) else { unreachable!() };
         main.tracks[0].clips[0].effects.push(kuma_core::Effect::Grade(Box::new(warm.clone())));
     }
-    // A keyed grade compiles to its parts, and an entry's own grade applies wherever the
-    // entry goes: both are the project's too.
     let keyed = kuma_core::Grade { saturation: 0.5, keyframes: vec![serde_json::from_value(serde_json::json!({ "t": 0, "exposure": 1 })).unwrap()], ..Default::default() };
     let entry = kuma_core::Grade { exposure: 0.5, ..Default::default() };
     {
@@ -183,7 +176,6 @@ fn a_prune_keeps_the_luts_the_projects_grades_compile_to() {
         film.effects.push(kuma_core::Effect::Grade(Box::new(entry.clone())));
         p.bin.insert("film".into(), film);
     }
-    // What the compiles wrote: the grade the project has, and one it had before an edit.
     let cache = state.config.compile_cache_dir();
     let used = kuma_mlt::luts::resolve(&warm, dir.path(), &cache).unwrap().unwrap();
     let superseded = kuma_mlt::luts::resolve(&cool, dir.path(), &cache).unwrap().unwrap();

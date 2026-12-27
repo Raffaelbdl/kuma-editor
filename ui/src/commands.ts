@@ -1,8 +1,4 @@
 // The editor's actions, in one place — Kdenlive's action collection.
-//
-// A panel registers what it can do when it mounts; the toolbar, the keyboard and the
-// desktop application menu each reach those by id. So an action is written once, and
-// nothing has to hold a reference to the panel that performs it.
 
 import { toast } from "./store";
 
@@ -33,8 +29,7 @@ export function list(): Command[] {
   return [...registry.values()];
 }
 
-/** Run a command. Unknown ids and failures toast: a silent one here is invisible, which
- *  is how "+ new sequence…" came to do nothing at all. */
+/** Run a command. */
 export function run(id: string, arg?: unknown): void {
   const c = registry.get(id);
   if (!c) {

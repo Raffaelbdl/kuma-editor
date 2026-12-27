@@ -1,11 +1,5 @@
-// The dock, in a real browser with real pointer input: panels dragged by their tabs
-// into another group, beside one, beside the frame; a seam dragged; a panel closed and
-// called back by its letter; and the arrangement kept across a reload.
-//
-// The groups are read back as `tabs | tabs`, in the order the dock draws them, the panel in
-// front marked `*` — the whole answer to "what is where" in one string.
-//
-// Skips, loudly, without a browser, a binary or `ui/dist`, as its neighbours do.
+// The dock, in a real browser with real pointer input: panels dragged by their tabs into another
+// group, beside one, beside the frame; a seam dragged.
 
 import { strict as assert } from "node:assert";
 import { after, before, describe, it } from "node:test";
@@ -28,7 +22,6 @@ describe("the dock", { skip: why ? `skipping: ${why}` : false }, () => {
   const GROUPS = `[...document.querySelectorAll(".dock-group:not([hidden])")].map(g => [...g.querySelectorAll(".dock-tab")].map(t => t.dataset.panel + (t.classList.contains("on") ? "*" : "")).join("+")).join(" | ")`;
   const box = (sel) => page.eval(`(() => { const r = document.querySelector(${JSON.stringify(sel)}).getBoundingClientRect(); return [r.left, r.top, r.width, r.height]; })()`);
   const key = (k) => page.eval(`(window.dispatchEvent(new KeyboardEvent("keydown", { key: ${JSON.stringify(k)}, bubbles: true })), true)`);
-  /** Press at `from`, move there in steps, let go: a drag the page cannot tell from a hand's. */
   const drag = async ([x0, y0], [x1, y1]) => {
     await page.mouse("mouseMoved", x0, y0);
     await page.mouse("mousePressed", x0, y0);
@@ -45,7 +38,6 @@ describe("the dock", { skip: why ? `skipping: ${why}` : false }, () => {
     daemon = await startDaemon(projectFile);
     page = await driver(daemon.url);
     await page.until(`!!document.querySelector(".dock-tab")`);
-    // Whatever an earlier run left in this origin's storage, start from the default.
     await page.eval(`(localStorage.clear(), location.reload(), true)`);
     await page.until(`!!document.querySelector(".dock-tab")`);
   });
@@ -61,7 +53,6 @@ describe("the dock", { skip: why ? `skipping: ${why}` : false }, () => {
   });
 
   it("holds still until the panels are let move, from the foot of the rail", async () => {
-    // Locked, the default: a drag is only a press on the tab, which shows it.
     const [x, y, w, h] = await group("timeline");
     await drag(await tab("queue"), [x + w / 2, y + h / 2]);
     await new Promise((r) => setTimeout(r, 300));
@@ -83,7 +74,6 @@ describe("the dock", { skip: why ? `skipping: ${why}` : false }, () => {
     const [x, y, w, h] = await group("inspector");
     await drag(await tab("history"), [x + w / 2, y + h - 8]);
     await page.until(`${GROUPS} === "bin*+blueprints+fonts+markers | inspector* | history* | timeline+queue*"`);
-    // Under the inspector, sharing its column: both on screen, one above the other.
     const [, iy, , ih] = await group("inspector");
     const [, hy, , hh] = await group("history");
     assert.ok(ih > 40 && hh > 40, `both have room: ${ih}, ${hh}`);
@@ -112,7 +102,6 @@ describe("the dock", { skip: why ? `skipping: ${why}` : false }, () => {
     await page.until(`${GROUPS} === "bin*+blueprints+fonts | markers* | history* | timeline+queue*"`);
     await key("i");
     await page.until(`${GROUPS}.includes("inspector*")`);
-    // Its group was gone, so it goes beside the frame on the right, where it lives.
     const [ix] = await group("inspector");
     const [cx, , cw] = await box("#center");
     assert.ok(ix >= cx + cw - 2, "the inspector is right of the frame");

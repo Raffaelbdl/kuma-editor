@@ -1,5 +1,4 @@
-//! Measuring a sequence's sound: rendered through the real graph, then metered. Needs
-//! ffmpeg and melt, and skips (saying so) without them.
+//! Measuring a sequence's sound: rendered through the real graph, then metered.
 
 use std::sync::Arc;
 
@@ -7,9 +6,6 @@ use kuma_daemon::jobs::{measure_audio, measure_media, MeasureRequest};
 use serde_json::json;
 use kuma_daemon::{AppState, Config, Libraries};
 
-/// Two chapters of the same tone, the second 6 dB down (`volume` 0.5), with two seconds of
-/// nothing between them. The first opens on a fade that rounds to one frame, which used to
-/// silence the whole clip.
 const PROJECT: &str = r##"{
   "version": 7, "name": "t", "master": "main",
   "fps": { "num": 30, "den": 1 }, "width": 320, "height": 240, "sample_rate": 48000,
@@ -63,12 +59,8 @@ fn a_sequence_is_measured_whole_by_chapter_and_where_it_is_silent() {
     assert!((one - two - 6.0).abs() < 0.3, "half the gain is 6 dB quieter: {one} and {two}");
     assert!((f(&sections[0]["true_peak"]) - f(&sections[1]["true_peak"]) - 6.0).abs() < 0.3, "{m:#}");
     assert!((f(&m["true_peak"]) - f(&sections[0]["true_peak"])).abs() < 0.05, "the loudest chapter holds the peak: {m:#}");
-    // Gated: the quiet chapter is under the relative gate of neither, so the whole lies
-    // between the two.
     assert!(f(&m["integrated"]) < one && f(&m["integrated"]) > two, "{m:#}");
 
-    // The gap between the chapters, and nothing else: not the opening, which a one-frame
-    // fade used to silence for the whole clip.
     let silences = m["silences"].as_array().unwrap();
     assert_eq!(silences.len(), 1, "{m:#}");
     assert!((f(&silences[0]["start"]) - 4.0).abs() < 0.15 && (f(&silences[0]["end"]) - 6.0).abs() < 0.15, "{m:#}");
@@ -78,7 +70,6 @@ fn a_sequence_is_measured_whole_by_chapter_and_where_it_is_silent() {
     let times: Vec<f64> = hottest.iter().map(|h| f(&h["t"])).collect();
     assert!(times.iter().all(|a| times.iter().filter(|b| (*a - **b).abs() < 2.0).count() == 1), "at least 2 s apart: {times:?}");
 
-    // Part of it, in the sequence's own seconds.
     let part = measure(MeasureRequest { range: Some((5.0, 10.0)), ..Default::default() });
     let s = part["sections"].as_array().unwrap();
     assert_eq!(s.len(), 1, "only the chapter in the range: {part:#}");
@@ -87,8 +78,6 @@ fn a_sequence_is_measured_whole_by_chapter_and_where_it_is_silent() {
     assert!(quiet.len() == 1 && (f(&quiet[0]["start"]) - 5.0).abs() < 0.15 && (f(&quiet[0]["end"]) - 6.0).abs() < 0.15, "{part:#}");
 }
 
-/// One source, measured where it is rather than through a timeline: by bin entry or by
-/// path, whole or a stretch, in its own seconds, and nothing written to the document.
 #[test]
 fn a_source_is_measured_in_its_own_seconds() {
     if !kuma_overlay::media::ffprobe_available() {
@@ -100,7 +89,6 @@ fn a_source_is_measured_in_its_own_seconds() {
         let out = dir.path().join(name).to_string_lossy().into_owned();
         kuma_overlay::media::ffmpeg(&["-f", "lavfi", "-i", lavfi, &out].map(String::from)).unwrap();
     };
-    // Pauses at 2–2.5 s and 5–5.2 s, 6 dB down after the first.
     make("talk.wav", "sine=frequency=440:duration=8:sample_rate=48000:samples_per_frame=48,volume='if(between(t,2,2.5)+between(t,5,5.2),0,if(gt(t,2.5),0.5,1))':eval=frame");
     make("room.wav", "anullsrc=channel_layout=mono:sample_rate=8000:duration=130");
     kuma_daemon::media::add(&state, &["talk.wav".into()], Default::default(), None, "test").unwrap();
@@ -114,18 +102,15 @@ fn a_source_is_measured_in_its_own_seconds() {
     assert!(whole["integrated"].is_f64() && whole["true_peak"].is_f64() && whole["range"].is_f64(), "{whole:#}");
     assert_eq!((&whole["curve"]["of"], &whole["curve"]["step"], whole["curve"]["lufs"].as_array().unwrap().len()), (&json!("short_term"), &json!(0.1), 80), "8 s at the finest step stays under the default size: {whole:#}");
 
-    // A stretch, by path, at a chosen step: the pause in it, still in the file's seconds.
     let part = measure(json!({ "path": "talk.wav", "range": [3.0, 7.0], "curve": "momentary", "step": 1.0 })).unwrap();
     assert!(near(&pairs(&part), &[(5.0, 5.2)]), "{part:#}");
     assert_eq!((&part["start"], &part["end"], &part["curve"]["start"], &part["curve"]["window"]), (&json!(3.0), &json!(7.0), &json!(4.0), &json!(0.4)), "{part:#}");
     let lufs: Vec<f64> = part["curve"]["lufs"].as_array().unwrap().iter().map(|v| v.as_f64().unwrap()).collect();
     assert_eq!(lufs.len(), 4, "{part:#}");
     assert!((lufs[0] - lufs[3]).abs() < 0.3, "the same level either side of the short pause: {lufs:?}");
-    // A longer minimum skips the short pause, and a higher threshold is still the same tone.
     let gaps = measure(json!({ "bin": "talk", "silence_min": 0.3, "curve": "none" })).unwrap();
     assert!(near(&pairs(&gaps), &[(2.0, 2.5)]) && gaps["curve"].is_null(), "{gaps:#}");
 
-    // Over two minutes the default step widens, and a curve too long to read is refused.
     let room = measure(json!({ "path": "room.wav" })).unwrap();
     assert_eq!((&room["curve"]["step"], room["curve"]["lufs"].as_array().unwrap().len()), (&json!(2.0), 65), "{room:#}");
     assert!(room["integrated"].is_null() && room["curve"]["lufs"][0].is_null(), "digital silence: {room:#}");
@@ -141,10 +126,6 @@ fn a_source_is_measured_in_its_own_seconds() {
     assert_eq!(serde_json::to_value(&*state.project.read().unwrap()).unwrap(), before, "nothing is stored");
 }
 
-/// A master whose picture track places two scenes, each with its own voice track, and a
-/// music bed under both that runs on after them; the first scene also has a sound effect.
-/// Three tones at distinct pitches, so each part is its own level: the voice in the second
-/// scene 6 dB under the first, the music 12 dB under the voice.
 const NESTED: &str = r##"{
   "version": 7, "name": "t", "master": "main",
   "fps": { "num": 30, "den": 1 }, "width": 320, "height": 240, "sample_rate": 48000,
@@ -172,9 +153,8 @@ const NESTED: &str = r##"{
   }
 }"##;
 
-/// Solo and mute are for one measurement: applied to the copy that is compiled, never to
-/// the document. Soloing a track inside a nested sequence hears it through the track that
-/// places that sequence, and nothing else that track or any other carries.
+/// Solo and mute are for one measurement: applied to the copy that is compiled, never to the
+/// document.
 #[test]
 fn a_track_is_heard_alone_wherever_it_is_nested() {
     if !kuma_overlay::media::ffprobe_available() || !kuma_mlt::melt::melt_available() {
@@ -199,8 +179,6 @@ fn a_track_is_heard_alone_wherever_it_is_nested() {
     let silent = |m: &serde_json::Value, a: f64, b: f64| m["silences"].as_array().unwrap().iter().any(|s| s["start"].as_f64().unwrap() <= a + 0.15 && s["end"].as_f64().unwrap() >= b - 0.15);
     let near = |a: Option<f64>, b: f64| a.is_some_and(|a| (a - b).abs() < 0.3);
 
-    // One scene's voice alone: the picture track still carries it, but not the other
-    // scene, whose voice is on another track, nor the music or the effect.
     let one = measure(&[], &["va"]).unwrap();
     let [voice, none] = chapters(&one)[..] else { panic!("{one:#}") };
     let voice = voice.unwrap_or_else(|| panic!("the soloed voice is heard: {one:#}"));
@@ -208,24 +186,19 @@ fn a_track_is_heard_alone_wherever_it_is_nested() {
     assert!(silent(&one, 4.0, 12.0), "and so is the music after the first scene: {one:#}");
     assert_eq!(one["silenced"], serde_json::json!({ "tracks": 2, "clips": 1 }), "`fx` and `bed`, and the clip placing the other scene: {one:#}");
 
-    // Both voices: each scene at its own level, and still no music.
     let both = measure(&[], &["va", "vb"]).unwrap();
     let c = chapters(&both);
     assert!(near(c[0], voice) && near(c[1], voice - 6.0), "{both:#}");
     assert!(silent(&both, 9.0, 12.0), "{both:#}");
 
-    // The music alone, under both scenes and after them.
     let bed = measure(&[], &["bed"]).unwrap();
     let c = chapters(&bed);
     assert!(near(c[0], voice - 12.0) && near(c[1], voice - 12.0), "the bed is 12 dB under the voice: {bed:#}");
     assert!(bed["silences"].as_array().unwrap().is_empty(), "{bed:#}");
 
-    // The effect alone is only its one second.
     let fx = measure(&[], &["fx"]).unwrap();
     assert!(silent(&fx, 0.0, 2.0) && silent(&fx, 3.0, 12.0), "{fx:#}");
 
-    // Muting the bed leaves the scenes as they are mixed: the first louder than its voice,
-    // for the effect in it.
     let muted = measure(&["bed"], &[]).unwrap();
     let c = chapters(&muted);
     assert!(c[0].unwrap() > voice + 0.3 && near(c[1], voice - 6.0), "{muted:#}");
@@ -233,7 +206,6 @@ fn a_track_is_heard_alone_wherever_it_is_nested() {
     let whole = measure(&[], &[]).unwrap();
     assert!(whole.get("silenced").is_none() && whole["silences"].as_array().unwrap().is_empty(), "{whole:#}");
 
-    // A typo would measure the whole mix and look like an answer, so it is refused.
     let refused = |mute: &[&str], solo: &[&str]| measure(mute, solo).unwrap_err().to_string();
     assert!(refused(&[], &["nope"]).contains("no track `nope`"));
     assert!(refused(&["ux"], &[]).contains("does not play"));

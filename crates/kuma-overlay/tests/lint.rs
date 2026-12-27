@@ -1,7 +1,4 @@
-//! The starter library is what everyone copies, and the scaffold is what agents start
-//! from — so both have to pass the check that the contract describes. Needs no renderer:
-//! hyperframes' own linter is added when it is installed and skipped when it is not, and
-//! kuma's rules read the staged markup either way.
+//! The starter library is what everyone copies, and the scaffold is what agents start from.
 
 use std::path::{Path, PathBuf};
 
@@ -33,7 +30,6 @@ fn lint(baker: &Baker, dir: &Path) -> LintReport {
 fn baker(tmp: &tempfile::TempDir) -> (Baker, PathBuf) {
     let root = repo_root();
     let vendor = vec![root.join("library/blueprints/_vendor")];
-    // The starter fonts, as `kuma library` installs them: the titles name them.
     let fonts = vec![(root.join("library/fonts"), kuma_overlay::Origin::Library)];
     (Baker::discover(&root, tmp.path().join("cache")).with_library(vendor, fonts), root)
 }
@@ -48,9 +44,6 @@ fn every_shipped_blueprint_passes_its_own_contract() {
         if !dir.join(kuma_core::manifest::MANIFEST).is_file() {
             continue; // `_vendor/` and anything else that is not a blueprint
         }
-        // Clean, not merely error-free: a blueprint is read as an example of the contract,
-        // like the scaffold, so a warning in it teaches the wrong thing — or is a rule
-        // that is wrong, which is worth finding here rather than in someone's project.
         let report = lint(&baker, &dir);
         assert!(report.findings.is_empty(), "{}:\n  {}", dir.display(), report.lines().join("\n  "));
         checked += 1;
@@ -58,8 +51,7 @@ fn every_shipped_blueprint_passes_its_own_contract() {
     assert!(checked >= 8, "only {checked} blueprints were checked — did the library move?");
 }
 
-/// The skeleton an agent edits must itself be beyond reproach: it is read as an example of
-/// the contract, so a warning in it teaches the wrong thing.
+/// The skeleton an agent edits must itself be beyond reproach.
 #[test]
 fn the_scaffold_lints_clean() {
     let tmp = tempfile::tempdir().unwrap();
@@ -71,15 +63,11 @@ fn the_scaffold_lints_clean() {
     let report = lint(&baker, &dir);
     assert!(report.findings.is_empty(), "the scaffold is not clean:\n  {}", report.lines().join("\n  "));
 
-    // And it is refused rather than overwritten the second time.
     assert!(kuma_overlay::new_overlay(&overlays, "fresh", "Fresh", "").is_err());
-    // An id that could not be a folder or a URL segment is refused before anything is written.
     assert!(kuma_overlay::new_overlay(&overlays, "2 bad/id", "", "").is_err());
     assert!(!overlays.join("2 bad").exists());
 }
 
-/// The check has to fail on an overlay that would fail to bake, or it is decoration. The
-/// fault here is the one that costs 45 seconds and a cryptic timeout in real life.
 #[test]
 fn an_overlay_that_would_not_bake_is_refused() {
     let tmp = tempfile::tempdir().unwrap();

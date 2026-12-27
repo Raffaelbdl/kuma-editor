@@ -91,27 +91,14 @@ pub fn router(state: Arc<AppState>) -> Router {
         .route("/overlay-entry/{id}/{*rest}", get(overlay_entry_file))
         .route("/blueprints/{id}/{*rest}", get(blueprint_static))
         .route("/vendor/{*rest}", get(vendor))
-        // An API route this daemon lacks is said so, as JSON, never handed to the UI's file
-        // service (an empty 405 for a POST): the usual reason is a client newer than the
-        // daemon, which another process started.
+        // An API route this daemon lacks is said so, as JSON, never handed to the UI's file service
+        // (an empty 405 for a POST).
         .route("/api/{*rest}", any(no_such_route));
     let ui = state.config.repo_root.join("ui/dist");
     if ui.is_dir() {
         app = app.fallback_service(ServeDir::new(ui).append_index_html_on_directories(true));
     }
     // Nothing this daemon serves may be reused without asking first.
-    //
-    // Without a `Cache-Control` there is no `ETag` either, so a browser falls back to
-    // *heuristic* freshness: it invents a lifetime from `Last-Modified` and serves the
-    // response for as long as it likes without revalidating. For `ui/dist` that means a
-    // rebuilt editor has no effect on a window whose profile cached the old bundle — it
-    // keeps running it and fails on the shape of a newer project. The same applies to an
-    // overlay being authored, to a regenerated thumbnail that keeps its URL, and to API
-    // JSON, which is live state and was never safe to cache.
-    //
-    // `no-cache` still allows storing it; it only requires revalidation, which on
-    // loopback costs a 304. `if_not_present` so the handlers that say `no-store` (the
-    // overlay preview, snapshots) keep the stronger rule they chose.
     app.layer(SetResponseHeaderLayer::if_not_present(header::CACHE_CONTROL, HeaderValue::from_static("no-cache"))).with_state(state)
 }
 
@@ -143,8 +130,7 @@ impl From<anyhow::Error> for ApiError {
     }
 }
 
-/// An entry that is not there — or whose overlay folder is not — is gone; one that is
-/// there and is not an overlay is the wrong thing to have asked for.
+/// An entry that is not there — or whose overlay folder is not — is gone.
 impl From<jobs::EntryError> for ApiError {
     fn from(e: jobs::EntryError) -> Self {
         match e {
@@ -173,8 +159,8 @@ async fn blocking<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> 
     tokio::task::spawn_blocking(f).await.map_err(|e| anyhow::anyhow!(e).into())
 }
 
-/// `base/rest` for a client-supplied relative path, or `None` when it is absolute or
-/// climbs out of `base`.
+/// `base/rest` for a client-supplied relative path, or `None` when it is absolute or climbs out of
+/// `base`.
 fn safe_join(base: &std::path::Path, rest: &str) -> Option<PathBuf> {
     use std::path::Component;
     let rel = std::path::Path::new(rest);
@@ -183,8 +169,8 @@ fn safe_join(base: &std::path::Path, rest: &str) -> Option<PathBuf> {
 
 // ---------- basics ----------
 
-/// Cheap and lock-free: tool probes belong to `kuma doctor`, not to a call every client
-/// makes at startup (a slow probe used to make `kuma mcp` think no daemon was running).
+/// Cheap and lock-free: tool probes belong to `kuma doctor`, not to a call every client makes at
+/// startup (a slow probe used to make `kuma mcp` think no daemon was running).
 async fn health(State(st): S) -> Json<Value> {
     let revision = read(&st.project).revision;
     Json(json!({
@@ -197,9 +183,8 @@ async fn health(State(st): S) -> Json<Value> {
         "blueprint_dirs": st.config.blueprint_dirs(),
         "blueprints_loaded": read(&st.blueprints).loaded.len(),
         "blueprint_errors": read(&st.blueprints).errors,
-        // Not loaded by the daemon: a design system is a folder copied into the project
-        // for an agent to read (`kuma design-system <id>`). Reported so `doctor` and an
-        // agent can see whether this project has one.
+        // Not loaded by the daemon: a design system is a folder copied into the project for an
+        // agent to read (`kuma design-system <id>`).
         "design_system": st.config.project_design_system(),
         "preview_engine": preview::PreviewHandle::engine_path(&st).is_file(),
         "preview_running": st.preview.get().is_some(),
@@ -219,17 +204,14 @@ async fn get_project(State(st): S) -> Json<Project> {
 struct PatchProject {
     #[serde(default)]
     patch: Option<json_patch::Patch>,
-    /// Or a file in the project holding the patch, a JSON array of operations. A script
-    /// that builds a video writes its patch there and the daemon reads it, so a patch of any
-    /// size is applied exactly as written instead of being copied through a client in chunks.
+    /// Or a file in the project holding the patch, a JSON array of operations.
     #[serde(default)]
     patch_path: Option<String>,
     #[serde(default)]
     base_revision: Option<u64>,
     #[serde(default = "default_origin")]
     origin: String,
-    /// Ids of the markers this edit answers (`GET /api/markers`), recorded on its history
-    /// entry.
+    /// Ids of the markers this edit answers (`GET /api/markers`), recorded on its history entry.
     #[serde(default)]
     answers: Vec<String>,
 }
@@ -237,8 +219,7 @@ fn default_origin() -> String {
     "ui".into()
 }
 
-// Mutations validate, serialize and write the file under the edit lock, so they run on
-// the blocking pool rather than an async worker.
+// Mutations validate, serialize and write the file under the edit lock.
 async fn patch_project(State(st): S, Json(req): Json<PatchProject>) -> ApiResult {
     let out = blocking(move || -> Result<Value, ApiError> {
         let patch = match (req.patch, req.patch_path) {
@@ -257,16 +238,13 @@ async fn no_such_route(uri: axum::http::Uri) -> ApiError {
     ApiError(StatusCode::NOT_FOUND, json!({ "error": format!("no such route {}: this daemon is kuma {}, older than the client if it should have it; restart it", uri.path(), crate::BUILD), "build": crate::BUILD }))
 }
 
-/// Make the project the document a script wrote (`plans.rs`): diffed against the live one
-/// under the edit lock, three-way against the plan last applied from that path, and applied
-/// as one edit.
+/// Make the project the document a script wrote (`plans.rs`).
 async fn apply_plan(State(st): S, Json(req): Json<crate::plans::PlanRequest>) -> ApiResult {
     let applied = blocking(move || crate::plans::apply(&st, &req)).await?.map_err(edit_or_bad_request)?;
     Ok(Json(serde_json::to_value(applied).map_err(|e| ApiError::new(StatusCode::INTERNAL_SERVER_ERROR, e))?))
 }
 
-/// The JSON Patch in the file at `path`, which must be inside the project: relative to it,
-/// or absolute and under it.
+/// The JSON Patch in the file at `path`, which must be inside the project.
 fn read_patch(st: &AppState, path: &str) -> anyhow::Result<json_patch::Patch> {
     use anyhow::Context;
     let file = jobs::resolve_in_project(st, path)?;
@@ -274,8 +252,7 @@ fn read_patch(st: &AppState, path: &str) -> anyhow::Result<json_patch::Patch> {
     serde_json::from_str(&text).with_context(|| format!("`{path}` is not a JSON Patch (an array of operations)"))
 }
 
-/// Who asks for an undo or redo (`ui`, `mcp`), for the history to name. Optional: the
-/// step is the same whoever asks, and an empty body is still an undo.
+/// Who asks for an undo or redo (`ui`, `mcp`), for the history to name.
 #[derive(Deserialize, Default)]
 struct StepBy {
     #[serde(default)]
@@ -299,9 +276,8 @@ struct Limit {
     limit: Option<usize>,
 }
 
-/// `body` as a JSON response, serialised now rather than once the handler has returned
-/// (which is when `Json` does it), so a list can be written straight from the lock it is
-/// read under instead of copied out first.
+/// `body` as a JSON response, serialised now rather than once the handler has returned (which is
+/// when `Json` does it).
 fn json_now(body: &impl Serialize) -> Result<Response, ApiError> {
     let bytes = serde_json::to_vec(body).map_err(|e| ApiError::new(StatusCode::INTERNAL_SERVER_ERROR, e))?;
     Ok(([(header::CONTENT_TYPE, "application/json")], bytes).into_response())
@@ -367,9 +343,8 @@ async fn tick_marker(State(st): S, Json(req): Json<TickMarker>) -> ApiResult {
     .await?
 }
 
-/// The document's issues, and what its overlay entries will not be drawn in (fonts that are
-/// not installed, characters no font of theirs sets): warnings no edit is refused for, but
-/// that a video should not be rendered with unread.
+/// The document's issues, and what its overlay entries will not be drawn in (fonts that are not
+/// installed, characters no font of theirs sets).
 async fn validate_project(State(st): S) -> ApiResult {
     let out = blocking(move || {
         let p = read(&st.project).clone();
@@ -379,9 +354,7 @@ async fn validate_project(State(st): S) -> ApiResult {
     Ok(Json(out))
 }
 
-/// Which sequence is open for editing. Session state: it is not in the document and does
-/// not survive a restart, which is exactly why it needs an endpoint of its own — what
-/// sequences exist, and how long each is, the client reads off the project it already has.
+/// Which sequence is open for editing.
 async fn get_sequence(State(st): S) -> Json<Value> {
     Json(json!({ "current": st.current_sequence() }))
 }
@@ -400,9 +373,8 @@ async fn open_sequence(State(st): S, Json(req): Json<OpenSequence>) -> ApiResult
     Ok(Json(json!({ "current": current, "preview_reloaded": reloaded })))
 }
 
-/// A project document a client holds — a script's own, of any version — in the form this
-/// daemon stores one, so it can be diffed against `GET /api/project` without the noise of
-/// defaults one side spells out. The body is answered as text, exactly as the file holds it.
+/// A project document a client holds — a script's own, of any version — in the form this daemon
+/// stores one.
 async fn canonical_project(body: String) -> Result<Response, ApiError> {
     let text = kuma_core::canonical(&body).map_err(ApiError::bad_request)?;
     Ok(([(header::CONTENT_TYPE, "application/json")], text).into_response())
@@ -419,8 +391,8 @@ fn libraries_answer(st: &AppState) -> Value {
 
 #[derive(Deserialize, Default)]
 struct LibrariesQuery {
-    /// Each library with what it holds (`libraries::contents`), for an agent deciding how
-    /// to use one.
+    /// Each library with what it holds (`libraries::contents`), for an agent deciding how to use
+    /// one.
     #[serde(default)]
     detail: bool,
 }
@@ -468,17 +440,13 @@ async fn rescan_libraries(State(st): S) -> ApiResult {
 /// A library folder of this project's, and who asks.
 #[derive(Deserialize)]
 struct LibraryPath {
-    /// A folder (relative to the project, or absolute); to remove, also the name the
-    /// project gives it.
+    /// A folder (relative to the project, or absolute).
     path: PathBuf,
     #[serde(default = "default_origin")]
     origin: String,
 }
 
-/// Name a library in this project, as one edit: its blueprints join the Blueprints panel,
-/// its `_vendor/` and fonts this project's overlays. Nothing is copied, and no other project
-/// sees it. Answers with the library and what it holds, and the revision (null when the
-/// project already named it).
+/// Name a library in this project, as one edit.
 async fn add_library(State(st): S, Json(req): Json<LibraryPath>) -> ApiResult {
     let out = blocking(move || -> anyhow::Result<Value> {
         let (dir, revision) = crate::libraries::add(&st, &crate::jobs::resolve_path(&st, &req.path), &req.origin)?;
@@ -491,8 +459,7 @@ async fn add_library(State(st): S, Json(req): Json<LibraryPath>) -> ApiResult {
     Ok(Json(out))
 }
 
-/// Stop naming a library in this project, as one edit. Its folder is left as it is, and so
-/// is every overlay the project already copied from it.
+/// Stop naming a library in this project, as one edit.
 async fn remove_library(State(st): S, Json(req): Json<LibraryPath>) -> ApiResult {
     let revision = blocking(move || crate::libraries::remove(&st, &req.path.to_string_lossy(), &req.origin)).await?.map_err(bad_request_err)?;
     Ok(Json(json!({ "revision": revision })))
@@ -516,8 +483,7 @@ struct CopyBlueprint {
     folder: Option<String>,
 }
 
-/// Copy a blueprint into the project, without an edit: the editor adds the entry in the
-/// same patch as the clip it drops.
+/// Copy a blueprint into the project, without an edit.
 async fn copy_blueprint(State(st): S, Path(id): Path<String>, body: Option<Json<CopyBlueprint>>) -> ApiResult {
     let folder = body.and_then(|b| b.0.folder);
     let overlay = blocking(move || crate::overlays::copy_blueprint(&st, &id, folder.as_deref())).await?.map_err(bad_request_err)?;
@@ -557,8 +523,7 @@ struct NewOverlay {
     description: String,
 }
 
-/// Scaffold `overlays/<id>/` and lint it. Not an edit: the folder reaches the bin when
-/// imported. A failed lint is reported beside the folder, which exists either way.
+/// Scaffold `overlays/<id>/` and lint it.
 async fn new_overlay(State(st): S, Json(req): Json<NewOverlay>) -> ApiResult {
     let dir = kuma_overlay::new_overlay(&st.config.overlays_dir(), &req.id, &req.name, &req.description).map_err(ApiError::bad_request)?;
     let overlay = format!("overlays/{}", req.id);
@@ -631,26 +596,24 @@ async fn fonts(State(st): S) -> ApiResult {
 
 #[derive(Deserialize)]
 struct AddFont {
-    /// A `.ttf`/`.otf`/`.woff`/`.woff2` file, or a `.ttc`/`.otc` collection, relative to the project or absolute.
+    /// A `.ttf`/`.otf`/`.woff`/`.woff2` file, or a `.ttc`/`.otc` collection, relative to the
+    /// project or absolute.
     path: PathBuf,
     /// Into the user library for every project, rather than this project's `fonts/`.
     #[serde(default)]
     shared: bool,
 }
 
-/// Copy a font file in. Not an edit — a font is a file beside the project, the way an
-/// overlay folder is — so nothing is undone and the bin is untouched.
+/// Copy a font file in.
 async fn add_font(State(st): S, Json(req): Json<AddFont>) -> ApiResult {
     let out = blocking(move || crate::fonts::add_font(&st, &req.path, req.shared)).await?.map_err(bad_request_err)?;
     Ok(Json(out))
 }
 
-/// Where fonts are served, `<route><slug>/<file>`: to the editor's font picker and to
-/// every overlay the preview renders.
+/// Where fonts are served, `<route><slug>/<file>`.
 const FONT_ROUTE: &str = "/fonts/";
 
-/// `@font-face` for every family, for the editor's own page: the picker shows each name
-/// in its face.
+/// `@font-face` for every family, for the editor's own page.
 async fn fonts_css(State(st): S) -> Result<Response, ApiError> {
     let css: String = blocking(move || st.baker.font_library().families().values().map(|f| f.css(FONT_ROUTE)).collect()).await?;
     Ok(([(header::CONTENT_TYPE, "text/css")], css).into_response())
@@ -661,14 +624,13 @@ async fn font_file(State(st): S, Path((slug, file)): Path<(String, String)>) -> 
     file_response(&path.ok_or(ApiError::not_found("no such font"))?)
 }
 
-/// Export presets, each with why this machine cannot render with it, if it cannot. Trying
-/// a hardware one takes a second, once per daemon, so it happens off the async threads.
+/// Export presets, each with why this machine cannot render with it, if it cannot.
 async fn presets() -> ApiResult {
     Ok(Json(json!(blocking(kuma_mlt::presets::offered).await?)))
 }
 
-/// Effect presets: `presets/*.json` from every library, then the project's own (wins on id),
-/// each with the `library` it comes from (absent for the project's).
+/// Effect presets: `presets/*.json` from every library, then the project's own (wins on id), each
+/// with the `library` it comes from (absent for the project's).
 async fn effect_presets(State(st): S) -> Json<Value> {
     let mut out: std::collections::BTreeMap<String, Value> = Default::default();
     let project = st.config.project_root().join("presets");
@@ -693,8 +655,8 @@ struct ThumbsReq {
     bins: Option<Vec<String>>,
 }
 
-/// Previews (a still and an animated WebP) for blueprints and overlay bin entries, as a
-/// background job: the ones named, or all of them.
+/// Previews (a still and an animated WebP) for blueprints and overlay bin entries, as a background
+/// job.
 async fn thumbs(State(st): S, Json(asked): Json<Asked<ThumbsReq>>) -> Json<Value> {
     let (by, req) = asked.split();
     let s2 = st.clone();
@@ -704,8 +666,7 @@ async fn thumbs(State(st): S, Json(asked): Json<Asked<ThumbsReq>>) -> Json<Value
         let wants = |list: &Option<Vec<String>>, id: &String| all || list.as_ref().is_some_and(|l| l.contains(id));
         let blueprints = read(&s2.blueprints).loaded.clone();
         let wanted: Vec<_> = blueprints.iter().filter(|(id, _)| wants(&req.blueprints, id)).collect();
-        // Every overlay bin entry too, rendered with its own vars: two entries of one
-        // folder look different in the browser because they *are* different.
+        // Every overlay bin entry too, rendered with its own vars.
         let entries: Vec<(String, String, serde_json::Map<String, Value>)> = read(&s2.project)
             .bin
             .iter()
@@ -718,8 +679,7 @@ async fn thumbs(State(st): S, Json(asked): Json<Asked<ThumbsReq>>) -> Json<Value
         let n = (wanted.len() + entries.len()).max(1);
         let mut done = Vec::new();
         let empty = serde_json::Map::new();
-        // A still and a moving preview of the same thing: the still is the poster the
-        // browser falls back to, the WebP is what an overlay actually is.
+        // A still and a moving preview of the same thing.
         for (i, (id, (dir, manifest))) in wanted.iter().enumerate() {
             progress(((i * 100) / n) as u8, &format!("thumbnail {id}"));
             let out = dir.join("thumb.png");
@@ -735,8 +695,8 @@ async fn thumbs(State(st): S, Json(asked): Json<Asked<ThumbsReq>>) -> Json<Value
             let out = bin_asset_path(&s2, id, "png");
             s2.baker.thumbnail(&r.dir, &r.manifest, vars, &out).map_err(|e| anyhow::anyhow!("{id}: {e}"))?;
             let motion = bin_asset_path(&s2, id, "webp");
-            // A preview is a nicety: an overlay whose still baked and whose animation does
-            // not encode (no libwebp in this ffmpeg) must not fail the whole job.
+            // A preview is a nicety: an overlay whose still baked and whose animation does not
+            // encode (no libwebp in this ffmpeg) must not fail the whole job.
             let preview = s2.baker.preview(&r.dir, &r.manifest, vars, &motion);
             done.push(json!({ "bin": id, "thumb": out, "preview": preview.as_ref().ok().map(|_| motion), "preview_error": preview.err().map(|e| e.to_string()) }));
         }
@@ -751,9 +711,8 @@ fn bin_asset_path(st: &AppState, bin_id: &str, ext: &str) -> PathBuf {
     st.config.thumb_path(bin_id, ext)
 }
 
-/// A bin entry's still (`thumb.png`) or moving preview (`preview.webp`), both generated by
-/// the `thumbs` job. 404 until then — which is what makes the still a fallback for the
-/// preview rather than a second thing to keep in step.
+/// A bin entry's still (`thumb.png`) or moving preview (`preview.webp`), both generated by the
+/// `thumbs` job.
 async fn bin_asset(State(st): S, Path((id, file)): Path<(String, String)>) -> Result<Response, ApiError> {
     if !kuma_core::is_valid_id(&id) {
         return Err(ApiError::bad_request("bad bin id"));
@@ -769,14 +728,7 @@ async fn bin_asset(State(st): S, Path((id, file)): Path<(String, String)>) -> Re
     file_response(&bin_asset_path(&st, &id, ext))
 }
 
-/// A media entry's file, for the editor's viewer to play: a `<video>` or `<audio>` asks for
-/// it in ranges to seek, and `ServeFile` answers those. The proxy when the entry has one,
-/// as the preview compile takes it — the viewer is a preview, and a proxy is usually made
-/// because the source is too heavy (or too exotic) to scrub. Looking, not editing.
-///
-/// Only a file named like media is served. An entry's path may be absolute and anywhere,
-/// and an edit can set it, so without that this route would hand back the bytes of any
-/// file the daemon's user can read; probing such a path never returned its contents.
+/// A media entry's file, for the editor's viewer to play.
 async fn media_source(State(st): S, Path(id): Path<String>, req: axum::extract::Request) -> Result<Response, ApiError> {
     let path = match read(&st.project).bin.get(&id) {
         Some(kuma_core::BinItem { source: BinSource::File { path, proxy, .. }, .. }) => proxy.clone().unwrap_or_else(|| path.clone()),
@@ -786,8 +738,8 @@ async fn media_source(State(st): S, Path(id): Path<String>, req: axum::extract::
     if !kuma_overlay::media::is_media_name(&file) {
         return Err(ApiError::new(StatusCode::FORBIDDEN, format!("{path} is not named like a media file")));
     }
-    // `ServeFile` answers a missing file with an empty 404, which the viewer would read as
-    // a daemon too old to have this route; say which file it is.
+    // `ServeFile` answers a missing file with an empty 404, which the viewer would read as a daemon
+    // too old to have this route.
     if !file.is_file() {
         return Err(ApiError::not_found(format!("{path} is not on disk")));
     }
@@ -795,15 +747,11 @@ async fn media_source(State(st): S, Path(id): Path<String>, req: axum::extract::
     Ok(resp.map(axum::body::Body::new))
 }
 
-/// One media view generated at a time: a timeline full of new clips asks for all of theirs
-/// at once, and ffmpeg per clip in parallel only makes every one of them late.
+/// One media view generated at a time: a timeline full of new clips asks for all of theirs at once.
 static MEDIA_VIEWS: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 /// What the timeline draws on a media entry's clips, made on first request and kept in
-/// `.kuma/thumbs/` beside the overlay stills (so a prune drops them with the entry):
-/// `peaks.json`, its waveform, and `strip.json`, the index of its filmstrip `strip.jpg`.
-/// Each names the file it was made from, so a relinked entry is made again. Looking, not
-/// editing: nothing here touches the document.
+/// `.kuma/thumbs/` beside the overlay stills (so a prune drops them with the entry).
 async fn media_view(st: Arc<AppState>, id: String, file: String) -> Result<Response, ApiError> {
     let (path, kind, meta) = match read(&st.project).bin.get(&id) {
         Some(kuma_core::BinItem { source: BinSource::File { path, kind, .. }, meta, .. }) => (path.clone(), *kind, meta.clone().unwrap_or_default()),
@@ -893,10 +841,7 @@ struct AddMedia {
     origin: String,
 }
 
-/// Probe media and add it to the bin, in one edit: a file, a list of them, or the media
-/// files of a folder. Ids are minted from the file names unless `id` names the one entry.
-/// `id` is the new entry's when exactly one was added, as it always was for one file; `ids`
-/// lists every one, and `skipped` what a folder held that is not media, with why.
+/// Probe media and add it to the bin, in one edit.
 async fn add_media(State(st): S, Json(req): Json<AddMedia>) -> ApiResult {
     let paths: Vec<PathBuf> = req.path.into_iter().chain(req.paths).collect();
     let how = crate::media::AddHow { id: req.id, parent: req.parent, recursive: req.recursive, files_only: req.files_only };
@@ -916,16 +861,13 @@ struct Reprobe {
     origin: String,
 }
 
-/// Probe file entries again and write what changed, as one undoable edit: for a file
-/// replaced on disk. Says per entry what changed, from what to what.
+/// Probe file entries again and write what changed, as one undoable edit.
 async fn reprobe_media(State(st): S, Json(req): Json<Reprobe>) -> ApiResult {
     let v = blocking(move || crate::media::reprobe(&st, req.bins.as_deref(), req.base_revision, &req.origin)).await?.map_err(edit_or_bad_request)?;
     Ok(Json(json!(v)))
 }
 
-/// Speech to text on a media entry, as a job: whisper takes seconds to minutes, and runs one at
-/// a time, so a job waits `queued` for the ones asked for earlier. The result names the new
-/// `subtitles` bin entry.
+/// Speech to text on a media entry, as a job.
 async fn transcribe(State(st): S, Json(asked): Json<Asked<TranscribeRequest>>) -> Json<Value> {
     // The job's origin is its edit's too.
     let (by, origin, mut req) = asked.split_with_origin();
@@ -943,8 +885,7 @@ async fn target(st: &Arc<AppState>, req: &RenderRequest) -> Result<(String, &'st
     blocking(move || jobs::render_target(&st, &req)).await?.map_err(ApiError::bad_request)
 }
 
-/// Queue a render. Sequence and output are settled now, so the queue shows what will be
-/// written whatever is opened meanwhile, and a bad preset is refused here.
+/// Queue a render.
 async fn render(State(st): S, Json(asked): Json<Asked<RenderRequest>>) -> ApiResult {
     let (by, mut req) = asked.split();
     let (sequence, preset, output) = target(&st, &req).await?;
@@ -959,9 +900,8 @@ async fn render(State(st): S, Json(asked): Json<Asked<RenderRequest>>) -> ApiRes
     Ok(Json(json!({ "job": id })))
 }
 
-/// Where a render would write and what it would replace — a file there, or unfinished
-/// renders to the same path — so a client can warn first; and how many frames it would
-/// build at once, which is this machine's to say. Reads only.
+/// Where a render would write and what it would replace — a file there, or unfinished renders to
+/// the same path — so a client can warn first.
 async fn render_target(State(st): S, Query(req): Query<RenderRequest>) -> ApiResult {
     let (sequence, preset, output) = target(&st, &req).await?;
     let threads = req.threads.unwrap_or_else(kuma_mlt::melt::render_threads);
@@ -996,8 +936,7 @@ async fn sample(State(st): S, Json(req): Json<SampleRequest>) -> ApiResult {
     Ok(Json(blocking(move || jobs::sample(&st, &req, &|_, _| {}, None)).await??))
 }
 
-/// The same sample as a job, for a caller that must not block on the bakes it needs:
-/// progress names the overlay baking, and the result is what `/api/sample` answers.
+/// The same sample as a job, for a caller that must not block on the bakes it needs.
 async fn sample_job(State(st): S, Json(asked): Json<Asked<SampleRequest>>) -> Json<Value> {
     let (by, req) = asked.split();
     let s2 = st.clone();
@@ -1011,8 +950,7 @@ async fn sample_job(State(st): S, Json(asked): Json<Asked<SampleRequest>>) -> Js
     Json(json!({ "job": id }))
 }
 
-/// How loud a sequence is, as a cancellable job: it renders the sound, which takes a while
-/// for a long video. The result is `jobs::measure_audio`'s.
+/// How loud a sequence is, as a cancellable job.
 async fn measure_audio(State(st): S, Json(asked): Json<Asked<MeasureRequest>>) -> Json<Value> {
     let (by, req) = asked.split();
     let s2 = st.clone();
@@ -1020,8 +958,7 @@ async fn measure_audio(State(st): S, Json(asked): Json<Asked<MeasureRequest>>) -
     Json(json!({ "job": jobs::spawn_cancellable(st, "measure", params, by, move |progress, cancel| jobs::measure_audio(&s2, &req, progress, cancel)) }))
 }
 
-/// Line mic recordings up with their camera clips, as a cancellable job: it decodes both
-/// sounds of every pair. Ends in one edit unless `dry_run`; the result is `sound::sync`'s.
+/// Line mic recordings up with their camera clips, as a cancellable job.
 async fn sync_audio(State(st): S, Json(asked): Json<Asked<crate::sound::SyncRequest>>) -> Json<Value> {
     let (by, origin, mut req) = asked.split_with_origin();
     req.origin = origin;
@@ -1030,8 +967,7 @@ async fn sync_audio(State(st): S, Json(asked): Json<Asked<crate::sound::SyncRequ
     Json(json!({ "job": jobs::spawn_cancellable(st, "sync-audio", params, by, move |progress, cancel| crate::sound::sync(&s2, &req, progress, cancel)) }))
 }
 
-/// Bring an entry to a loudness by its `volume`, as a cancellable job: it renders the
-/// entry's sound a few times. Ends in one edit; the result is `sound::normalize`'s.
+/// Bring an entry to a loudness by its `volume`, as a cancellable job.
 async fn normalize_audio(State(st): S, Json(asked): Json<Asked<crate::sound::NormalizeRequest>>) -> Json<Value> {
     let (by, origin, mut req) = asked.split_with_origin();
     req.origin = origin;
@@ -1040,9 +976,7 @@ async fn normalize_audio(State(st): S, Json(asked): Json<Asked<crate::sound::Nor
     Json(json!({ "job": jobs::spawn_cancellable(st, "normalize-audio", params, by, move |progress, cancel| crate::sound::normalize(&s2, &req, progress, cancel)) }))
 }
 
-/// How loud one source is and where it is quiet, as a cancellable job: ffmpeg decodes the
-/// whole stretch, which takes a while for a long recording. The result is
-/// `jobs::measure_media`'s.
+/// How loud one source is and where it is quiet, as a cancellable job.
 async fn measure_media(State(st): S, Json(asked): Json<Asked<MediaMeasureRequest>>) -> Json<Value> {
     let (by, req) = asked.split();
     let s2 = st.clone();
@@ -1077,8 +1011,7 @@ struct SnapshotQuery {
 
 /// One composited frame as PNG (melt), the pre-engine preview fallback.
 async fn snapshot(State(st): S, Query(q): Query<SnapshotQuery>) -> Result<Response, ApiError> {
-    // Same overlay scope as the engine preview this stands in for: nested sequences baked
-    // in, the open sequence's own left to the live DOM the UI draws on top.
+    // Same overlay scope as the engine preview this stands in for.
     let req = SampleRequest { t0: q.t, width: q.width, overlays: jobs::OverlayScope::Nested, sequence: Some(st.current_sequence()), ..Default::default() };
     let samples = blocking(move || jobs::sample_frames(&st, &req, &|_, _| {}, None)).await??;
     let bytes = std::fs::read(&samples[0].path).map_err(|e| anyhow::anyhow!(e))?;
@@ -1116,15 +1049,13 @@ async fn job_cancel(State(st): S, Path(id): Path<u64>) -> ApiResult {
 
 // ---------- exports (text published beside a render) ----------
 
-/// A sequence's subtitles as SRT, in its own seconds — the master's unless `sequence`
-/// names another — returned as `srt`, or written (`write`, `output`) and the path returned.
-/// Reads the document and nothing else, and takes milliseconds, so it is not a job.
+/// A sequence's subtitles as SRT, in its own seconds — the master's unless `sequence` names another
+/// — returned as `srt`, or written (`write`, `output`) and the path returned.
 async fn export_subtitles(State(st): S, Json(req): Json<crate::export::SubtitlesRequest>) -> ApiResult {
     Ok(Json(blocking(move || crate::export::subtitles(&st, &req)).await?.map_err(ApiError::bad_request)?))
 }
 
-/// A sequence's chapters as YouTube description timestamps (`text`), or written to a file;
-/// `warnings` say what would keep YouTube from reading them as chapters.
+/// A sequence's chapters as YouTube description timestamps (`text`), or written to a file.
 async fn export_chapters(State(st): S, Json(req): Json<crate::export::ChaptersRequest>) -> ApiResult {
     Ok(Json(blocking(move || crate::export::chapters(&st, &req)).await?.map_err(ApiError::bad_request)?))
 }
@@ -1141,8 +1072,7 @@ async fn events_ws(State(st): S, ws: WebSocketUpgrade) -> Response {
                     Ok(ev) => {
                         if socket.send(Message::Text(serde_json::to_string(&ev).unwrap().into())).await.is_err() { break; }
                     }
-                    // Events were dropped, and a client appends history
-                    // from them: close, and it reconnects and reloads everything.
+                    // Events were dropped, and a client appends history from them.
                     Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {
                         let _ = socket.send(Message::Close(None)).await;
                         break;
@@ -1158,11 +1088,8 @@ async fn events_ws(State(st): S, ws: WebSocketUpgrade) -> Response {
     })
 }
 
-/// Preview transport: text commands in (`seek <secs>`, `play`, `pause`, `reload`,
-/// `scale <f>`), JSON status lines and binary JPEG frames out (8-byte little-endian frame
-/// index, then the JPEG). What became of a `play` is said: `playing`, `waiting` (with why)
-/// or `refused` (with why); `engine` is any other engine error. The socket closes when its
-/// engine exits; the client reconnects.
+/// Preview transport: text commands in (`seek <secs>`, `play`, `pause`, `reload`, `scale <f>`),
+/// JSON status lines and binary JPEG frames out (8-byte little-endian frame index, then the JPEG).
 async fn preview_ws(State(st): S, ws: WebSocketUpgrade) -> Response {
     ws.on_upgrade(move |mut socket| async move {
         async fn say(socket: &mut WebSocket, v: Value) -> bool {
@@ -1177,8 +1104,7 @@ async fn preview_ws(State(st): S, ws: WebSocketUpgrade) -> Response {
         };
         let mut events = engine.events.subscribe();
         say(&mut socket, json!({ "ready": true, "scale": *lock(&st.preview.scale) })).await;
-        // A compile error is reported and the socket stays; a transport error means the
-        // engine is gone and the socket goes with it.
+        // A compile error is reported and the socket stays.
         macro_rules! reload_or_break {
             () => {
                 if let Err(e) = preview::reload(&st).await {
@@ -1268,13 +1194,7 @@ fn clip_overlay<'a>(project: &'a Project, clip: &str) -> Result<(&'a kuma_core::
     }
 }
 
-/// Serve an overlay with kuma's contract injected and the hyperframes runtime preloaded,
-/// so the UI can drive it with `seek(t)`.
-///
-/// There are two ways in because an overlay is addressable twice over, exactly as the bin
-/// splits it: a **clip** is a placement and is what decides how long the thing runs, while
-/// the **entry** is what is shown and exists before anything places it — which is what the
-/// overlay workbench iterates on. Both end in the same contract.
+/// Serve an overlay with kuma's contract injected and the hyperframes runtime preloaded.
 async fn overlay_preview(State(st): S, Path(clip): Path<String>) -> Result<Response, ApiError> {
     let project = read(&st.project).clone();
     // The bin entry decides the overlay and its vars; the clip decides how long it runs.
@@ -1288,22 +1208,17 @@ async fn overlay_preview(State(st): S, Path(clip): Path<String>) -> Result<Respo
 
 #[derive(Deserialize)]
 struct EntryPreview {
-    /// How long to render the entry for. An entry has no length of its own — a clip is
-    /// what gives it one — so the workbench says which length it is looking at, and
-    /// without one the overlay's own default applies.
+    /// How long to render the entry for.
     #[serde(default)]
     duration: Option<f64>,
-    /// The frame to render into, when it is not the project's. An overlay is required to
-    /// look right at 1920×1080 and 1080×1920 alike, so the workbench can ask for a frame
-    /// the project is not in — which changes nothing about the project.
+    /// The frame to render into, when it is not the project's.
     #[serde(default)]
     width: Option<u32>,
     #[serde(default)]
     height: Option<u32>,
 }
 
-/// An overlay **bin entry**, previewed with no placement: the workbench edits what an
-/// entry is, and that is editable before any clip plays it.
+/// An overlay **bin entry**, previewed with no placement.
 async fn overlay_entry(State(st): S, Path(id): Path<String>, Query(q): Query<EntryPreview>) -> Result<Response, ApiError> {
     let project = read(&st.project).clone();
     let view = jobs::entry_view(&st, &project, &id, q.duration, q.width, q.height)?;
@@ -1314,9 +1229,7 @@ async fn overlay_entry(State(st): S, Path(id): Path<String>, Query(q): Query<Ent
 
 
 
-/// The overlay's markup with kuma's contract injected — the one place the live preview's
-/// document is built, whichever of the two routes above asked for it. Blocking: it reads
-/// the overlay and resolves fonts.
+/// The overlay's markup with kuma's contract injected.
 #[allow(clippy::too_many_arguments)]
 fn overlay_document(
     st: &AppState,

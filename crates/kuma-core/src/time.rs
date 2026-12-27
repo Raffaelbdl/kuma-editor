@@ -76,8 +76,7 @@ impl Fps {
         Fps::new((n * 1000.0).round() as u32, 1000)
     }
 
-    /// Parse `num/den`, as ffprobe and the CLI spell a rate. `None` for anything else,
-    /// including a zero on either side (ffprobe's `0/0` for "unknown").
+    /// Parse `num/den`, as ffprobe and the CLI spell a rate.
     pub fn parse_ratio(s: &str) -> Option<Self> {
         let (n, d) = s.split_once('/')?;
         let f = Fps::new(n.trim().parse().ok()?, d.trim().parse().ok()?);
@@ -93,8 +92,8 @@ impl Fps {
         (secs * self.num as f64 / self.den as f64).round() as i64
     }
 
-    /// Frame span for a `[start, end)` range in seconds, as MLT expects it:
-    /// `in` inclusive, `out` inclusive, `len = out - in + 1`. Never shorter than 1 frame.
+    /// Frame span for a `[start, end)` range in seconds, as MLT expects it: `in` inclusive, `out`
+    /// inclusive, `len = out - in + 1`. Never shorter than 1 frame.
     pub fn clip_frames(&self, start: f64, end: f64) -> ClipFrames {
         let in_ = self.frame(start);
         let out = (self.frame(end) - 1).max(in_);
@@ -186,8 +185,7 @@ mod tests {
     #[test]
     fn ntsc_does_not_drift() {
         let fps = Fps::new(30000, 1001);
-        // 10 minutes at 29.97 is 17982.017 frames → 17982; an integer 29.97 would give 17982
-        // here too but drift by a frame every ~33 s in accumulated clip math.
+        // 10 minutes at 29.97 is 17982.017 frames → 17982.
         assert_eq!(fps.frame(600.0), 17982);
         // Accumulating 1000 one-second clips must equal one 1000-second clip.
         let per_clip: i64 = (0..1000).map(|i| fps.clip_frames(i as f64, i as f64 + 1.0).len()).sum();

@@ -1,9 +1,6 @@
 // `h` — the history: one undo stack, shared by you and the agent, newest first. ⟲ makes the
-// document what it was at that revision, as one more edit (so it can be undone too).
-// Refused patches are listed, greyed: an agent's stale patch is part of what happened.
-//
-// It is the daemon's history (`/api/history`), never a model kept here: the client only
-// draws it.
+// document what it was at that revision. It is the daemon's history (`/api/history`), never a model
+// kept here: the client only draws it.
 
 import { api } from "../api";
 import { clock, who } from "../authors";
@@ -28,8 +25,7 @@ export function historyPanel(): { body: HTMLElement; tools: HTMLElement } {
   const list = el("div", "hist-list");
   body.append(filters, list);
 
-  // A step's row is kept for as long as the step is (the history only grows at the front),
-  // and made again only when it becomes, or stops being, the one that is now.
+  // A step's row is kept for as long as the step is (the history only grows at the front).
   const made = new WeakMap<HistoryEntry, { row: HTMLElement; now: boolean }>();
   const draw = () => {
     for (const c of chips) c.classList.toggle("on", c.dataset.f === filter);
@@ -92,10 +88,8 @@ function shortError(h: HistoryEntry): string {
   return e.length > 60 ? `${e.slice(0, 57)}…` : e || "refused";
 }
 
-/** The bottom of the inspector: the steps that touched these clips or entries, newest
- *  first, saying what each changed of *them* and who made it. Fields are not coloured when
- *  they change; this is where that is said. It follows the history itself, so a step does
- *  not rebuild the inspector round it; `off` stops it. */
+/** The bottom of the inspector: the steps that touched these clips or entries, newest first,
+ *  saying what each changed of *them* and who made it. */
 export function historyFor(ids: string[], label: string): { box: HTMLElement; off: () => void } {
   const want = new Set(ids);
   const box = el("div", "insp-history");

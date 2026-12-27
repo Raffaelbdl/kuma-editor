@@ -1,7 +1,4 @@
-// Finding the two paths the shell cannot work without: the `kuma` binary it runs as a
-// daemon, and the repository root that binary needs for `ui/dist`, `engine/build` and
-// `node_modules/hyperframes`. Both follow the rules `kuma` itself documents, so the app
-// and a hand-run `kuma serve` resolve the same things.
+// Finding the two paths the shell cannot work without.
 
 import { execFileSync } from "node:child_process";
 import fs from "node:fs";
@@ -42,16 +39,15 @@ const isFile = (p: string) => {
   }
 };
 
-/** The repository root, by the daemon's own rule: `KUMA_REPO`, else the nearest ancestor
- *  holding `node_modules/hyperframes`. `appDir` is `<repo>/app` in a checkout. */
+/** The repository root, by the daemon's own rule. */
 export function findRepo(appDir: string): string | null {
   const env = process.env.KUMA_REPO;
   if (env && isDir(env)) return path.resolve(env);
   return ancestor(appDir, (d) => isDir(path.join(d, "node_modules", "hyperframes")));
 }
 
-/** The `kuma` binary: `KUMA_BIN`, else the checkout's build (release before debug, so a
- *  stale debug build never shadows a fresh release), else PATH. */
+/** The `kuma` binary: `KUMA_BIN`, else the checkout's build (release before debug, so a stale
+ *  debug build never shadows a fresh release), else PATH. */
 export function findBin(repo: string | null): string | null {
   const env = process.env.KUMA_BIN;
   if (env && isFile(env)) return path.resolve(env);
@@ -99,10 +95,7 @@ export function resolveKuma(appDir: string): Kuma {
   return { bin, repo, version };
 }
 
-/** Whether the binary predates the checkout. `build.rs` stamps the commit into
- *  `--version` for exactly this, and a binary older than the bin refactor writes projects
- *  nothing here can open. Only a strict ancestor counts, so another branch, a non-git
- *  install or a newer commit stays quiet rather than crying wolf. */
+/** Whether the binary predates the checkout. */
 function staleBinary(repo: string, version: string): string | null {
   const stamped = /\(([0-9a-f]{7,40})\)/.exec(version)?.[1];
   if (!stamped) return null;
@@ -113,8 +106,8 @@ function staleBinary(repo: string, version: string): string | null {
       return null;
     }
   };
-  // Exits 0 only when `stamped` is a commit this repo has and HEAD can reach, which also
-  // covers "not a git checkout" and "commit we have never heard of".
+  // Exits 0 only when `stamped` is a commit this repo has and HEAD can reach, which also covers
+  // "not a git checkout" and "commit we have never heard of".
   try {
     execFileSync("git", ["merge-base", "--is-ancestor", stamped, "HEAD"], { cwd: repo, timeout: 5_000, stdio: "ignore" });
   } catch {
@@ -131,15 +124,7 @@ function userLibraryDir(): string | null {
   return base ? path.join(base, "kuma") : null;
 }
 
-/**
- * The checkout's starter library a daemon falls back on, or null when it reads the user's.
- *
- * With no library installed a daemon would load zero blueprints, and an overlay would
- * render without `_vendor/kuma.css` — blank, which reads as a broken overlay. So until the
- * user library has blueprints, and when `KUMA_LIBRARY` is unset, the daemon reads the
- * checkout's (`library_dirs` in `crates/kuma-daemon/src/state.rs`). This is the same rule,
- * so the launcher can say so.
- */
+/** The checkout's starter library a daemon falls back on, or null when it reads the user's. */
 export function libraryFallback(repo: string): string | null {
   if (process.env.KUMA_LIBRARY) return null;
   const user = userLibraryDir();
@@ -171,14 +156,7 @@ function newestMtime(root: string, depth = 6): number {
   return newest;
 }
 
-/**
- * Whether `ui/dist` predates the sources it is built from.
- *
- * The daemon serves `ui/dist` and it is not in git, so pulling a branch updates `ui/src`
- * and leaves the build behind. The editor window then loads an old bundle against a new
- * project and fails on the document's shape — which looks like a broken project, not a
- * missing build step. mtimes are enough: a checkout touches the files it updates.
- */
+/** Whether `ui/dist` predates the sources it is built from. */
 export function uiBuildProblem(repo: string): string | null {
   const dist = newestMtime(path.join(repo, "ui", "dist"));
   if (!dist) return "ui/dist is missing — run `npm run build` in ui/";

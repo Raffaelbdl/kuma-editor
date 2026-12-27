@@ -1,19 +1,8 @@
 //! A new overlay that already obeys the contract.
-//!
-//! Authoring one from the prose costs an agent minutes and still gets the two easy things
-//! wrong — the timeline registration and the root's timing attributes — which a bake only
-//! reports 45 seconds later. Starting from a skeleton that bakes, and editing it, is the
-//! cheaper loop and the one the contract was written for: the shape is here, the design is
-//! the author's.
-//!
-//! What it writes is deliberately small and deliberately complete: one timed child, two
-//! vars of different types, an entrance, an exit anchored to the clip's real length, and
-//! sizing in `--u` so it survives both orientations. It lints clean, which a test pins.
 
 use std::path::{Path, PathBuf};
 
 /// Write `<dir>/<id>/`: `dir` is a project's `overlays/`, or a library's `blueprints/`.
-/// Refuses to overwrite: an overlay being edited is somebody's work.
 pub fn new_overlay(dir: &Path, id: &str, name: &str, description: &str) -> Result<PathBuf, String> {
     if !kuma_core::is_valid_id(id) {
         return Err(format!("`{id}` must match [A-Za-z_][A-Za-z0-9_-]*: it is the folder name and a URL segment"));
@@ -53,10 +42,7 @@ fn manifest(name: &str, description: &str) -> String {
     format!("{}\n", serde_json::to_string_pretty(&m).unwrap())
 }
 
-/// The skeleton. Every line of it is contract: the root's `data-*` (rewritten to the
-/// clip's real length before the renderer sees the file), `--u` and fractional positions
-/// so it works in both orientations, the standalone defaults repeated in `kumaTemplate`,
-/// and an exit anchored to `duration` rather than to a number.
+/// The skeleton.
 const INDEX: &str = r##"<!doctype html>
 <html lang="en">
   <head>

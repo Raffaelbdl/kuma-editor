@@ -1,6 +1,4 @@
-//! MCP tools. Each tool is a thin call into the daemon API; the interesting one is
-//! `sample_frames`, which returns rendered frames as image content so the agent can look
-//! at the actual composite.
+//! MCP tools.
 
 use std::time::{Duration, Instant};
 
@@ -910,8 +908,7 @@ impl KumaServer {
         let id = match p.job {
             Some(id) => id,
             None => {
-                // Several entries are compared on one sheet unless asked otherwise: one image,
-                // where each frame alone would be up to 32.
+                // Several entries are compared on one sheet unless asked otherwise.
                 let tile = p.tile.unwrap_or(p.entries.as_ref().is_some_and(|e| e.len() > 1));
                 let body = json!({
                     "t0": p.t0, "t1": p.t1, "count": p.count, "times": p.times, "tile": tile, "columns": p.columns,

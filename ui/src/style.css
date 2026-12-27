@@ -1,22 +1,15 @@
-/* The palette lives in `themes.css`: everything below names a token and never a colour.
-   `@import` has to come first in the file. */
+/* The palette lives in `themes.css`: everything below names a token and never a colour. */
 @import "./themes.css";
 @import "./fonts.css";
 @import "./chrome.css";
 
-/* Dark built-in controls — select popups, checkboxes, spinners.
-   **Not on :root.** A dark root makes every overlay iframe composite against an opaque
-   backdrop instead of staying transparent: Chromium will not let a light-scheme document
-   (which a template is, having no `color-scheme` of its own) show through a dark-scheme
-   embedder, so the preview paints the template's white canvas over the video. Scoped to
-   the controls that need it, the stage keeps compositing as it did. */
+/* Dark built-in controls — select popups, checkboxes, spinners. */
 button, input, select, textarea, option { color-scheme: dark; }
 
 button, input, select, textarea { font: inherit; color: inherit; }
 button { background: var(--bg-0); border: 1px solid var(--line); border-radius: 0; padding: 3px 9px; cursor: pointer; }
 button:hover { border-color: var(--fg-2); }
-/* A button whose whole label is an icon: no text to lay out, so the box is the icon plus
-   the padding that makes it the height of the buttons beside it (13px/1.4 text). */
+/* A button whose whole label is an icon: no text to lay out. */
 button.icon { padding: 5px 8px; line-height: 0; }
 button.reload.busy svg { animation: spin 0.9s linear infinite; }
 /* Play pressed and no frame back yet: the button shows it was heard (`Preview.play`). */
@@ -42,14 +35,12 @@ textarea { font-family: var(--mono); font-size: 12px; min-height: 80px; resize: 
 /* A section label: the pixel face, small and lower case, as every label in the design is. */
 h3 { margin: 14px 0 6px; font: 400 10px/1.3 var(--label); text-transform: lowercase; color: var(--fg-2); }
 
-/* ---- the window --------------------------------------------------------------------
-   Top to bottom: the top bar, the rail beside the dock (the panels round the frame), the
-   status line. */
+/* ---- the window -------------------------------------------------------------------- */
 /* The heights are `chrome.css`'s; the title bar is the desktop shell's (below). */
 body.has-titlebar { --titlebar-h: 32px; }
 #app { position: relative; overflow: hidden; }
-/* The desktop shell's windows are frameless, so the page draws the title bar and the
-   grid gains a row for it. A browser never sets this class and keeps the old layout. */
+/* The desktop shell's windows are frameless. A browser never sets this class and keeps the old
+   layout. */
 body.has-titlebar #app { grid-template-rows: var(--titlebar-h) var(--topbar-h) minmax(0, 1fr) var(--status-h); }
 
 #titlebar { display: none; }
@@ -108,9 +99,7 @@ body.has-titlebar #titlebar {
 /* ---- rail, side slot, centre, inspector slot */
 #main { display: grid; grid-template-columns: 44px minmax(0, 1fr); min-height: 0; position: relative; }
 
-/* ---- the dock (`dock.ts`, drawn by `panelhost.ts`): splits of tab groups round the frame.
-   Every child of a split but one has its size in pixels (set inline); the fill takes the
-   rest. */
+/* ---- the dock (`dock.ts`, drawn by `panelhost.ts`): splits of tab groups round the frame. */
 #dock { display: flex; min-width: 0; min-height: 0; overflow: hidden; background: var(--bg-0); }
 #dock > * { flex: 1 1 0; }
 .dock-split { display: flex; min-width: 0; min-height: 0; overflow: hidden; }
@@ -131,10 +120,9 @@ body.has-titlebar #titlebar {
 .dock-group { display: flex; flex-direction: column; overflow: hidden; background: var(--bg-0); }
 .dock-group[hidden] { display: none; }
 .dock-group.flash { box-shadow: inset 0 0 0 1px var(--accent); }
-/* A group's head is its tabs — the letter, and the title of the one in front — then the
-   front panel's note and tools. The head's empty part, like a tab, is what you drag. */
-/* It wraps rather than clipping: a tab out of sight is a panel nobody finds, so in a narrow
-   group the tools go under the tabs. */
+/* A group's head is its tabs — the letter, and the title of the one in front — then the front
+   panel's note and tools. */
+/* It wraps rather than clipping: a tab out of sight is a panel nobody finds. */
 .dock-head { flex: none; display: flex; flex-wrap: wrap; align-items: center; gap: 0 6px; min-height: 30px; padding: 4px 8px 4px 6px; background: var(--bg-bar); border-bottom: 1px solid var(--line-2); cursor: grab; user-select: none; min-width: 0; }
 .dock-head .spacer { flex: 1; align-self: stretch; }
 .dock-tabs { display: flex; flex-wrap: wrap; gap: 3px; min-width: 0; }
@@ -214,8 +202,7 @@ body.has-titlebar #titlebar {
 #workbench, #viewer { grid-template-rows: auto minmax(0, 1fr) auto auto; background: var(--bg-2); }
 #workbench:not([hidden]), #viewer:not([hidden]) { display: grid; }
 .wb-foot[hidden] { display: none; }
-/* Wrapping rather than clipping: the centre column is as narrow as the window makes it,
-   and a control that has slid out of view is a control nobody finds. */
+/* Wrapping rather than clipping: the centre column is as narrow as the window makes it. */
 .wb-head, .wb-foot { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 6px 10px; }
 .wb-head { border-bottom: 1px solid var(--line); }
 .wb-foot { border-top: 1px solid var(--line); }
@@ -229,8 +216,7 @@ body.has-titlebar #titlebar {
 .wb-stage-host { position: relative; display: grid; place-items: center; overflow: hidden; background: var(--bg-0); }
 .wb-stage { position: relative; overflow: hidden; box-shadow: 0 0 0 1px var(--line); }
 .wb-backdrop { position: absolute; inset: 0; }
-/* Alpha reads as a checkerboard, as it does everywhere else: what the overlay does not
-   cover is what a video would show through. */
+/* Alpha reads as a checkerboard, as it does everywhere else. */
 .wb-backdrop.alpha, .vw-picture.image {
   background-color: var(--check-a);
   background-image: conic-gradient(var(--check-b) 25%, var(--check-a) 0 50%, var(--check-b) 0 75%, var(--check-a) 0);
@@ -240,8 +226,7 @@ body.has-titlebar #titlebar {
 .wb-backdrop.light { background: #fff; }
 .wb-frame { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; }
 .wb-holder { position: absolute; left: 0; top: 0; transform-origin: 0 0; }
-/* The viewer's picture fits the stage and keeps its shape; a still's transparency reads as
-   the checkerboard, as an overlay's does (the rule above). */
+/* The viewer's picture fits the stage and keeps its shape. */
 .vw-stage { padding: 12px; }
 .vw-picture { max-width: 100%; max-height: 100%; min-width: 0; min-height: 0; display: block; }
 audio.vw-picture { display: none; }
@@ -253,16 +238,11 @@ audio.vw-picture { display: none; }
 .stage canvas { position: absolute; inset: 0; width: 100%; height: 100%; }
 .stage .overlay-layer { position: absolute; left: 0; top: 0; overflow: hidden; pointer-events: none; transform-origin: 0 0; }
 .stage .ov { position: absolute; left: 0; top: 0; }
-/* `color-scheme: normal` is load-bearing, not decoration: it keeps the embedder's scheme
-   matching the template's so Chromium composites the iframe transparently. Without it a
-   dark scheme anywhere above puts an opaque backdrop behind every overlay.
-   Both surfaces that embed a template are named here rather than in two rules, so the
-   workbench cannot lose transparency while the stage keeps it. */
+/* `color-scheme: normal` is load-bearing, not decoration. */
 .stage .ov iframe, .wb-holder iframe { border: 0; background: transparent; display: block; color-scheme: normal; }
 .stage .badge { position: absolute; right: 8px; top: 8px; font: 11px var(--mono); color: var(--fg-2); background: rgba(0,0,0,0.5); padding: 2px 6px; border-radius: 4px; }
 
-/* The bin and the inspector draw into these; the panel around them (`panelhost.ts`) is
-   what is docked or floats. */
+/* The bin and the inspector draw into these. */
 #library, #blueprints { display: flex; flex-direction: column; overflow: hidden; min-width: 0; padding-top: 8px; }
 .lib-filter { flex: none; margin: 0 10px 8px; padding: 0 8px; height: 26px; display: flex; align-items: center; gap: 6px; border: 1px solid var(--line); color: var(--fg-3); }
 .lib-filter input { border: 0; padding: 0; background: none; height: 100%; }
@@ -276,8 +256,7 @@ button.tool:hover { color: var(--fg); }
 #inspector .insp-kicker { font: 400 10px/1.3 var(--label); color: var(--fg-2); text-transform: lowercase; margin-bottom: 4px; }
 #inspector .insp-name { font-size: 14px; color: var(--fg); overflow-wrap: anywhere; }
 #inspector .insp-sub { font-size: 11px; color: var(--fg-2); }
-/* A thing's history, at the bottom of the inspector: the edits that touched it, newest
-   first, and who made each. This is what says a field changed — fields are not coloured. */
+/* A thing's history, at the bottom of the inspector. */
 .insp-history { margin-top: 18px; }
 .hist-mini { display: grid; grid-template-columns: 40px minmax(0, 1fr) auto; gap: 2px 8px; align-items: baseline; padding: 5px 0; font-size: 11px; }
 .hist-mini .rev { color: var(--fg-2); }
@@ -296,16 +275,13 @@ button.tool:hover { color: var(--fg); }
 }
 .tl-corner button { background: none; border: 0; padding: 0 3px; color: var(--fg-2); font-size: 12px; line-height: 1; }
 .tl-corner button:hover { color: var(--fg); }
-/* The zoom is a slider drawn as the word: an invisible range laid over "zoom", so the
-   word itself is the thing you drag. */
+/* The zoom is a slider drawn as the word: an invisible range laid over "zoom". */
 .tl-corner .zoom-word { position: relative; padding: 0 2px; cursor: ew-resize; }
 .tl-corner input.zoom { position: absolute; inset: 0; width: 100%; height: 100%; padding: 0; margin: 0; opacity: 0; cursor: ew-resize; }
 .tl-corner select { width: auto; border: 0; background: none; padding: 0 2px; margin-left: auto; color: var(--fg-2); font-size: 10.5px; }
 /* The height is set per track (`timeline.ts`): view state, dragged at the head's edge. */
 .tl-track { position: relative; border-bottom: 1px solid var(--line-2); }
-/* Kind and name stacked, toggles beside them — not underneath. Stacked all three, the
-   buttons fell outside a 36px audio track and were clipped. Beside, the head needs the
-   height of the label alone and fits every track kind. */
+/* Kind and name stacked, toggles beside them — not underneath. */
 .tl-head {
   position: sticky; left: 0; width: 150px; height: 100%; z-index: 2;
   background: var(--bg-bar); border-right: 1px solid var(--line-2);
@@ -317,8 +293,7 @@ button.tool:hover { color: var(--fg); }
 .tl-track.video .tl-head { --kind: var(--video); }
 .tl-track.overlay .tl-head { --kind: var(--overlay); }
 .tl-track.audio .tl-head { --kind: var(--audio); }
-/* The track a paste lands on, and so the one the last click chose. Deliberately quieter
-   than a selection: it is a target, not a thing being edited. */
+/* The track a paste lands on, and so the one the last click chose. */
 .tl-track.focus .tl-head { background: var(--bg-2); }
 .tl-track.focus .tl-head .tname { color: var(--fg); }
 .tl-head .label { min-width: 0; display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 0 8px; align-items: center; padding-left: 8px; }
@@ -352,44 +327,37 @@ button.tool:hover { color: var(--fg); }
 .clip .handle.l { left: 0; } .clip .handle.r { right: 0; }
 .clip.tiny .handle { display: none; } /* too narrow to grab the body otherwise */
 .clip .sub { color: var(--clip-sub); font-size: 10px; }
-/* A media clip's pictures, behind its name: frames, then the waveform under them. The
-   name stays readable over a frame by its shadow, not by a box that hides the frame. */
+/* A media clip's pictures, behind its name: frames, then the waveform under them. */
 .clip .media { position: absolute; inset: 0; display: flex; flex-direction: column; pointer-events: none; }
 .clip .strip { position: relative; flex: 1; overflow: hidden; }
 .clip .strip > div { position: absolute; top: 0; height: 100%; background-repeat: no-repeat; opacity: 0.85; }
 .clip .wave { display: block; width: 100%; flex: none; }
 .clip .media.both .wave { border-top: 1px solid var(--clip-edge); background: rgba(0, 0, 0, 0.18); }
 .clip .cname, .clip .sub { position: relative; text-shadow: 0 1px 2px rgba(0, 0, 0, 0.85); }
-/* Grouped: a chain before the name, and a brighter edge so a block reads as one thing
-   across the tracks it spans. Not the selection's outline — a group is what these clips
-   *are*, the outline is what you have hold of. */
+/* Grouped: a chain before the name, and a brighter edge so a block reads as one thing across
+   the tracks it spans. */
 .clip .cname { display: flex; align-items: center; gap: 4px; min-width: 0; overflow: hidden; }
 .clip .cname svg { flex: none; opacity: 0.85; }
 .clip.grouped { border-color: var(--clip-edge-strong); }
-/* Muted on its own (`muted` on the clip, not the track): a crossed speaker before the name,
-   and its waveform faded, since that sound is not in the mix. */
+/* Muted on its own (`muted` on the clip, not the track). */
 .clip.silenced .wave { opacity: 0.35; }
 .clip.ghost { opacity: 0.6; pointer-events: none; }
-/* Keyframes on the clip: one lane per keyed effect, stacked up from the bottom edge. The
-   lane lets the clip's own gestures through; the keys take the pointer, to be dragged in
-   time or clicked. Values stay the inspector's. */
+/* Keyframes on the clip: one lane per keyed effect, stacked up from the bottom edge. */
 .clip .kf-lane { position: absolute; left: -1px; right: -1px; bottom: 0; height: 9px; pointer-events: none; }
 .clip .kf-lane ~ .kf-lane { bottom: 9px; }
 .clip .kf { position: absolute; top: 1px; width: 7px; height: 7px; margin-left: -3.5px; background: var(--sel); transform: rotate(45deg); pointer-events: auto; cursor: ew-resize; }
 .clip .kf:hover { background: var(--hot); }
 .clip .kf-lane.volume .kf { background: var(--fg); }
 /* A marker *at* a moment is centred on it — a 2px line straddles the position, a diamond's
-   middle is the position — so the playhead and a keyframe at the same instant land on the
-   same pixel. Every line and dot below follows it; they disagreed by half a pixel to a
-   pixel and a half before, each for its own accidental reason, which reads as "not quite
-   aligned" and is hard to name. */
+   middle is the position — so the playhead and a keyframe at the same instant land on the same
+   pixel. */
 .tl-playhead { position: absolute; top: 0; bottom: 0; left: 0; width: 0; margin-left: -1px; will-change: transform; border-left: 2px solid var(--accent); z-index: 4; pointer-events: none; }
 /* A square head, 10×10, as the design's. */
 .tl-playhead::before { content: ""; position: absolute; top: 0; left: -6px; width: 10px; height: 10px; background: var(--accent); }
 .tl-marker, .tl-marker-flag { --c: var(--sel); }
 .tl-marker { position: absolute; top: 24px; bottom: 0; margin-left: -0.5px; border-left: 1px dashed var(--c); z-index: 1; pointer-events: none; }
-/* A marker's flag sits on the ruler: its left edge is the marker's moment, its text the
-   first line of the comment. Opaque, so the tick labels behind it do not read through. */
+/* A marker's flag sits on the ruler: its left edge is the marker's moment, its text the first
+   line of the comment. */
 .tl-marker-flag {
   position: absolute; bottom: 4px; height: 16px; max-width: 160px; margin-left: -1px; padding: 0 6px 0 5px;
   border-left: 2px solid var(--c); border-radius: 0;
@@ -399,17 +367,16 @@ button.tool:hover { color: var(--fg); }
 }
 .tl-marker-flag:hover { max-width: 320px; z-index: 2; }
 textarea.comment { font-family: var(--sans); font-size: 13px; min-height: 96px; }
-/* A transition across a cut: hatched, over the lower half of the two clips it joins (the
-   upper half keeps their trim handles), and a thing you can right-click. A wipe hatches
-   the other way. */
+/* A transition across a cut: hatched, over the lower half of the two clips it joins (the upper
+   half keeps their trim handles). */
 .tl-xfade { position: absolute; top: 50%; bottom: 5px; min-width: 6px; border: 1px solid var(--sel); opacity: 0.8; border-radius: 4px; z-index: 1; cursor: pointer; overflow: hidden; }
 .tl-xfade::after { content: ""; position: absolute; inset: 0; background: repeating-linear-gradient(45deg, var(--sel) 0 2px, transparent 2px 6px); }
 .tl-xfade.wipe::after { background: repeating-linear-gradient(-45deg, var(--sel) 0 2px, transparent 2px 6px); }
 .tl-xfade:hover, .tl-xfade.selected { opacity: 1; }
 .tl-xfade.selected { outline: 2px solid var(--sel); outline-offset: 1px; }
 #inspector .warn { color: var(--danger); }
-/* The handles a transition plays — footage beyond the clips' edit points — ghosted under
-   the hatching: the incoming clip's left of the cut, the outgoing clip's right of it. */
+/* The handles a transition plays — footage beyond the clips' edit points — ghosted under the
+   hatching. */
 .tl-xfade .xf-handle { position: absolute; top: 0; bottom: 0; width: 50%; overflow: hidden; opacity: 0.6; pointer-events: none; }
 .tl-xfade .xf-handle.in { left: 0; }
 .tl-xfade .xf-handle.out { right: 0; }
@@ -417,11 +384,9 @@ textarea.comment { font-family: var(--sans); font-size: 13px; min-height: 96px; 
 .tl-xfade .xf-handle > div { position: absolute; top: 0; height: 100%; background-repeat: no-repeat; }
 .tl-xfade.short { --sel: var(--danger); }
 
-/* The bin is a list, not a stack of cards: one line per entry, name and kind. Detail
-   lives in the inspector, which is where selecting a row sends it. */
+/* The bin is a list, not a stack of cards: one line per entry, name and kind. */
 .bin-list { display: flex; flex-direction: column; gap: 0; margin: 0 -10px 8px; }
-/* Grid, not flex: `1fr auto` pins the badge to the right edge whatever the name is, so
-   every row is the same full width and the badges line up down the panel. */
+/* Grid, not flex: `1fr auto` pins the badge to the right edge whatever the name is. */
 .bin-row {
   display: grid; grid-template-columns: 12px 8px minmax(0, 1fr) auto; align-items: center; gap: 8px;
   width: 100%; padding: 3px 10px; border-radius: 0; line-height: 19px;
@@ -475,8 +440,7 @@ button.linkish:hover { text-decoration: underline; }
 /* A library's folder in the Blueprints panel: a bin row's shape, full width, above its cards. */
 .lib-group { margin: 2px -10px 6px; width: auto; cursor: pointer; font-weight: 600; }
 .lib-item.selected { border-color: var(--sel); }
-/* Frames the bin while a file is dragged over the window. Lets the pointer through, so a
-   folder row underneath can still take the drop. */
+/* Frames the bin while a file is dragged over the window. */
 .bin-drop-hint {
   --c: var(--accent); position: fixed; z-index: 9; pointer-events: none; box-sizing: border-box;
   border: 2px dashed var(--c); border-radius: 6px; background: color-mix(in srgb, var(--c) 8%, transparent);
@@ -486,9 +450,7 @@ button.linkish:hover { text-decoration: underline; }
 .bin-drop-hint span { background: var(--bg-3); border: 1px solid var(--c); border-radius: 4px; padding: 4px 8px; font-size: 12px; text-align: center; }
 
 .field { display: grid; grid-template-columns: 90px 1fr; gap: 6px; align-items: center; margin-bottom: 6px; }
-/* ---- property fields (see ui/src/props.ts) ----------------------------------------
-   A number is a thing you drag: the box says so with a resize cursor, and the letter on
-   its left says which number it is. Typing in it turns the cursor back into a caret. */
+/* ---- property fields (see ui/src/props.ts) ---------------------------------------- */
 .num { display: flex; align-items: center; min-width: 0; background: var(--bg-0); border: 1px solid var(--line); border-radius: 0; }
 .num:hover { border-color: var(--fg-2); }
 .num.dragging { border-color: var(--accent); }
@@ -504,16 +466,14 @@ button.linkish:hover { text-decoration: underline; }
 .num input { flex: 1 1 0; min-width: 0; border: 0; background: none; padding: 3px 5px; font: 12px var(--mono); cursor: ew-resize; }
 .num input:focus { cursor: text; outline: 1px solid var(--accent); outline-offset: -1px; border-radius: 0; }
 .num .suffix { flex: none; padding-right: 5px; font-size: 10px; color: var(--fg-2); cursor: ew-resize; }
-/* ---- the keyframe strip (see ui/src/keyframes.ts) ---------------------------------
-   The clip's own length, with its keys on it. Small on purpose: it says where the keys
-   are and lets you reach one, and is not trying to be a curve editor. */
+/* ---- the keyframe strip (see ui/src/keyframes.ts) --------------------------------- */
 .kfs { margin: 0 0 6px; }
 .kfs-lane { position: relative; height: 18px; border: 1px solid var(--line); border-radius: 0; background: var(--bg-0); cursor: pointer; }
 .kfs-track { position: absolute; top: 0; bottom: 0; left: 6px; right: 6px; }
 .kfs-key { position: absolute; top: 4px; width: 8px; height: 8px; margin-left: -4px; background: var(--sel); border: 1px solid rgba(0, 0, 0, 0.45); transform: rotate(45deg); cursor: ew-resize; }
 .kfs-key:hover { background: var(--hot); }
-/* The shape is the ease, as in Kdenlive: a diamond runs straight to the next key, a
-   square holds until it, a circle curves through its neighbours. */
+/* The shape is the ease, as in Kdenlive: a diamond runs straight to the next key, a square
+   holds until it, a circle curves through its neighbours. */
 .kfs-key.hold { transform: none; border-radius: 1px; }
 .kfs-key.smooth { transform: none; border-radius: 50%; }
 .kfs-head { position: absolute; top: 0; bottom: 0; width: 0; margin-left: -1px; border-left: 2px solid var(--accent); pointer-events: none; }
@@ -543,8 +503,7 @@ button.linkish:hover { text-decoration: underline; }
 /* A vector is one line of them, sharing the width evenly. */
 .vec { display: flex; gap: 4px; min-width: 0; }
 .vec .num { flex: 1 1 0; }
-/* The pointer leaves the field almost at once during a drag; the window keeps the cursor
-   and stops the drag selecting text on its way past. */
+/* The pointer leaves the field almost at once during a drag. */
 body.scrubbing, body.scrubbing * { cursor: ew-resize !important; user-select: none; }
 .field label { color: var(--fg-2); font-size: 11px; }
 .field .row { display: flex; gap: 4px; align-items: center; }
@@ -555,8 +514,8 @@ body.scrubbing, body.scrubbing * { cursor: ew-resize !important; user-select: no
 .field > .wide { grid-column: 1 / -1; }
 .cue-row { display: grid; grid-template-columns: 58px 58px 1fr auto; gap: 4px; margin-bottom: 4px; }
 .cue-row .num input { padding: 3px 2px; }
-/* An effect, or a section of vars: a square card, raised off the panel so its fields read
-   as one group, its name in the label face on a band of its own. */
+/* An effect, or a section of vars: a square card, raised off the panel so its fields read as
+   one group, its name in the label face on a band of its own. */
 .effect { border: 1px solid var(--line); border-radius: 0; margin-bottom: 8px; background: var(--bg-2); }
 .effect:hover { border-color: var(--fg-3); }
 .effect .head {
@@ -569,9 +528,7 @@ button.fx-remove { border: 0; background: none; color: var(--fg-3); font: 13px/1
 button.fx-remove:hover { color: var(--danger); }
 button.fx-copy { border: 0; background: none; color: var(--fg-3); padding: 0 4px; display: inline-flex; align-items: center; }
 button.fx-copy:hover { color: var(--fg); }
-/* An effect folds away, because a clip with four of them is longer than the panel. The
-   head is the disclosure — it reads as the heading it replaced, not as a button — and the
-   chevron turns to point at what it opens. */
+/* An effect folds away, because a clip with four of them is longer than the panel. */
 .effect .head .disclose, .render-advanced .disclose {
   display: flex; align-items: center; gap: 5px; flex: 1 1 auto; min-width: 0;
   padding: 1px 2px; border: 0; background: none; color: inherit; font: inherit; text-align: left; cursor: pointer;
@@ -580,8 +537,7 @@ button.fx-copy:hover { color: var(--fg); }
 .effect .head .disclose svg, .render-advanced .disclose svg { flex: none; transition: transform 0.12s ease; }
 .effect:not(.closed) .head .disclose svg, .render-advanced:not(.closed) .disclose svg { transform: rotate(90deg); }
 /* The keyframe toggle: a quiet outline until the effect is keyframed, then the selection
-   colour — which is how a folded effect still says it moves. No button chrome: it sits in
-   the head as an icon, beside the remove button, not as a row of its own. */
+   colour. */
 .effect .head .kf-toggle {
   display: inline-flex; align-items: center; justify-content: center; padding: 2px 4px;
   border: 0; background: none; color: var(--fg-2); opacity: 0.55; cursor: pointer;
@@ -601,8 +557,7 @@ dialog.modal {
 dialog.modal.wide { max-width: min(640px, 92vw); }
 dialog.modal::backdrop { background: rgba(0, 0, 0, 0.5); }
 dialog.modal h3 { margin-top: 0; }
-/* The shortcut list: keys in one column, what they do in the other, so the keys line up
-   and the eye can run down them. */
+/* The shortcut list: keys in one column, what they do in the other. */
 .shortcuts { max-height: min(70vh, 620px); overflow: auto; }
 .shortcuts h4 { margin: 14px 0 4px; font-size: 10px; letter-spacing: 0.08em; text-transform: uppercase; color: var(--fg-2); }
 .shortcuts h4:first-child { margin-top: 2px; }
@@ -632,9 +587,7 @@ dialog.modal.render .field { grid-template-columns: 80px 1fr; }
 .modal-actions .push-left { margin-right: auto; }
 .modal-actions .cache-size { align-self: center; }
 .render-warning { margin: 4px 0 0 88px; font-size: 12px; color: var(--sel); }
-/* Advanced: folded by default. The head is a disclosure like an effect's (above), and says
-   what the render changes of its preset while folded. `.field` sets a display, so
-   `[hidden]` needs saying for the fields a preset does not have. */
+/* Advanced: folded by default. */
 .render-advanced { margin-top: 8px; padding-top: 8px; border-top: 1px solid var(--line); }
 .render-advanced .head { display: flex; align-items: center; gap: 8px; margin-bottom: 6px; }
 .render-advanced.closed .head { margin-bottom: 0; }
@@ -747,8 +700,7 @@ button.mk-remove:hover { color: var(--danger); }
 .palette-row { display: flex; justify-content: space-between; align-items: center; gap: 12px; padding: 6px 14px; color: var(--fg-body); cursor: pointer; }
 .palette-row.on { background: var(--bg-2); color: var(--fg); box-shadow: inset 2px 0 0 var(--accent); }
 .palette-empty { padding: 10px 14px; color: var(--fg-3); }
-/* Picking a region of the picture (`regionpick.ts`): a sheet over the frame that takes the
-   drag, the band it draws, and what it is for. */
+/* Picking a region of the picture (`regionpick.ts`). */
 .region-pick { position: fixed; z-index: 2500; cursor: crosshair; background: color-mix(in srgb, var(--bg) 18%, transparent); touch-action: none; }
 .region-pick-band { position: absolute; outline: 2px solid var(--accent); background: color-mix(in srgb, var(--accent) 14%, transparent); pointer-events: none; }
 .region-pick-hint { position: absolute; left: 50%; top: 10px; transform: translateX(-50%); padding: 4px 10px; border-radius: 4px; background: var(--bg-2); color: var(--fg); font-size: 12px; white-space: nowrap; pointer-events: none; }

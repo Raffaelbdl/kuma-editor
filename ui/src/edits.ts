@@ -1,7 +1,4 @@
-// Project edits that are no one panel's business: placing, splitting, adding a track,
-// minting a sequence. Each is asked for from several places, so each lives here as one
-// revision-checked patch with its rule checked once — and no panel has to import another
-// to place a clip.
+// Project edits that are no one panel's business.
 
 import { api } from "./api";
 import { button, checkbox, el, loadLocal, plural, row, saveLocal, selectInput } from "./dom";
@@ -16,9 +13,7 @@ import { LUMAS, actsOn, binItem, sounds, onePerClip, binPath, seqPath, sequenceO
 /** Clip ids are minted by kind: `o1` for an overlay, `c1` for anything else. */
 const clipPrefix = (kind: TrackKind) => (kind === "overlay" ? "o" : "c");
 
-/** Place an existing bin entry at time `t` on track `ti`. Every way of placing something —
- *  a button, a drop — comes through here, so the one rule a placement can break is checked
- *  here rather than next to each gesture. */
+/** Place an existing bin entry at time `t` on track `ti`. */
 export async function placeBinItem(binId: string, t: number, ti = -1, duration?: number) {
   const p = store.state.project!;
   const item = p.bin[binId];
@@ -32,8 +27,7 @@ export async function placeBinItem(binId: string, t: number, ti = -1, duration?:
     toast(`${item.name || binId} cannot be placed on a timeline`, "err");
     return;
   }
-  // The workbench passes the length it was iterating at; everything else takes the
-  // entry's own default.
+  // The workbench passes the length it was iterating at.
   const d = duration && duration > 0 ? duration : defaultDuration(item, p, binId);
   const clip: Clip = { id: store.newId(clipPrefix(kind)), start: t, end: t + d, bin: binId, in: 0, speed: 1, volume: 1, muted: false, effects: [], label: "" };
   await place(clip, kind, ti, []);
@@ -46,8 +40,8 @@ const blueprintName = (id: string) => blueprintOf(id)?.name || id;
 /** The bin id an entry named `label` would get. */
 const binIdFor = (label: string, fallback: string) => uniqueId(slug(label) || fallback, Object.keys(store.state.project!.bin));
 
-/** Copy a blueprint into the project and add it to the bin as `binId`, with `more` ops in
- *  the same patch (one undo; undo leaves the copied folder on disk). */
+/** Copy a blueprint into the project and add it to the bin as `binId`, with `more` ops in the
+ *  same patch (one undo; undo leaves the copied folder on disk). */
 async function addBlueprint(blueprintId: string, binId: string, label: string, more: PatchOp[] = [], parent: string | null = null): Promise<boolean> {
   try {
     const { overlay } = await api.copyBlueprint(blueprintId, slug(label) || undefined);
@@ -71,8 +65,7 @@ function defaultDuration(item: BinItem, p: Project, binId: string): number {
   if (isFileSource(item.source)) return item.meta?.duration ?? 5;
   // A sequence goes down at its own length, the way dragging in a clip does.
   if (itemKind(item) === "sequence") return seqDuration(p, binId) || 4;
-  // An overlay goes down at the length it was authored for — the same number
-  // `placeBlueprint` uses, so placing an entry and dragging in its blueprint agree.
+  // An overlay goes down at the length it was authored for.
   if (isOverlaySource(item.source)) return overlayDuration(item);
   return 4;
 }
@@ -100,9 +93,8 @@ function uniqueId(base: string, taken: Iterable<string>): string {
   return `${base}-${n}`;
 }
 
-/** Append `clip` to the first track of `kind` in the open sequence (created if none
- *  exists), after `pre` ops. If the slot is taken the clip goes after the track's last
- *  clip instead. */
+/** Append `clip` to the first track of `kind` in the open sequence (created if none exists),
+ *  after `pre` ops. */
 async function place(clip: Clip, kind: TrackKind, ti: number, pre: PatchOp[]) {
   const ops = [...pre, ...placeOps(clip, kind, ti)];
   const ok = await store.patch(ops, `add ${clip.id}`);
@@ -132,17 +124,13 @@ function placeOps(clip: Clip, kind: TrackKind, ti: number): PatchOp[] {
   return ops;
 }
 
-/** Build the patch op that inserts a new empty track of `kind`. Tracks composite in array
- *  order, so a video track goes below the first overlay track and everything else on top
- *  (audio order does not matter). */
+/** Build the patch op that inserts a new empty track of `kind`. */
 function newTrack(kind: TrackKind, name?: string, minted: string[] = []): Track {
   const id = store.newTrackId(kind[0], minted);
   return { id, kind, name: name ?? `${kind[0].toUpperCase()}${kind.slice(1)} ${id.slice(1)}`, muted: false, hidden: false, clips: [], transitions: [] };
 }
 
-/** `tracks` is the array the new one is going into — the open sequence's, or the version
- *  a patch that adds several is building up. `minted` names the track ids that patch has
- *  already taken, which are not in the project yet and must not be handed out twice. */
+/** `tracks` is the array the new one is going into. */
 function newTrackOp(kind: TrackKind, tracks: { kind: TrackKind }[] = store.tracks, minted: string[] = []): { op: PatchOp; index: number; track: Track } {
   const track = newTrack(kind, undefined, minted);
   const firstOverlay = tracks.findIndex((t) => t.kind === "overlay");
@@ -150,8 +138,8 @@ function newTrackOp(kind: TrackKind, tracks: { kind: TrackKind }[] = store.track
   return { op: { op: "add", path: `${store.seqPath}/tracks/${index}`, value: track }, index, track };
 }
 
-/** Mint a bin entry named by the user: a slug of the name (or `fallback`) made unique,
- *  one patch. Returns the id, or null when the patch was refused. */
+/** Mint a bin entry named by the user: a slug of the name (or `fallback`) made unique, one
+ *  patch. */
 async function addBinItem(name: string, fallback: string, source: BinSource, o: { id?: string; more?: PatchOp[]; parent?: string | null } = {}): Promise<string | null> {
   const { id = binIdFor(name, fallback), more = [], parent } = o;
   const value: BinItem = { name, source };
@@ -162,9 +150,7 @@ async function addBinItem(name: string, fallback: string, source: BinSource, o: 
 /** Bin ids must match [A-Za-z_][A-Za-z0-9_-]*, so a leading digit takes an `s`. */
 const slug = (name: string) => name.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").replace(/^(?=[0-9])/, "s");
 
-/** Ask for a name, then mint an empty sequence and open it. It starts with the same
- *  three tracks a new project does, because an empty one has nowhere to drop a clip.
- *  `window.prompt` is not an option: Electron does not implement it (see `modal.ts`). */
+/** Ask for a name, then mint an empty sequence and open it. */
 export async function promptNewSequence(parent: string | null = null) {
   const name = await askText({ title: "New sequence", label: "Name", placeholder: "Intro" });
   if (!name) return;
@@ -185,13 +171,8 @@ export const creatable = (): { id: string; label: string; description: string }[
     .map((b) => ({ id: b.id, label: b.manifest.create!, description: b.manifest.description }))
     .sort((a, b) => a.label.localeCompare(b.label));
 
-/**
- * New ▸ Title: a blueprint copied in as a new entry of its own, under `parent`, named
- * "Title", "Title 2"… and opened on the workbench with its vars in the inspector. No
- * dialog — the name is the least interesting thing about a title, and the bin renames.
- * The copy is its own folder, as adding any blueprint is, so every title can be restyled
- * or edited without touching another.
- */
+/** New ▸ Title: a blueprint copied in as a new entry of its own, under `parent`, named "Title",
+ *  "Title 2"… and opened on the workbench with its vars in the inspector. */
 export async function createFromBlueprint(blueprintId: string, parent: string | null = null) {
   const label = blueprintOf(blueprintId)?.create || blueprintName(blueprintId);
   const names = new Set(Object.values(store.state.project!.bin).map((i) => i.name));
@@ -225,8 +206,7 @@ export function blueprintActions(id: string, cls = "actions"): HTMLElement {
 /** Render the preview of one blueprint or overlay entry. */
 export const renderPreview = (which: { blueprints?: string[]; bins?: string[] }) => startJob("Preview", () => api.thumbs(which));
 
-/** An image of a rendered preview under `base`: the animated one, else the still, else
- *  nothing. */
+/** An image of a rendered preview under `base`: the animated one, else the still, else nothing. */
 export function previewImg(base: string): HTMLImageElement {
   const img = el("img", "insp-thumb");
   const v = `?v=${store.state.previewStamp}`;
@@ -247,8 +227,7 @@ export async function promptNewOverlay(blueprint?: string, parent: string | null
     return;
   }
   const pick = selectInput(blueprints.map((t) => ({ value: t.id, label: blueprintName(t.id), title: t.manifest.description })), blueprint ?? blueprints[0].id, () => {
-    // The name follows the blueprint until it has been typed in, so the common case is
-    // one click and the rarer one is still a free choice.
+    // The name follows the blueprint until it has been typed in.
     if (!typed) name.value = blueprintName(pick.value);
   });
   const name = el("input");
@@ -291,17 +270,12 @@ export async function makeOverlayUnique(id: string) {
   }
 }
 
-/** Read the libraries again; what was found arrives as a `libraries` event, as after any
- *  change to them. */
+/** Read the libraries again; what was found arrives as a `libraries` event. */
 export async function rescanLibraries() {
   await api.rescanLibraries();
 }
 
-/**
- * Use a library folder in this project, as one edit — undone like any other, and seen by no
- * other project: the desktop's folder picker, or a typed path in a browser tab. Nothing is
- * copied; a blueprint is when it is used.
- */
+/** Use a library folder in this project, as one edit. */
 export async function addLibrary() {
   const app = desktop();
   const path = app?.pickFolder
@@ -316,8 +290,7 @@ export async function addLibrary() {
   }
 }
 
-/** Stop using one of this project's libraries, as one edit. Its folder, and the overlays
- *  this project copied from it, stay. */
+/** Stop using one of this project's libraries, as one edit. */
 export async function removeLibrary(path: string, name: string) {
   const ok = await askForm({ title: `Stop using ${name} in this project?`, note: `Its blueprints leave this project's panel; other projects are not touched, and undo brings it back. Nothing is deleted: the folder stays where it is (${path}), and overlays this project copied from it keep working, unless they use its _vendor/ helpers or fonts.`, rows: [], ok: "Stop using" });
   if (!ok) return;
@@ -328,8 +301,8 @@ export async function removeLibrary(path: string, name: string) {
   }
 }
 
-/** Save an overlay entry as a blueprint (its vars as defaults), asking for the id and
- *  before replacing one. */
+/** Save an overlay entry as a blueprint (its vars as defaults), asking for the id and before
+ *  replacing one. */
 export async function saveAsBlueprint(id: string) {
   const item = store.state.project?.bin[id];
   if (!item || !isOverlaySource(item.source)) return;
@@ -349,9 +322,8 @@ export async function saveAsBlueprint(id: string) {
   }
 }
 
-/** List `id` under `parent` (null for the top level), just before sibling `before`, or
- *  last when that is null. The siblings are renumbered 0..n in their new order, so one
- *  patch carries the move and every `order` it changes. */
+/** List `id` under `parent` (null for the top level), just before sibling `before`, or last
+ *  when that is null. */
 export async function moveBinItem(id: string, parent: string | null, before: string | null) {
   const p = store.state.project!;
   if (wouldNest(p, id, parent)) { toast("An entry cannot be listed inside itself", "err"); return; }
@@ -365,8 +337,7 @@ export async function moveBinItem(id: string, parent: string | null, before: str
   if (ops.length) await store.patch(ops, `move ${id}`);
 }
 
-/** Languages offered for a transcript: whisper takes an ISO 639-1 code, or detects one.
- *  The choice is remembered, because a person's videos are usually in one language. */
+/** Languages offered for a transcript: whisper takes an ISO 639-1 code, or detects one. */
 const LANGUAGES: [string, string][] = [
   ["auto", "Detect"], ["ar", "Arabic"], ["zh", "Chinese"], ["nl", "Dutch"], ["en", "English"], ["fr", "French"],
   ["de", "German"], ["hi", "Hindi"], ["it", "Italian"], ["ja", "Japanese"], ["ko", "Korean"], ["pl", "Polish"],
@@ -376,15 +347,7 @@ const LANGUAGES: [string, string][] = [
 const saved = (key: string, fallback: string): string => loadLocal(`kuma.transcribe.${key}`) ?? fallback;
 const save = (key: string, v: string) => saveLocal(`kuma.transcribe.${key}`, v);
 
-/**
- * Speech to text for the selection. From a clip the subtitles are placed over it, aligned
- * (the daemon copies its start, end and speed, and sets the entry's offset to its `in`);
- * from a bin entry they are listed under it, unplaced.
- *
- * The dialog asks which language to force, which model to run when several are installed,
- * whether to snap word edges to pauses, how long each subtitles entry may run, and — when
- * this media has been transcribed before — whether to overwrite that transcript.
- */
+/** Speech to text for the selection. */
 export async function transcribe() {
   const p = store.state.project!;
   const sel = store.state.selection;
@@ -392,9 +355,8 @@ export async function transcribe() {
   const clip = store.findClip(store.selectedClip)?.clip;
   const binId = clip?.bin ?? (sel?.kind === "bin" ? sel.id : null);
   if (!binId || !hasAudio(p.bin[binId])) { toast("Select a clip or a media entry to transcribe", ""); return; }
-  // An entry listed under this media that carries cues is already a transcript of it,
-  // whatever folder it has since been pointed at. A transcript cut into pieces is several
-  // such entries, and replacing overwrites the words of one: offered only when there is one.
+  // An entry listed under this media that carries cues is already a transcript of it, whatever
+  // folder it has since been pointed at.
   const transcripts = childrenOf(p, binId).filter(([, i]) => isOverlaySource(i.source) && "cues" in (i.source.vars ?? {}));
   const existing = transcripts.length === 1 ? transcripts[0] : undefined;
 
@@ -426,8 +388,7 @@ export async function transcribe() {
   save("split", String(seconds));
 
   const replacing = !!existing && replace.checked;
-  // An id is only needed to name the entry being replaced; a new transcript is the
-  // daemon's to name, once the words are in and nothing can take the name meanwhile.
+  // An id is only needed to name the entry being replaced.
   const what = clip ? { clip: clip.id } : { bin: binId };
   await startJob("Transcribe", () => api.transcribe({
     ...what, id: replacing ? existing![0] : undefined, language: language.value, replace: replacing,
@@ -437,11 +398,7 @@ export async function transcribe() {
   }));
 }
 
-/**
- * Line a mic up with the selected camera clip: pick the recording, and the daemon finds the
- * offset by listening to both, places the mic under the clip, mutes the camera's sound and
- * groups the two. Sync the whole take, before cutting it.
- */
+/** Line a mic up with the selected camera clip. */
 export async function syncAudio() {
   const p = store.state.project!;
   const clip = store.findClip(store.selectedClip)?.clip;
@@ -466,8 +423,8 @@ export async function syncAudio() {
   await startJob("Sync sound", () => api.syncAudio([{ clip: clip.id, audio: pick.value }]));
 }
 
-/** Bring a media entry — the one selected in the bin, else the selected clip's — to a
- *  loudness by its `volume`, through its own effects. The target is remembered. */
+/** Bring a media entry — the one selected in the bin, else the selected clip's — to a loudness
+ *  by its `volume`, through its own effects. */
 export async function normalizeAudio(binId?: string) {
   const p = store.state.project!;
   const sel = store.state.selection;
@@ -489,9 +446,7 @@ export async function normalizeAudio(binId?: string) {
   await startJob("Normalize loudness", () => api.normalizeAudio(id, value));
 }
 
-/** Landscape ⇄ portrait: swap the frame's width and height. Everything else follows — the
- *  compiler reads the profile off the project and overlays size in `vh` — except
- *  pixel-valued transforms, which stay where they were. */
+/** Landscape ⇄ portrait: swap the frame's width and height. */
 export async function swapOrientation() {
   const p = store.state.project!;
   await store.patch([{ op: "replace", path: "/width", value: p.height }, { op: "replace", path: "/height", value: p.width }], `${orientation({ width: p.height, height: p.width })} ${p.height}×${p.width}`);
@@ -504,18 +459,14 @@ export async function addTrack(kind: TrackKind) {
 }
 
 
-/** Split every selected clip the playhead crosses, in one patch — half a cut applying is
- *  not an outcome anyone wants. Time-relative effects follow: the left half keeps its
- *  fade-in, the right its fade-out, and keyframes are re-based on the new start. */
-/** Split the selected clips at `t` — the playhead for S, the pointer for a clip's
- *  right-click. */
+/** Split every selected clip the playhead crosses, in one patch. */
+/** Split the selected clips at `t` — the playhead for S, the pointer for a clip's right-click. */
 export async function splitAt(t: number) {
   const cutting = store.selectedFound.filter((f) => t > f.clip.start && t < f.clip.end);
   if (!cutting.length) { toast("Select a clip that runs across that moment to split it", ""); return; }
   const ops: PatchOp[] = [];
   const minted: string[] = [];
-  /** The right half's id, by the clip it was cut from: a transition leaving the clip now
-   *  leaves that half. */
+  /** The right half's id, by the clip it was cut from. */
   const renamed = new Map<string, string>();
   for (const f of cutting) {
     const c = f.clip;
@@ -526,13 +477,11 @@ export async function splitAt(t: number) {
     renamed.set(c.id, right.id);
     // Both halves keep playing the same bin entry; only the right one moves its in point.
     if (isTimedMedia(binItem(store.state.project!, c))) right.in = (c.in ?? 0) + cut * Math.abs(c.speed);
-    // A replace leaves every index alone and an append takes the next one, so the paths
-    // computed here stay right however many clips this patch cuts.
+    // A replace leaves every index alone and an append takes the next one.
     ops.push({ op: "replace", path: clipPathOf(f), value: left }, { op: "add", path: `${trackPathOf(f)}/clips/-`, value: right });
   }
-  // One rewrite per track being cut, whatever it holds of the clips above: two clips on
-  // one track must not each rewrite the track's transitions from the version they were
-  // handed.
+  // One rewrite per track being cut, whatever it holds of the clips above: two clips on one track
+  // must not each rewrite the track's transitions from the version they were handed.
   for (const [path, track] of tracksOf(cutting)) {
     if (track.transitions.some((x) => renamed.has(x.from))) {
       ops.push({ op: "replace", path: `${path}/transitions`, value: track.transitions.map((x) => (renamed.has(x.from) ? { ...x, from: renamed.get(x.from)! } : x)) });
@@ -541,29 +490,23 @@ export async function splitAt(t: number) {
   await store.patch(ops, `split ${cutting.map((f) => f.clip.id).join(", ")}`);
 }
 
-/** The tracks the found clips are on, by pointer — one entry per track, however many of
- *  the clips share it. */
+/** The tracks the found clips are on, by pointer. */
 const tracksOf = (found: Found[]) => new Map(found.map((f) => [trackPathOf(f), f.track]));
 
 // ---- groups --------------------------------------------------------------------------
-//
-// A group holds clips together for editing: selecting one selects them all, and a drag
-// moves the block. The id lives on the clip, so a delete leaves nothing dangling, and the
-// compiler never reads it.
+// A group holds clips together for editing: selecting one selects them all. The id lives on the
+// clip, so a delete leaves nothing dangling, and the compiler never reads it.
 
-/** Group the selected clips. Two or more — a group of one is not a group. That they must
- *  be on one timeline is the validator's rule, and its refusal is the message. */
+/** Group the selected clips. */
 export async function groupSelection() {
   const found = store.selectedFound;
   if (found.length < 2) { toast("Select two or more clips to group (Ctrl/Cmd+click)", ""); return; }
-  // Any group the selection already carries is absorbed into the new one, so grouping a
-  // group with a third clip makes one group of three rather than a group of a group.
+  // Any group the selection already carries is absorbed into the new one.
   const id = store.newGroupId();
   await store.patch(found.map((f) => ({ op: "add" as const, path: `${clipPathOf(f)}/group`, value: id })), `group ${found.map((f) => f.clip.id).join(", ")}`);
 }
 
-/** Ungroup. The selection *is* the group, so this clears the field on every clip in it.
- *  Empty means "no group" and is not written back, so the project returns to what it was. */
+/** Ungroup. */
 export async function ungroupSelection() {
   const found = store.selectedFound.filter((f) => f.clip.group);
   if (!found.length) { toast("Select a grouped clip to ungroup", ""); return; }
@@ -571,11 +514,7 @@ export async function ungroupSelection() {
 }
 
 // ---- the timeline clipboard --------------------------------------------------------
-//
-// A copy is not an edit, so the clipboard is UI state (`store.ts`) and costs no revision;
-// the paste is the edit. What travels is the **placement** — when it plays, how fast, its
-// effects — never the bin entry, so a paste adds clips and nothing else. A transition
-// names two clips on one track and stays behind with the pair it names.
+// A copy is not an edit, so the clipboard is UI state (`store.ts`) and costs no revision.
 
 /** Copy effects off a clip to paste onto others; `what` says what, in the note. */
 export function copyEffects(effects: Effect[], what: string): void {
@@ -583,9 +522,7 @@ export function copyEffects(effects: Effect[], what: string): void {
   toast(`Copied ${what}: select clips, then Paste Effects (Ctrl + Alt + V)`, "ok", 3000);
 }
 
-/** Paste the copied effects onto every selected clip that can take them, as one edit. A clip
- *  carries one effect of a kind (`mlt` aside), so a kind it has already is replaced, and the
- *  rest are added after its own. */
+/** Paste the copied effects onto every selected clip that can take them, as one edit. */
 export async function pasteEffects(): Promise<void> {
   const effects = store.state.effectClipboard;
   const p = store.state.project;
@@ -598,8 +535,7 @@ export async function pasteEffects(): Promise<void> {
     const carries = clipStreams(p, track, clip);
     if (!path) continue;
     for (const e of effects.filter((x) => actsOn(x.type, carries))) {
-      // A clip has one of each over its whole picture, and any number masked: a mask
-      // pasted is one more window, not a replacement.
+      // A clip has one of each over its whole picture, and any number masked.
       const at = onePerClip(e) ? clip.effects.findIndex((x) => x.type === e.type && onePerClip(x)) : -1;
       ops.push(at >= 0 ? { op: "replace", path: `${path}/effects/${at}`, value: e } : { op: "add", path: `${path}/effects/-`, value: e });
     }
@@ -608,8 +544,7 @@ export async function pasteEffects(): Promise<void> {
   await store.patch(ops, `paste ${effects.map((e) => e.type).join(", ")} onto ${plural(targets.length, "clip")}`);
 }
 
-/** Copy the selection, deeply: the clipboard has to outlive the project object it came
- *  from, which every refresh replaces and a cut empties. */
+/** Copy the selection, deeply: the clipboard has to outlive the project object it came from. */
 export function copySelection(): boolean {
   const entries: ClipboardEntry[] = store.selectedFound.map((f) => ({ clip: structuredClone(f.clip), track: f.track.id, kind: f.track.kind }));
   if (!entries.length) { toast("Select a clip to copy", ""); return false; }
@@ -620,31 +555,20 @@ export function copySelection(): boolean {
   return true;
 }
 
-/** Cut: the copy first, so a refused delete never leaves the clipboard holding clips that
- *  are still on the timeline under a different revision. */
+/** Cut: the copy first, so a refused delete never leaves the clipboard holding clips that are
+ *  still on the timeline under a different revision. */
 export async function cutSelection() {
   if (copySelection()) await deleteSelectedClips();
 }
 
-/**
- * Paste the clipboard onto the open sequence, at the playhead.
- *
- * **One clip** lands on the track you last clicked, any track of the kind it was copied
- * from, which is what makes "copy here, paste there" one gesture; with none clicked, the
- * first of that kind, as a drop from the bin does.
- *
- * **Several** are a shape, not a position: they keep their spacing and their own tracks,
- * so the clicked track does not come into it. See `pasteTargets` and `freeOffset` for how
- * the tracks are matched and how an occupied slot is answered.
- */
+/** Paste the clipboard onto the open sequence, at the playhead. */
 export async function pasteClipboard() {
   const entries = store.state.clipboard?.entries ?? [];
   if (!entries.length) { toast("Nothing to paste — copy a clip first (Ctrl/Cmd+C)", ""); return; }
   const p = store.state.project!;
   const gone = entries.find((e) => !p.bin[e.clip.bin]);
   if (gone) { toast(`${gone.clip.bin} is no longer in the bin`, "err"); return; }
-  // The same rule `placeBinItem` checks, for the same reason: a sequence that contains the
-  // one you are editing cannot be placed on it.
+  // The same rule `placeBinItem` checks, for the same reason.
   const loop = entries.find((e) => wouldRecurse(p, e.clip.bin, store.state.sequence));
   if (loop) {
     toast(`${p.bin[loop.clip.bin].name || loop.clip.bin} contains this sequence; pasting it here would make a loop`, "err");
@@ -664,23 +588,18 @@ export async function pasteClipboard() {
     const { group, ...copied } = structuredClone(entry.clip);
     const clip: Clip = { ...copied, id: store.newId(clipPrefix(entry.kind), pasted.map((c) => c.id)), start: entry.clip.start + dt, end: entry.clip.end + dt, ...regroup(group) };
     pasted.push(clip);
-    // The indices are read off now, when nothing more will move: adding a track above
-    // renumbered the ones after it.
+    // The indices are read off now, when nothing more will move.
     ops.push({ op: "add", path: `${store.seqPath}/tracks/${sim.indexOf(track)}/clips/-`, value: clip });
   }
   if (!(await store.patch(ops, `paste ${pasted.map((c) => c.id).join(", ")}`))) return;
-  // One update: what was pasted is what the inspector shows, and — for a single clip — the
-  // track it landed on is where the next paste goes, including one just created for it.
+  // One update: what was pasted is what the inspector shows.
   store.selectClips(pasted.map((c) => c.id), entries.length === 1 ? targets[0].track.id : undefined);
   if (dt > at - anchor) toast(`The playhead was inside a clip — pasted at ${(anchor + dt).toFixed(2)}s`, "", 2500);
 }
 
-/**
- * What each copied group becomes on the way in: a group of its own, so pasting a block
- * gives you a second block rather than enlarging the first — the two copies would
- * otherwise move together forever. A group only one of whose clips was copied is no group
- * at all on arrival, so it arrives loose.
- */
+/** What each copied group becomes on the way in: a group of its own, so pasting a block gives
+ *  you a second block rather than enlarging the first — the two copies would otherwise move
+ *  together forever. */
 function pasteGroups(entries: ClipboardEntry[]): (old: string | undefined) => { group?: string } {
   const size = new Map<string, number>();
   for (const e of entries) if (e.clip.group) size.set(e.clip.group, (size.get(e.clip.group) ?? 0) + 1);
@@ -693,16 +612,7 @@ function pasteGroups(entries: ClipboardEntry[]): (old: string | undefined) => { 
 interface SimTrack { id: string; kind: TrackKind; clips: Clip[] }
 interface PasteTarget { entry: ClipboardEntry; track: SimTrack }
 
-/**
- * Which track each entry lands on. Tracks are resolved as objects rather than as indices
- * because adding one renumbers the others; `sim` is the open sequence's tracks as this
- * patch will leave them, and gains the tracks it adds (their ops go on `ops`).
- *
- * One clip goes where you clicked, else back where it came from; several keep the tracks
- * they were copied from, and the click does not come into it. A track already taken by
- * another entry of this paste is not a candidate — two of them collapsing onto one track
- * is the one way the shape is lost silently — and a track is added when nothing is free.
- */
+/** Which track each entry lands on. */
 function pasteTargets(entries: ClipboardEntry[], sim: SimTrack[], ops: PatchOp[]): PasteTarget[] {
   const minted: string[] = [];
   /** The track each source track resolved to. */
@@ -730,12 +640,8 @@ function pasteTargets(entries: ClipboardEntry[], sim: SimTrack[], ops: PatchOp[]
   });
 }
 
-/**
- * One offset for the whole group, so the shape survives: from `dt`, push it past whatever
- * any of its clips lands on, and look again — clearing one clip can walk into the next.
- * A paste names a position, so an occupied one is answered with the next one that is free
- * rather than by refusing, which also lays two pastes in a row back to back.
- */
+/** One offset for the whole group, so the shape survives: from `dt`, push it past whatever any
+ *  of its clips lands on, and look again. */
 function freeOffset(targets: PasteTarget[], dt: number): number {
   const room = targets.reduce((n, { track }) => n + track.clips.length, 0) + 2;
   for (let guard = 0; guard < room; guard++) {
@@ -753,17 +659,13 @@ function freeOffset(targets: PasteTarget[], dt: number): number {
 /** What to call a clip in a message: its label, else the entry it plays, else its id. */
 const clipName = (c: Clip): string => c.label || store.state.project?.bin[c.bin]?.name || c.bin || c.id;
 
-/**
- * Remove every selected clip, in one patch. Only clips: removing a bin entry throws away
- * what every placement of it plays, so that stays a deliberate button in the inspector.
- */
+/** Remove every selected clip, in one patch. */
 export async function deleteSelectedClips() {
   const found = store.selectedFound;
   if (!found.length) return;
   const removed = new Set(found.map((f) => f.clip.id));
   const ops: PatchOp[] = [];
-  // A transition names two clips, and one naming a clip that has gone is refused by the
-  // validator — so a transition leaves with either of the clips it joins.
+  // A transition names two clips, and one naming a clip that has gone is refused by the validator.
   for (const [path, track] of tracksOf(found)) {
     const keep = track.transitions.filter((x) => !removed.has(x.from) && !removed.has(x.to));
     if (keep.length !== track.transitions.length) ops.push({ op: "replace", path: `${path}/transitions`, value: keep });
@@ -778,13 +680,8 @@ export async function deleteSelectedClips() {
 /** How a marker's moment is written in a title or an undo note. */
 const at = (t: number) => `${t.toFixed(2)}s`;
 
-/**
- * Write a sequence's markers whole (the open one's unless named), sorted by time so the
- * file reads the way the timeline does. Whole rather than one op per marker because a move
- * reorders them: the index a marker was drawn with names it only until the next edit. `add`
- * rather than `replace`, since a sequence written without the field is valid and `replace`
- * would refuse it.
- */
+/** Write a sequence's markers whole (the open one's unless named), sorted by time so the file
+ *  reads the way the timeline does. */
 async function writeMarkers(ms: Marker[], note: string, seq = store.state.sequence) {
   await store.patch([{ op: "add", path: `${seqPath(seq)}/markers`, value: [...ms].sort((a, b) => a.t - b.t) }], note);
 }
@@ -792,16 +689,15 @@ async function writeMarkers(ms: Marker[], note: string, seq = store.state.sequen
 /** The markers of `seq` as the document has them. */
 const markersOf = (seq: string): Marker[] => (store.state.project && sequenceOf(store.state.project, seq)?.markers) ?? [];
 
-/** Change marker `i` of a sequence (the open one's unless named), or remove it when
- *  `change` is null. */
+/** Change marker `i` of a sequence (the open one's unless named), or remove it when `change` is
+ *  null. */
 async function patchMarker(i: number, change: Partial<Marker> | null, note: string, seq = store.state.sequence) {
   const ms = markersOf(seq);
   if (!ms[i]) return;
   await writeMarkers(change ? ms.map((x, k) => (k === i ? { ...x, ...change } : x)) : ms.filter((_, k) => k !== i), note, seq);
 }
 
-/** Ask for the comment of the marker at `t`. Null only when cancelled: an empty comment
- *  still marks a place. A textarea, since a note on a cut is a sentence or two. */
+/** Ask for the comment of the marker at `t`. */
 async function askComment(t: number, value: string, ok: string): Promise<string | null> {
   const input = el("textarea", "comment");
   input.value = value;
@@ -813,14 +709,10 @@ async function askComment(t: number, value: string, ok: string): Promise<string 
 /** Which marker of a sequence (the open one's unless named) is on `t`'s frame, or -1. */
 const markerAt = (t: number, seq = store.state.sequence): number => markersOf(seq).findIndex((m) => Math.abs(m.t - t) < store.halfFrame);
 
-/** The comment of the marker on `t`'s frame, if there is one: what the marker field starts
- *  from, so a marker on a frame that has one edits it rather than stacking a second. */
+/** The comment of the marker on `t`'s frame, if there is one. */
 export const markerOn = (t: number): string | null => store.markers[markerAt(t)]?.label ?? null;
 
-/** A marker at `t` with the comment typed in the markers panel (P, or the ruler's right-click)
- *  — or none: a moment marked. On a frame that already has a marker, this is its comment now:
- *  two markers on one frame are one note written twice. Who left it is the daemon's to stamp
- *  (`origin`), from this edit's. */
+/** A marker at `t` with the comment typed in the markers panel (P, or the ruler's right-click). */
 export async function placeMarker(t: number, label: string): Promise<boolean> {
   const text = label.trim();
   const i = markerAt(t);
@@ -847,9 +739,7 @@ export const moveMarker = (i: number, t: number) => patchMarker(i, { t }, `move 
 
 export const removeMarker = (i: number) => patchMarker(i, null, `remove marker at ${at(store.markers[i]?.t ?? 0)}`);
 
-/** Remove the marker on `t`'s frame of `seq` — whoever left it — from the markers panel,
- *  which knows a marker by its sequence and time, not by where it sits in the document's
- *  array, and lists every sequence's, not only the open one's. */
+/** Remove the marker on `t`'s frame of `seq` — whoever left it — from the markers panel. */
 export async function removeMarkerAt(t: number, seq = store.state.sequence) {
   const i = markerAt(t, seq);
   if (i < 0) { toast("That marker is gone already", "err"); return; }
@@ -857,18 +747,13 @@ export async function removeMarkerAt(t: number, seq = store.state.sequence) {
 }
 
 // ---------- transitions ----------
-//
-// A transition joins two clips that touch on one track, `from` → `to`, and is centred on
-// the cut: half its length is drawn from after `from`'s out point and half from before
-// `to`'s in point. Those are the *handles*, and the validator refuses a transition that has
-// none — which is the one thing about them nobody guesses, so the editor says it in words.
+// A transition joins two clips that touch on one track, `from` → `to`, and is centred on the cut.
 
 /** The clip that starts where `c` ends on its track: the one a transition from it goes to. */
 export const joinedAfter = (track: Track, c: Clip): Clip | undefined =>
   track.clips.find((b) => b.id !== c.id && Math.abs(b.start - c.end) < 1e-6);
 
-/** Why `a` cannot take a transition into the clip it touches, or null when it can: what
- *  the clip menu disables, and what `addTransition` says if asked anyway. */
+/** Why `a` cannot take a transition into the clip it touches, or null when it can. */
 export function transitionBlocked(track: Track, a: Clip): string | null {
   const b = joinedAfter(track, a);
   if (!b) return "A transition joins two clips that touch: move one against the other first";
@@ -877,9 +762,8 @@ export function transitionBlocked(track: Track, a: Clip): string | null {
   return null;
 }
 
-/** A dissolve from `from` into the clip it touches: a second, or as much as the clips and
- *  the handle before the second one's in point allow — the validator's one hard rule on
- *  handles. A short tail after the first is its warning to give, not a refusal here. */
+/** A dissolve from `from` into the clip it touches: a second, or as much as the clips and the
+ *  handle before the second one's in point allow. */
 export async function addTransition(from: string) {
   const f = store.findClip(from);
   if (!f) return;
@@ -930,8 +814,7 @@ export async function removeTransition(ti: number, x: Transition) {
   if (path) await store.patch([{ op: "remove", path }], `remove transition ${x.from} → ${x.to}`);
 }
 
-/** Rename a track of the open sequence. A name is the track's label and nothing else —
- *  edits address it by index, pastes match it by id — so any text will do. */
+/** Rename a track of the open sequence. */
 export async function renameTrack(id: string) {
   const t = store.tracks.find((x) => x.id === id);
   if (!t) return;

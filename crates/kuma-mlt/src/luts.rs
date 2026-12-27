@@ -1,9 +1,4 @@
-//! Grades, as the LUT files MLT applies. A [`Grade`] is computed by `kuma_core::grade` and
-//! written as one `.cube` under the cache, named by a hash of everything it is made of —
-//! its settings and the bytes of the LUTs it reads — so the same grade compiles to the
-//! same path, a changed one to a new path (which is what tells the preview to reload),
-//! and a file is written once however many clips share it. Naming a grade reads its LUTs
-//! but parses nothing; they are parsed only to write a file that is not there yet.
+//! Grades, as the LUT files MLT applies.
 
 use std::path::{Path, PathBuf};
 
@@ -16,8 +11,7 @@ pub fn dir(cache_dir: &Path) -> PathBuf {
     cache_dir.join("luts")
 }
 
-/// The file `grade` compiles to under `cache_dir`, written if it is not there yet; `None`
-/// for a grade that changes nothing. Its LUT paths resolve against `root`.
+/// The file `grade` compiles to under `cache_dir`, written if it is not there yet.
 pub fn resolve(grade: &Grade, root: &Path, cache_dir: &Path) -> std::io::Result<Option<PathBuf>> {
     let Some(name) = name(grade, root)? else { return Ok(None) };
     let path = crate::generated::write_once(&dir(cache_dir), &name, || {
@@ -27,9 +21,7 @@ pub fn resolve(grade: &Grade, root: &Path, cache_dir: &Path) -> std::io::Result<
     Ok(Some(path))
 }
 
-/// The grades whose LUTs `grade` compiles to: itself, or a keyed grade's parts — its input
-/// conversion and the rest of it, with its light moving between them as a filter
-/// ([`Grade::keyed_parts`]). What the compiler writes and what a prune keeps, alike.
+/// The grades whose LUTs `grade` compiles to: itself, or a keyed grade's parts.
 pub fn parts(grade: &Grade) -> Vec<Grade> {
     if grade.keyframes.is_empty() {
         return vec![grade.clone()];
@@ -38,11 +30,7 @@ pub fn parts(grade: &Grade) -> Vec<Grade> {
     input.into_iter().chain([rest]).collect()
 }
 
-/// The name of the file `grade` compiles to in [`dir`], or `None` for a grade that changes
-/// nothing — what a prune keeps. A hash of everything it is made of: its settings and the
-/// bytes of the files it reads (its LUTs), so a changed file is a new grade.
-/// Naming reads those files but parses nothing; they are parsed only to write a file that
-/// is not there yet.
+/// The name of the file `grade` compiles to in [`dir`], or `None` for a grade that changes nothing.
 pub fn name(grade: &Grade, root: &Path) -> std::io::Result<Option<String>> {
     if grade.is_neutral() {
         return Ok(None);

@@ -1,12 +1,9 @@
-// Colour as the inspector's colour fields edit it: CSS hex with alpha, the hue/saturation/
-// value a picker drags. Pure, with no imports, so a
-// test can load it without a browser.
+// Colour as the inspector's colour fields edit it.
 
 /** A colour as 0..255 channels; `a` 255 is opaque. */
 export interface Rgba { r: number; g: number; b: number; a: number }
 
-/** `#rgb`, `#rgba`, `#rrggbb` or `#rrggbbaa` (the `#` optional), or null — the forms
- *  `is_css_color` in `kuma-core` takes, plus `#rgba`. */
+/** `#rgb`, `#rgba`, `#rrggbb` or `#rrggbbaa` (the `#` optional), or null. */
 export function parseHex(css: string): Rgba | null {
   const hex = css.trim().replace(/^#/, "");
   if (!/^[0-9a-f]+$/i.test(hex) || ![3, 4, 6, 8].includes(hex.length)) return null;

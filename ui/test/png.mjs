@@ -1,5 +1,4 @@
-// A minimal PNG reader (and a one-colour writer for fixtures), so the composite test can look at pixels without an image library
-// or ImageMagick. Handles what Chromium's `--screenshot` emits: 8-bit RGB or RGBA.
+// A minimal PNG reader (and a one-colour writer for fixtures).
 
 import zlib from "node:zlib";
 
@@ -9,7 +8,6 @@ function paeth(a, b, c) {
   return pa <= pb && pa <= pc ? a : pb <= pc ? b : c;
 }
 
-/** Decode to `{ width, height, at(x, y) -> [r, g, b] }`. */
 export function decodePng(buf) {
   if (buf.readUInt32BE(0) !== 0x89504e47) throw new Error("not a PNG");
   let pos = 8, width = 0, height = 0, channels = 0;
@@ -62,14 +60,12 @@ export function decodePng(buf) {
   };
 }
 
-/** How many pixels satisfy `pred`, over the whole image. */
 export function count(img, pred) {
   let n = 0;
   for (let y = 0; y < img.height; y++) for (let x = 0; x < img.width; x++) if (pred(img.at(x, y))) n++;
   return n;
 }
 
-/** A `w`×`h` 8-bit RGB PNG of one colour: a fixture a test can hand the browser to decode. */
 export function encodePng(w, h, [r, g, b]) {
   const crcTable = Array.from({ length: 256 }, (_, n) => { let c = n; for (let k = 0; k < 8; k++) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1; return c >>> 0; });
   const crc = (buf) => { let c = 0xffffffff; for (const x of buf) c = crcTable[(c ^ x) & 0xff] ^ (c >>> 8); return (c ^ 0xffffffff) >>> 0; };

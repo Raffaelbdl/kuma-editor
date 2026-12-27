@@ -1,5 +1,5 @@
-// The colour fields' maths: hex with alpha (which a native colour input drops), the
-// picker's hue/saturation/value. No browser needed.
+// The colour fields' maths: hex with alpha (which a native colour input drops), the picker's
+// hue/saturation/value.
 
 import { strict as assert } from "node:assert";
 import { describe, it } from "node:test";

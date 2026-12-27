@@ -1,9 +1,6 @@
 #!/usr/bin/env bash
-# Every suite: the Rust model/compiler/daemon, the desktop shell, the editor.
-#
-# All three run whatever the others do, so one failure does not hide the rest. The summary
-# separates failed from skipped, because several skip on purpose when a tool is absent
-# (melt, ffmpeg, the preview engine, a browser) and a silent skip reads like a pass.
+# Every suite: Rust, the desktop shell, the editor. All three run whatever the others do, and
+# one that skipped is not reported as passed.
 
 set -uo pipefail
 
@@ -21,8 +18,7 @@ run() { # run <name> <logfile> <command...>
   step "$name"
   if "$@" 2>&1 | tee "$log"; then state=ok; else state=FAILED; fi
   local count; count=$(summarize "$log")
-  # A suite that ran nothing is not a suite that passed, and the difference is the whole
-  # reason several of these skip rather than fail when a tool is missing.
+  # A suite that ran nothing is not a suite that passed, and the difference is the whole reason several of these skip rather than fail when a tool is missing.
   if [ "$state" = ok ] && [[ "$count" == 0\ passed* ]]; then state=skipped; fi
   names+=("$name"); states+=("$state"); counts+=("$count")
 }
@@ -36,8 +32,7 @@ text = open(sys.argv[1], errors="replace").read()
 passed = failed = skipped = 0
 for p, f, i in re.findall(r"test result: \w+\. (\d+) passed; (\d+) failed; (\d+) ignored", text):
     passed += int(p); failed += int(f); skipped += int(i)
-# node --test: `# pass N` from the TAP reporter, `ℹ pass N` from the spec reporter it
-# uses on a terminal.
+# node --test: `# pass N` from the TAP reporter, `ℹ pass N` from the spec reporter it uses on a terminal.
 for label, n in re.findall(r"^(?:#|ℹ) (pass|fail|skipped) (\d+)$", text, re.M):
     n = int(n)
     if label == "pass": passed += n
@@ -55,8 +50,7 @@ PY
 
 run "Rust: model, compiler, daemon"   "$out/rust.log"  cargo test
 run "Desktop shell (app/)"            "$out/app.log"   npm --prefix app test
-# `cargo test` does not link the binary, and the editor's tests start a real daemon: without
-# this they would run whichever one was built last. If it does not build, they say so.
+# `cargo test` does not link the binary, and the editor's tests start a real daemon: without this they would run whichever one was built last.
 step "kuma binary (the daemon the editor's tests start)"
 cargo build
 run "Editor UI (ui/)"                 "$out/ui.log"    npm --prefix ui test

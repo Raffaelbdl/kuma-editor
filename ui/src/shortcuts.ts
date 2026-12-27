@@ -1,10 +1,4 @@
-// Keyboard shortcuts, as a table of key to command: a key and a menu item cannot drift
-// because they name the same command. Bound in the page, not as accelerators, so they can
-// tell whether a field has focus.
-//
-// The table is also the **shortcut list** (`?`, or the top bar's button): each binding
-// carries how it is written and what it does, so the list cannot go stale. One that
-// mirrors the binding above it — `→` of `←` — carries no text and is not listed twice.
+// Keyboard shortcuts, as a table of key to command.
 
 import { Cmd, command, run } from "./commands";
 import { el, row } from "./dom";
@@ -23,25 +17,22 @@ interface Binding {
   action: string | ((e: KeyboardEvent) => void);
   /** Stop the browser doing its own thing (scrolling on Space, undo in a field). */
   preventDefault?: boolean;
-  /** Its line in the shortcut list: where it goes, how the key is written and what it
-   *  does. A binding without one is not shown — the mirror of the one above it. */
+  /** Its line in the shortcut list: where it goes, how the key is written and what it does. */
   list?: { where: Section; keys: string; what: string };
 }
 
 const mod = (e: KeyboardEvent) => e.ctrlKey || e.metaKey;
 /** A bare letter: no Ctrl, Cmd or Alt (Shift is its own binding). */
 const bare = (e: KeyboardEvent, k: string) => e.key.toLowerCase() === k && !mod(e) && !e.altKey && !e.shiftKey;
-/** The panel letters, read off the panels that have one (`PanelSpec.key`): each
- *  brings its panel forward. The panels register after this module
- *  loads, so they are asked for each time; `PANELS` marks where they go in the table. */
+/** The panel letters, read off the panels that have one (`PanelSpec.key`). */
 const panelBindings = (): Binding[] => panels.all.filter((s) => s.key).map((s) => ({
   when: (e: KeyboardEvent) => bare(e, s.letter), action: `panel.${s.id}`, list: { where: "Panels" as const, keys: s.letter.toUpperCase(), what: s.key! },
 }));
 const PANELS: Binding = { when: () => false, action: "" };
 const bindings = (): Binding[] => BINDINGS.flatMap((b) => (b === PANELS ? panelBindings() : [b]));
 const frame = () => 1 / store.fps;
-/** An entry's own tab is on screen — the workbench or the viewer — so there is no timeline
- *  for a timeline key to act on. */
+/** An entry's own tab is on screen — the workbench or the viewer — so there is no timeline for
+ *  a timeline key to act on. */
 const onEntry = () => store.state.tab !== SEQUENCE_TAB;
 /** The viewer is on screen (else the workbench is, on an entry's tab). */
 const onMedia = () => isMediaEntry(store.state.project, store.state.tab);
@@ -52,13 +43,10 @@ const BINDINGS: Binding[] = [
   { when: (e) => mod(e) && e.key.toLowerCase() === "k", action: Cmd.palette, preventDefault: true,
     list: { where: "Panels", keys: "Ctrl + K", what: "Every command, by name" } },
   PANELS,
-  // A marker is a note on the frame you are looking at; the workbench and the viewer have no
-  // timeline to hold one.
+  // A marker is a note on the frame you are looking at.
   { when: (e) => bare(e, "p") && !onEntry(), action: Cmd.addMarker, preventDefault: true,
     list: { where: "Panels", keys: "P", what: "A marker at the playhead: a note on this frame — for the agent, or for you" } },
-  // Transport means the surface you are looking at: on the workbench it is that overlay's
-  // own time, in the viewer the file's, not the sequence's. Everything below here is the
-  // same key on the timeline.
+  // Transport means the surface you are looking at.
   { when: (e) => e.code === "Space" && onEntry(), action: () => run(onMedia() ? Cmd.viewerTogglePlay : Cmd.overlayTogglePlay), preventDefault: true,
     list: { where: "Workbench and viewer", keys: "Space", what: "Play or pause this overlay, video or sound on its own" } },
   { when: (e) => e.key === "ArrowLeft" && onEntry(), action: (e) => entryStep(e, -1), preventDefault: true,
@@ -66,14 +54,11 @@ const BINDINGS: Binding[] = [
   { when: (e) => e.key === "ArrowRight" && onEntry(), action: (e) => entryStep(e, 1), preventDefault: true },
   { when: (e) => e.code === "Space", action: Cmd.togglePlay, preventDefault: true,
     list: { where: "Transport", keys: "Space", what: "Play or pause" } },
-  // Alt is the coarse jump: to the next place something starts or ends. Before the plain
-  // arrows, because the first match wins.
+  // Alt is the coarse jump: to the next place something starts or ends.
   { when: (e) => e.key === "ArrowLeft" && e.altKey, action: () => run(Cmd.seekEdge, -1), preventDefault: true,
     list: { where: "Transport", keys: "Alt + ← →", what: "To the next cut — any clip's start or end, on any track" } },
   { when: (e) => e.key === "ArrowRight" && e.altKey, action: () => run(Cmd.seekEdge, 1), preventDefault: true },
-  // Every seek takes the key away from the browser: an arrow it is left to scrolls the
-  // panel the last click focused something in, which looks like the timeline running away
-  // from you and is the reason `preventDefault` is on all of these.
+  // Every seek takes the key away from the browser.
   { when: (e) => e.key === "ArrowLeft", action: (e) => store.seek(store.state.playhead - (e.shiftKey ? 1 : frame())), preventDefault: true,
     list: { where: "Transport", keys: "← →", what: "Step a frame (Shift: a second)" } },
   { when: (e) => e.key === "ArrowRight", action: (e) => store.seek(store.state.playhead + (e.shiftKey ? 1 : frame())), preventDefault: true },
@@ -84,10 +69,7 @@ const BINDINGS: Binding[] = [
     list: { where: "Editing", keys: "S", what: "Split the selected clips at the playhead" } },
   { when: (e) => e.key === "Delete" || e.key === "Backspace", action: Cmd.deleteClip,
     list: { where: "Editing", keys: "Del", what: "Delete the selected clips" } },
-  // The clipboard is the timeline's, so it is bound off the workbench and the viewer: they
-  // show an entry and have no track to paste onto, and a paste landing on a timeline you
-  // are not looking at is an edit out of sight. The guard above keeps Ctrl+C in a text
-  // field doing what it has always done.
+  // The clipboard is the timeline's, so it is bound off the workbench and the viewer.
   { when: (e) => mod(e) && e.key.toLowerCase() === "c" && !onEntry(), action: Cmd.copyClip, preventDefault: true,
     list: { where: "Editing", keys: "Ctrl + C / X", what: "Copy or cut the selected clips" } },
   { when: (e) => mod(e) && e.key.toLowerCase() === "x" && !onEntry(), action: Cmd.cutClip, preventDefault: true },
@@ -96,9 +78,7 @@ const BINDINGS: Binding[] = [
     list: { where: "Editing", keys: "Ctrl + Alt + V", what: "Paste the copied effects onto the selected clips" } },
   { when: (e) => mod(e) && e.key.toLowerCase() === "v" && !onEntry(), action: Cmd.pasteClip, preventDefault: true,
     list: { where: "Editing", keys: "Ctrl + V", what: "Paste at the playhead, on the track you last clicked" } },
-  // Ctrl/Cmd+G groups the selection, and with Shift ungroups it — the pair every editor
-  // and every drawing program uses. Off an entry's tab, like the clipboard, because a group
-  // is a relation between clips on a timeline.
+  // Ctrl/Cmd+G groups the selection, and with Shift ungroups it.
   { when: (e) => mod(e) && e.key.toLowerCase() === "g" && !e.shiftKey && !onEntry(), action: Cmd.group, preventDefault: true,
     list: { where: "Editing", keys: "Ctrl + G", what: "Group the selected clips: one click selects them all, a drag moves the block" } },
   { when: (e) => mod(e) && e.key.toLowerCase() === "g" && e.shiftKey && !onEntry(), action: Cmd.ungroup, preventDefault: true,
@@ -111,11 +91,7 @@ const BINDINGS: Binding[] = [
     list: { where: "Editing", keys: "?", what: "This list" } },
 ];
 
-/**
- * The gestures that are not keys. They cannot be derived from anything — a pointer handler
- * is not a table — so this is the one place they are written down, and the list would be
- * dishonest without them: half of what this editor can do is done with the mouse.
- */
+/** The gestures that are not keys. */
 const GESTURES: { section: Section; does: string; what: string }[] = [
   { section: "Editing", does: "Ctrl + click a clip", what: "Add it to the selection, or take it out again" },
   { section: "Editing", does: "Drag a clip", what: "Move it — or the whole selection, or its group, when it is part of one" },
@@ -135,22 +111,19 @@ const GESTURES: { section: Section; does: string; what: string }[] = [
 ];
 
 /** How a command's key is written, for the places that name one beside a button or in a
- *  tooltip — read off the binding, so it cannot say something the key does not do. */
+ *  tooltip. */
 export function keysFor(cmd: string): string | undefined {
   return bindings().find((b) => b.action === cmd)?.list?.keys;
 }
 
-/** Show the list: the documented bindings, then the gestures, by section. Registered as a
- *  command so the top bar's button, the `?` key and the inspector's link are all the same
- *  thing. */
+/** Show the list: the documented bindings, then the gestures, by section. */
 function showShortcuts(): void {
   const body = el("div", "shortcuts");
   const line = (how: HTMLElement, what: string) => body.appendChild(row("sc-row", how, el("span", "sc-what", what)));
   for (const section of SECTIONS) {
     body.appendChild(el("h4", "", section));
-    // A chord is drawn as keys — `Ctrl + C / X` as three of them with the words between —
-    // and a gesture as the sentence it is, because "Drag a clip" is three words, not three
-    // keys to press.
+    // A chord is drawn as keys — `Ctrl + C / X` as three of them with the words between — and a
+    // gesture as the sentence it is, because "Drag a clip" is three words, not three keys to press.
     for (const b of bindings()) {
       if (b.list?.where !== section) continue;
       const how = el("span", "sc-keys");
@@ -166,8 +139,8 @@ function showShortcuts(): void {
   }
   // Mac writes ⌘ where this says Ctrl, and the bindings take either.
   if (navigator.platform.startsWith("Mac")) body.appendChild(el("p", "muted tiny", "Ctrl means ⌘ on this machine."));
-  // Wider than a prompt: two columns of text, and a description that wraps on every line
-  // turns a list you scan into a paragraph you read.
+  // Wider than a prompt: two columns of text, and a description that wraps on every line turns a
+  // list you scan into a paragraph you read.
   showInfo({ title: "Shortcuts", body, className: "wide" });
 }
 
@@ -175,12 +148,9 @@ export function installShortcuts(): void {
   command(Cmd.shortcuts, "Shortcuts", () => showShortcuts());
   window.addEventListener("keydown", (e) => {
     const target = e.target as HTMLElement;
-    // Typing in a field is typing, not a shortcut. A slider is the same: the arrows are
-    // how it is dragged from the keyboard.
+    // Typing in a field is typing, not a shortcut.
     if (target.closest?.("input, textarea, select, [contenteditable]")) return;
-    // A button owns only the keys that press it. It used to own all of them, which meant
-    // that after clicking a track's mute — the last thing clicked keeps the focus — the
-    // arrows did nothing here and scrolled the timeline instead.
+    // A button owns only the keys that press it.
     if (target.closest?.("button") && (e.code === "Space" || e.key === "Enter")) return;
     const b = bindings().find((x) => x.when(e));
     if (!b) return;

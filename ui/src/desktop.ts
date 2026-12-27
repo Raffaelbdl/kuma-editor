@@ -1,9 +1,4 @@
 // Desktop shell integration.
-//
-// The editor is the same page whether it is opened in a browser or in the kuma app, so
-// everything here is behind one check: the app's preload puts `kumaApp` on `window`, and
-// a browser does not. `desktop()` returns null there and every caller degrades to what
-// the browser already did.
 
 import { api } from "./api";
 import { Cmd, run } from "./commands";
@@ -41,8 +36,7 @@ export function desktop(): DesktopBridge | null {
   return (globalThis as { kumaApp?: DesktopBridge }).kumaApp ?? null;
 }
 
-/** What the application menu can send (`app/src/main.ts`), by the command it runs. A
- *  menu action is one line here; the registry in `commands.ts` holds the behaviour. */
+/** What the application menu can send (`app/src/main.ts`), by the command it runs. */
 const MENU: Record<string, string> = {
   "undo": Cmd.undo,
   "redo": Cmd.redo,
@@ -67,10 +61,7 @@ export function initDesktop(): void {
   desktop()?.onCommand((name) => { if (MENU[name]) run(MENU[name]); });
 }
 
-/**
- * Add media through the desktop file picker. Paths come back relative to the project
- * root where possible, which is what keeps a project movable.
- */
+/** Add media through the desktop file picker. */
 export async function pickAndAddMedia(): Promise<void> {
   const app = desktop();
   if (!app) return;
@@ -84,8 +75,7 @@ export async function pickAndAddMedia(): Promise<void> {
   await addMediaPaths(paths, null);
 }
 
-/** Add files dropped from the desktop, under `parent` if dropped on a folder. Only the
- *  shell can say where a dropped file is; a drop can also land empty (see `isFileDrag`). */
+/** Add files dropped from the desktop, under `parent` if dropped on a folder. */
 export async function dropMedia(files: FileList, parent: string | null): Promise<void> {
   const app = desktop();
   if (!files.length) {

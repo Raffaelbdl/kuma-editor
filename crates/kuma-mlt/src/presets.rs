@@ -20,8 +20,7 @@ pub struct ExportPreset {
     pub needs: Option<&'static str>,
 }
 
-/// What one render changes of its preset. Each left out is the preset's own, or the
-/// machine's for `threads`.
+/// What one render changes of its preset.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct Tuning {
     /// Frames melt builds at once, 1 to [`MAX_THREADS`]; `melt::render_threads()` when absent.
@@ -39,8 +38,8 @@ pub struct Tuning {
 pub const MAX_THREADS: usize = 64;
 
 impl ExportPreset {
-    /// Refuses what the preset does not offer, rather than passing melt a key its codec
-    /// would ignore.
+    /// Refuses what the preset does not offer, rather than passing melt a key its codec would
+    /// ignore.
     pub fn check(&self, t: &Tuning) -> Result<(), String> {
         if let Some(n) = t.threads.filter(|n| !(1..=MAX_THREADS).contains(n)) {
             return Err(format!("threads must be between 1 and {MAX_THREADS}, not {n}"));
@@ -78,14 +77,12 @@ pub struct Offered {
     pub unavailable: Option<String>,
 }
 
-/// Every preset, each with whether this machine can run it. Can take a second the first
-/// time (`available`).
+/// Every preset, each with whether this machine can run it.
 pub fn offered() -> Vec<Offered> {
     PRESETS.iter().map(|preset| Offered { preset, unavailable: available(preset).err() }).collect()
 }
 
-/// A constant rate factor: lower is better and larger. `default` is the preset's own, and
-/// is one of its `properties`.
+/// A constant rate factor: lower is better and larger.
 #[derive(Debug, Clone, Copy, Serialize)]
 pub struct Quality {
     /// The consumer property it sets.
@@ -95,9 +92,7 @@ pub struct Quality {
     pub max: u32,
 }
 
-/// An encoder's speed against compression. `default` is the preset's own, and is one of
-/// its `properties`; the picture's quality is the rate factor's, so a faster speed costs
-/// file size at the same `Quality`.
+/// An encoder's speed against compression.
 #[derive(Debug, Clone, Copy, Serialize)]
 pub struct Speed {
     /// The consumer property it sets.
@@ -136,9 +131,7 @@ macro_rules! youtube_h264 {
     };
 }
 
-/// The graph's sound alone, as 32-bit float WAV: what `measure_audio` meters. Not offered
-/// for export. Float, because a mix without a limiter can go over full scale, which
-/// 16-bit samples would clip before the meter saw it.
+/// The graph's sound alone, as 32-bit float WAV: what `measure_audio` meters.
 pub static AUDIO_ONLY: ExportPreset = ExportPreset {
     id: "audio-only",
     description: "the sound of a sequence as float WAV, for measuring",
@@ -251,10 +244,7 @@ pub const PRESETS: &[ExportPreset] = &[
     },
 ];
 
-/// Whether this machine can render with `preset`, and why not. Software encoders always
-/// can. One that `needs` hardware is tried once per process (`melt::try_preset`): ffmpeg
-/// lists NVENC whether or not there is a GPU, and melt crashes rendering with it where
-/// there is none.
+/// Whether this machine can render with `preset`, and why not.
 pub fn available(preset: &ExportPreset) -> Result<(), String> {
     if preset.needs.is_none() {
         return Ok(());
@@ -289,8 +279,8 @@ mod tests {
         }
     }
 
-    /// A render may set its frames at once, and the preset's quality and speed where it
-    /// has them, which then replace the preset's own; anything else is refused.
+    /// A render may set its frames at once, and the preset's quality and speed where it has them,
+    /// which then replace the preset's own.
     #[test]
     fn a_tuning_is_checked_and_replaces_the_presets_own() {
         let youtube = find("youtube-1080p").unwrap();

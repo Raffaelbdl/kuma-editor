@@ -1,12 +1,4 @@
-// Daemon lifecycle. The shell owns every daemon it starts: port, health, restart, and
-// the kill when the window closes or the app quits.
-//
-// The one it does **not** own is a daemon already serving the same project file. Two
-// daemons writing one `.kuma.json` would each believe they own it — the invariant the
-// design rests on — and that one is usually a `kuma mcp`. So the shell attaches instead,
-// and leaves it running. It is found wherever it listens: `kuma servers` reads the notes
-// every daemon leaves (`crates/kuma-daemon/src/running.rs`), so a `kuma mcp` that started
-// a private daemon on a spare port is joined, not doubled.
+// Daemon lifecycle.
 
 import { ChildProcess, execFile, spawn } from "node:child_process";
 import net from "node:net";
@@ -86,12 +78,7 @@ export interface Running {
   answering: boolean;
 }
 
-/**
- * Every kuma daemon on this machine, by `kuma servers --json` — the one reader of the
- * notes daemons leave, which also drops the notes of daemons that were killed. Empty when
- * it cannot say (a `kuma` from before `servers`, or one that failed): a list missing a
- * daemon only costs the launcher a suggestion.
- */
+/** Every kuma daemon on this machine, by `kuma servers --json`. */
 export async function running(bin: string, timeoutMs = 10_000): Promise<Running[]> {
   let parsed: unknown;
   try {
@@ -111,12 +98,7 @@ export async function running(bin: string, timeoutMs = 10_000): Promise<Running[
     }));
 }
 
-/**
- * The daemon already serving `projectFile`, wherever it listens, or null. 7455 is asked
- * first: one request, and where an agent's `kuma mcp` usually is. Otherwise the notes are
- * read, and a match asked again rather than trusted — the listing compares paths as written
- * and is a moment old, and the wrong project's daemon would show it in this one's window.
- */
+/** The daemon already serving `projectFile`, wherever it listens, or null. */
 async function alreadyServing(bin: string, projectFile: string): Promise<string | null> {
   if (await serves(DEFAULT_URL, projectFile)) return DEFAULT_URL;
   const mine = realpath(projectFile);
@@ -134,8 +116,7 @@ async function portFree(port: number): Promise<boolean> {
   });
 }
 
-/** An ephemeral port the OS says is free. Racy in principle; the daemon's bind is the
- *  real arbiter, and a lost race surfaces as a start failure rather than a wrong port. */
+/** An ephemeral port the OS says is free. */
 async function freePort(): Promise<number> {
   return new Promise((resolve, reject) => {
     const srv = net.createServer();
@@ -148,11 +129,7 @@ async function freePort(): Promise<number> {
   });
 }
 
-/**
- * The port a daemon of our own serves on. 7455 is preferred because that is where
- * `kuma mcp` — and so the `.mcp.json` that `kuma init` writes — looks for a daemon:
- * a project opened there is a project Claude Code can join without configuration.
- */
+/** The port a daemon of our own serves on. */
 async function choosePort(): Promise<number> {
   return (await portFree(DEFAULT_PORT)) ? DEFAULT_PORT : freePort();
 }
@@ -192,8 +169,7 @@ export async function start(opts: StartOptions): Promise<Daemon> {
     daemon.child = null;
   });
 
-  // The daemon loads and validates the project before it binds, so a bad project file
-  // shows up as an exit with a reason on stderr rather than as a timeout.
+  // The daemon loads and validates the project before it binds.
   const deadline = Date.now() + START_TIMEOUT_MS;
   for (;;) {
     if (await serves(url, projectFile)) {

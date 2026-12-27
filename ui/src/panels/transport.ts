@@ -1,6 +1,4 @@
-// The transport, under the frame: back to the start, play, the time; then the preview's
-// resolution, a reload, and the frame size, which is also the control that flips it.
-// Zoom and "+ track" are the timeline's own, in its ruler's corner.
+// The transport, under the frame: back to the start, play, the time.
 
 import { Cmd, run } from "../commands";
 import { button, el, options, setText } from "../dom";
@@ -10,9 +8,7 @@ import { fmtTime, store } from "../store";
 import { orientation } from "../types";
 
 export function mountTransport(host: HTMLElement): void {
-  // Its icon follows the store, swapped only when playing flips: the playhead ticks 25 times
-  // a second. Between the press and the first frame it pulses, and its tooltip says what the
-  // preview is waiting on.
+  // Its icon follows the store, swapped only when playing flips.
   const title = `Play/pause (${keysFor(Cmd.togglePlay)})`;
   const play = button(icon("play"), () => run(Cmd.togglePlay), title, "icon");
   store.select((s) => [s.playing], (s) => {
@@ -29,8 +25,8 @@ export function mountTransport(host: HTMLElement): void {
   time.append(now, dur);
 
   const quality = el("select");
-  // One setting for how big and how exact: ½ decodes the proxies of heavy footage (made in
-  // the background, every frame a keyframe, so seeking is instant), full the files themselves.
+  // One setting for how big and how exact: ½ decodes the proxies of heavy footage (made in the
+  // background, every frame a keyframe, so seeking is instant), full the files themselves.
   quality.title = "Preview: ½ plays proxies of heavy footage, quick to seek; full plays the files themselves";
   options(quality, [{ value: "0.5", label: "½ · proxies" }, { value: "1", label: "full · originals" }]);
   quality.onchange = () => run(Cmd.previewScale, Number(quality.value));
@@ -42,8 +38,8 @@ export function mountTransport(host: HTMLElement): void {
     reload.disabled = s.reloading;
   });
 
-  // Landscape or portrait is nothing but the frame size, so the control that shows it is
-  // the control that flips it: one click swaps width and height.
+  // Landscape or portrait is nothing but the frame size, so the control that shows it is the
+  // control that flips it.
   const size = button("", () => run(Cmd.swapOrientation), "", "size");
 
   host.append(

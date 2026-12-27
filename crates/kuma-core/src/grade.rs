@@ -1,29 +1,4 @@
 //! What a [`Grade`] does to a colour, and the `.cube` LUTs it reads and becomes.
-//!
-//! The compiler never asks MLT to grade step by step: it samples [`Grading::apply`] on a
-//! grid, writes the grid as one 3D LUT ([`Grading::cube`]) and applies that, so a grade is
-//! one filter whatever it holds and the picture is rounded once. Which is also why these
-//! maths are **append-only in behaviour**, like `_vendor/`: a finished video's grade is
-//! recomputed whenever it compiles, so a step that starts returning something else
-//! re-grades it. Add a field rather than change what one means; the tests pin values.
-//!
-//! The steps, in order, on display-encoded R'G'B' from 0 to 1:
-//!
-//! 1. the input LUT (a camera's log into Rec. 709, say);
-//! 2. white balance and exposure, on the light the values stand for (BT.1886's 2.4 gamma
-//!    decodes, and encodes back after);
-//! 3. lift, gain, then gamma, per channel;
-//! 4. contrast about mid grey (18% light, encoded);
-//! 5. blacks, shadows, highlights and whites, on luma, every channel moved alike;
-//! 6. the curve, on each channel; then red's, green's and blue's own;
-//! 7. the hue and saturation curves, on Rec. 709 chroma: hue against saturation, hue
-//!    against hue, hue against luma, luma against saturation, saturation against saturation;
-//! 8. saturation about Rec. 709 luma, then vibrance (more where there is less);
-//! 9. the look, mixed in by `look_amount`;
-//! 10. clamped to 0..1, which is all a LUT can hold.
-//!
-//! Steps 5, 7 and 8's vibrance came after the others, between them: each is skipped while it
-//! is neutral, so a grade without them comes out as it always did.
 
 use std::fmt::Write;
 use std::path::{Path, PathBuf};
@@ -31,8 +6,7 @@ use std::sync::Arc;
 
 use crate::model::Grade;
 
-/// The edge of the grid a grade is written as: 33³ is what grading tools exchange, and
-/// tetrahedral interpolation between its points is far below 8-bit rounding.
+/// The edge of the grid a grade is written as.
 pub const GRID: usize = 33;
 
 /// Display encoding, as BT.1886 has it for a studio monitor.
@@ -63,8 +37,8 @@ pub(crate) fn encode(light: f64) -> f64 {
     light.powf(1.0 / DISPLAY_GAMMA)
 }
 
-/// The ranges a grade's settings take: the validator holds a grade to them, and a match
-/// solves within them, so a grade it answers can always be written.
+/// The ranges a grade's settings take: the validator holds a grade to them, and a match solves
+/// within them.
 impl Grade {
     pub const TEMPERATURE: std::ops::RangeInclusive<f64> = -2.0..=2.0;
     pub const TINT: std::ops::RangeInclusive<f64> = -1.0..=1.0;
@@ -74,22 +48,19 @@ impl Grade {
     pub const LOOK_AMOUNT: std::ops::RangeInclusive<f64> = 0.0..=1.0;
     /// Each channel of lift, gamma and gain.
     pub const WHEEL: std::ops::RangeInclusive<f64> = -1.0..=1.0;
-    /// Blacks, shadows, highlights, whites and vibrance; and what a hue, luma or saturation
-    /// curve's points may ask for.
+    /// Blacks, shadows, highlights, whites and vibrance.
     pub const TONE: std::ops::RangeInclusive<f64> = -1.0..=1.0;
     /// The light: what a grade's keys may set, in [`Grade::light_at`]'s order.
     pub const LIGHT: [&'static str; 3] = ["temperature", "tint", "exposure"];
 
-    /// The light as key `k` has it, the static values filling in what it leaves out; the
-    /// static light with no key.
+    /// The light as key `k` has it, the static values filling in what it leaves out.
     pub fn light_at(&self, k: Option<&crate::model::Keyframe>) -> [f64; 3] {
         let stat = [self.temperature, self.tint, self.exposure];
         std::array::from_fn(|i| k.map_or(stat[i], |k| k.or(Grade::LIGHT[i], stat[i])))
     }
 
-    /// Whether it leaves every colour as it is — nothing set, which the compiler leaves
-    /// out. Read off the settings alone: a grade with a LUT is never neutral, so this needs
-    /// no file.
+    /// Whether it leaves every colour as it is — nothing set, which the compiler leaves out. Read
+    /// off the settings alone: a grade with a LUT is never neutral, so this needs no file.
     pub fn is_neutral(&self) -> bool {
         self.input_lut.is_none()
             && (self.look.is_none() || self.look_amount == 0.0)
@@ -106,11 +77,7 @@ impl Grade {
             && Grading::curves(self).iter().all(Option::is_none)
     }
 
-    /// A keyed grade as the compiler applies it: its input conversion, when it has one, and
-    /// the rest without its light — each a grade of its own, a LUT apiece — for the light to
-    /// move between them as a gain per channel ([`light_scale`]). Step 2 is a gain on light,
-    /// which is a gain on display values too, so this is the grade's own maths; the parts
-    /// round and clip to the frame's range between them, as one LUT does not.
+    /// A keyed grade as the compiler applies it: its input conversion, when it has one.
     pub fn keyed_parts(&self) -> (Option<Grade>, Grade) {
         let input = self.input_lut.is_some().then(|| Grade { input_lut: self.input_lut.clone(), ..Grade::default() });
         let rest = Grade { input_lut: None, temperature: 0.0, tint: 0.0, exposure: 0.0, mask: None, keyframes: Vec::new(), ..self.clone() };
@@ -122,8 +89,7 @@ impl Grade {
         [("curve_r", &self.curve_r), ("curve_g", &self.curve_g), ("curve_b", &self.curve_b)]
     }
 
-    /// The curves against hue (whose points wrap round) and against luma and saturation, as
-    /// stored, in step 7's order.
+    /// The curves against hue (whose points wrap round) and against luma and saturation.
     pub fn hue_curves(&self) -> [(&'static str, &Vec<[f64; 2]>, bool); 5] {
         [
             ("hue_sat", &self.hue_sat, true),
@@ -153,25 +119,20 @@ enum Table {
 }
 
 impl Lut {
-    /// Parse a `.cube`'s text. Keywords it does not know are skipped, as the format says.
-    /// Read and parse a `.cube` file, its bytes alongside (what the compiler hashes): the
-    /// one way every reader of a grade's LUTs reads one, so they agree on what reads.
+    /// Parse a `.cube`'s text.
     pub fn load(path: &Path) -> Result<(Vec<u8>, Lut), String> {
         let bytes = std::fs::read(path).map_err(|e| e.to_string())?;
         let lut = Lut::from_bytes(&bytes)?;
         Ok((bytes, lut))
     }
 
-    /// The LUT at `path`, parsed once and remembered as long as its size and time do not
-    /// change — or why it will not read. Every edit validates every grade on every clip, and
-    /// the live preview asks for a grade's table at the rate a control is dragged; a 65³
-    /// `.cube` takes tens of milliseconds to parse.
+    /// The LUT at `path`, parsed once and remembered as long as its size and time do not change.
     pub fn cached(path: &Path) -> Result<Arc<Lut>, String> {
         remembered(path, |p| Lut::load(p).map(|(_, lut)| Arc::new(lut)))
     }
 
-    /// Parse a `.cube` file's bytes, which are text (stray non-UTF-8 bytes are in comments
-    /// or titles at worst, and do not stop the table reading).
+    /// Parse a `.cube` file's bytes, which are text (stray non-UTF-8 bytes are in comments or
+    /// titles at worst, and do not stop the table reading).
     pub fn from_bytes(bytes: &[u8]) -> Result<Lut, String> {
         Lut::parse(&String::from_utf8_lossy(bytes))
     }
@@ -238,8 +199,8 @@ impl Lut {
         Ok(Lut { min, max, table })
     }
 
-    /// The colour `c` becomes: linear between a 1D table's entries, tetrahedral inside a
-    /// 3D table's cells — what ffmpeg's `lut3d` does by default, and what keeps a grey grey.
+    /// The colour `c` becomes: linear between a 1D table's entries, tetrahedral inside a 3D table's
+    /// cells.
     pub fn apply(&self, c: [f64; 3]) -> [f64; 3] {
         let at = |i: usize, n: usize| ((c[i] - self.min[i]) / (self.max[i] - self.min[i])).clamp(0.0, 1.0) * (n - 1) as f64;
         match &self.table {
@@ -259,8 +220,7 @@ impl Lut {
                 let (dr, dg, db) = (x - r0 as f64, y - g0 as f64, z - b0 as f64);
                 let p = |r: usize, g: usize, b: usize| data[(r0 + r) + (g0 + g) * n + (b0 + b) * n * n];
                 let (c000, c111) = (p(0, 0, 0), p(1, 1, 1));
-                // The cube's diagonal splits it into six tetrahedra; the ordering of the
-                // three fractions says which one the point is in, and its three edges.
+                // The cube's diagonal splits it into six tetrahedra.
                 let (a, wa, b, wb, w3) = if dr > dg {
                     if dg > db {
                         (p(1, 0, 0), dr, p(1, 1, 0), dg, db)
@@ -282,9 +242,8 @@ impl Lut {
     }
 }
 
-/// What `load` makes of the file at `path`, remembered as long as the file's size and time
-/// do not change — failures too, so a broken file is not read again on every edit. One store
-/// for every kind of file a grade reads, each kind by its own type.
+/// What `load` makes of the file at `path`, remembered as long as the file's size and time do not
+/// change.
 pub(crate) fn remembered<T: Clone + Send + 'static>(path: &Path, load: impl FnOnce(&Path) -> Result<T, String>) -> Result<T, String> {
     type Stamp = (u64, Option<std::time::SystemTime>);
     type Seen = std::collections::HashMap<(std::any::TypeId, PathBuf), (Stamp, Box<dyn std::any::Any + Send>)>;
@@ -326,23 +285,20 @@ pub struct Grading<'a> {
     curve: Option<Curve>,
     /// Red's, green's and blue's own curves.
     channels: [Option<Curve>; 3],
-    /// Hue against saturation, hue, luma; luma against saturation; saturation against
-    /// saturation — the step 7 curves, in that order.
+    /// Hue against saturation, hue, luma; luma against saturation; saturation against saturation.
     hue: [Option<Curve>; 5],
     /// White balance and exposure as one gain per channel on linear light.
     light: [f64; 3],
 }
 
 impl<'a> Grading<'a> {
-    /// `inputs` are the grade's files, read ([`Inputs::load`]); the caller reads them, since
-    /// where a path resolves is the project's business.
+    /// `inputs` are the grade's files, read ([`Inputs::load`]).
     pub fn new(grade: &'a Grade, inputs: Inputs) -> Self {
         let [curve, r, g, b, hue @ ..] = Grading::curves(grade);
         Grading { grade, inputs, curve, channels: [r, g, b], hue, light: light_gains(grade.temperature, grade.tint, grade.exposure) }
     }
 
-    /// Every curve of `grade`, `None` for one that changes nothing: the master curve, red's,
-    /// green's, blue's, then step 7's.
+    /// Every curve of `grade`, `None` for one that changes nothing.
     fn curves(grade: &Grade) -> [Option<Curve>; 9] {
         let [r, g, b] = grade.channel_curves().map(|(_, pts)| Curve::through(pts));
         let [hs, hh, hl, ls, ss] = grade.hue_curves().map(|(_, pts, wraps)| if wraps { Curve::periodic(pts) } else { Curve::offset(pts) });
@@ -369,8 +325,8 @@ impl<'a> Grading<'a> {
         }
         let tones = [g.blacks, g.shadows, g.highlights, g.whites];
         if tones != [0.0; 4] {
-            // Four bumps that sum to at most 1: at black, a third of the way up, two thirds
-            // of the way up and at white.
+            // Four bumps that sum to at most 1: at black, a third of the way up, two thirds of the
+            // way up and at white.
             let y = luma(c);
             let (v, w) = (y.clamp(0.0, 1.0), 1.0 - y.clamp(0.0, 1.0));
             let weights = [w.powi(4), 6.75 * v * w * w, 6.75 * v * v * w, v.powi(4)];
@@ -405,9 +361,8 @@ impl<'a> Grading<'a> {
         c.map(|v| v.clamp(0.0, 1.0))
     }
 
-    /// Step 7: every curve read at the colour as it comes in — its hue, luma and saturation —
-    /// then chroma turned, scaled, and luma scaled, all in Rec. 709 Y'CbCr, so a grey (no
-    /// chroma, no hue) stays where it is whatever the curves say.
+    /// Step 7: every curve read at the colour as it comes in — its hue, luma and saturation — then
+    /// chroma turned, scaled.
     fn hue_curves(&self, c: [f64; 3]) -> [f64; 3] {
         let y = luma(c);
         let (cb, cr) = ((c[2] - y) / CB, (c[0] - y) / CR);
@@ -422,8 +377,7 @@ impl<'a> Grading<'a> {
         [r, (y - LUMA[0] * r - LUMA[2] * b) / LUMA[1], b]
     }
 
-    /// The grade as a `.cube` of [`GRID`]³ points, red fastest — the file the compiler
-    /// hands MLT. The same grade always writes the same bytes.
+    /// The grade as a `.cube` of [`GRID`]³ points, red fastest — the file the compiler hands MLT.
     pub fn cube(&self) -> String {
         let n = GRID;
         let mut out = format!("# A kuma grade, sampled from its settings: edit those, not this.\nLUT_3D_SIZE {n}\n");
@@ -442,14 +396,11 @@ impl<'a> Grading<'a> {
 }
 
 /// Step 2 as a gain per channel on display values: what a keyed grade's light compiles to.
-/// BT.1886 is a power law, so a gain on light is a gain on the values that stand for it.
 pub fn light_scale(temperature: f64, tint: f64, exposure: f64) -> [f64; 3] {
     light_gains(temperature, tint, exposure).map(encode)
 }
 
-/// White balance and exposure as gains on linear light. Temperature moves red and blue
-/// a stop apart at ±1, tint moves green by half a stop, and the three are then scaled so a
-/// white keeps its luminance — white balance is not exposure.
+/// White balance and exposure as gains on linear light.
 fn light_gains(temperature: f64, tint: f64, exposure: f64) -> [f64; 3] {
     if temperature == 0.0 && tint == 0.0 && exposure == 0.0 {
         return [1.0; 3];
@@ -460,8 +411,8 @@ fn light_gains(temperature: f64, tint: f64, exposure: f64) -> [f64; 3] {
     wb.map(|w| w / y * ev)
 }
 
-/// A monotone cubic through points (Fritsch–Carlson): between two points it never leaves
-/// the range they span, so a curve cannot ring past what its points ask for.
+/// A monotone cubic through points (Fritsch–Carlson): between two points it never leaves the range
+/// they span.
 #[derive(Debug, Clone)]
 struct Curve {
     x: Vec<f64>,
@@ -472,20 +423,19 @@ struct Curve {
 }
 
 impl Curve {
-    /// The curve through `points` and the corners it is not told otherwise about; `None`
-    /// when that is the straight line. The points are the validator's to check.
+    /// The curve through `points` and the corners it is not told otherwise about.
     fn through(points: &[[f64; 2]]) -> Option<Curve> {
         Curve::cornered(points, 1.0)
     }
 
-    /// A curve of amounts, 0 for none: through `points` and `[0, 0]`, `[1, 0]` unless they
-    /// say otherwise; `None` when it is 0 everywhere.
+    /// A curve of amounts, 0 for none: through `points` and `[0, 0]`, `[1, 0]` unless they say
+    /// otherwise.
     fn offset(points: &[[f64; 2]]) -> Option<Curve> {
         Curve::cornered(points, 0.0)
     }
 
-    /// A curve of amounts round a circle: through `points` (`x` in 0..1) and on round, so
-    /// past the last point it bends towards the first; `None` when it is 0 everywhere.
+    /// A curve of amounts round a circle: through `points` (`x` in 0..1) and on round, so past the
+    /// last point it bends towards the first.
     fn periodic(points: &[[f64; 2]]) -> Option<Curve> {
         if points.iter().all(|p| p[1] == 0.0) {
             return None;
@@ -494,9 +444,7 @@ impl Curve {
         Some(Curve::monotone(&pts, true))
     }
 
-    /// The curve through `points`, `[0, 0]` before and `[1, end]` after unless points sit
-    /// there; `None` when there are none, or when it is the line from one corner to the
-    /// other, which changes nothing.
+    /// The curve through `points`, `[0, 0]` before and `[1, end]` after unless points sit there.
     fn cornered(points: &[[f64; 2]], end: f64) -> Option<Curve> {
         let mut pts = points.to_vec();
         if pts.first()?[0] > 0.0 {
@@ -536,8 +484,8 @@ impl Curve {
         Curve { x, y, m, wraps }
     }
 
-    /// The curve at `v`; past its ends it goes on straight, along its end slopes (or round,
-    /// for one that wraps).
+    /// The curve at `v`; past its ends it goes on straight, along its end slopes (or round, for one
+    /// that wraps).
     fn at(&self, v: f64) -> f64 {
         let v = if self.wraps { v.rem_euclid(1.0) } else { v };
         let (x, y, m) = (&self.x, &self.y, &self.m);
@@ -581,8 +529,7 @@ mod tests {
         assert!(Grade { curve: vec![[0.5, 0.5]], ..Grade::default() }.is_neutral());
     }
 
-    /// The values a finished video's grade comes out at. These are the module's contract:
-    /// if one of them has to change, the change re-grades every video that uses the step.
+    /// The values a finished video's grade comes out at.
     #[test]
     fn each_step_keeps_the_values_it_has_always_given() {
         let grey = [0.5, 0.5, 0.5];
@@ -603,8 +550,7 @@ mod tests {
         }
     }
 
-    /// The same, for the steps that came later: tones, vibrance, the channels' curves and
-    /// step 7's. Worked out apart from this code, from the formulas in the module's steps.
+    /// The same, for the steps that came later: tones, vibrance, the channels' curves and step 7's.
     #[test]
     fn the_later_steps_keep_the_values_they_have_always_given() {
         let c = [0.6, 0.5, 0.4];
@@ -669,8 +615,8 @@ mod tests {
         assert!(close(converted(&Grade { saturation: 0.0, ..input }, c), [y; 3]));
     }
 
-    /// A keyed grade's parts — input, a gain, the rest — make what the grade makes, for a
-    /// colour none of them clips.
+    /// A keyed grade's parts — input, a gain, the rest — make what the grade makes, for a colour
+    /// none of them clips.
     #[test]
     fn a_keyed_grade_in_parts_is_the_grade() {
         let g = Grade { input_lut: Some("in.cube".into()), temperature: 0.4, tint: -0.2, exposure: 0.3, lift: Rgb { r: 0.02, g: 0.0, b: -0.02 }, contrast: 1.2, saturation: 0.9, ..Grade::default() };
@@ -714,8 +660,8 @@ mod tests {
         }
     }
 
-    /// The editor draws the curve with its own copy of this interpolation
-    /// (`ui/src/curve.ts`), and its test pins these same values: change one, change both.
+    /// The editor draws the curve with its own copy of this interpolation (`ui/src/curve.ts`), and
+    /// its test pins these same values.
     #[test]
     fn the_curve_draws_what_the_editor_draws() {
         let xs = [0.0, 0.1, 0.2, 0.3, 0.35, 0.5, 0.52, 0.6, 0.7, 0.8, 0.9, 1.0];
@@ -734,8 +680,8 @@ mod tests {
         }
     }
 
-    /// The curves of amounts, which the editor draws with its copy too
-    /// (`ui/test/curve.test.mjs` pins the same values).
+    /// The curves of amounts, which the editor draws with its copy too (`ui/test/curve.test.mjs`
+    /// pins the same values).
     #[test]
     fn the_amount_curves_draw_what_the_editor_draws() {
         let xs = [0.0, 0.1, 0.2, 0.3, 0.35, 0.5, 0.52, 0.6, 0.7, 0.8, 0.9, 1.0];

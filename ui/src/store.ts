@@ -5,28 +5,18 @@ import { allClips, clipPathOf, fpsValue, freeId, isFinal, isFileSource, isOverla
 /** A clip found in the project: where it is, as the record every edit of it starts from. */
 export interface Found { seq: string; track: Track; ti: number; clip: Clip; ci: number }
 
-/**
- * What the inspector is showing — the model's own split: what is shown lives on the entry,
- * when it is shown lives on the clip. Clips come as a list because copying, deleting and
- * splitting all act on several at once; a bin entry does not, because every entry action
- * is about *that* entry. The list is in click order, so its last member is the one a
- * single-clip action means.
- */
+/** What the inspector is showing — the model's own split. */
 export type Selection = { kind: "clip"; ids: string[] } | { kind: "bin"; id: string } | { kind: "blueprint"; id: string }
   /** A transition, by its track and the two clips it joins: it has no id of its own. */
   | { kind: "transition"; track: string; from: string; to: string } | null;
 
-/** A clip waiting to be pasted, with the track it came off. The *kind* travels rather than
- *  being derived from the entry — a video file on an audio track is an audio clip — and
- *  the *id* travels because a copy of several keeps them on their own tracks. */
+/** A clip waiting to be pasted, with the track it came off. */
 export interface ClipboardEntry { clip: Clip; track: string; kind: TrackKind }
 
 /** What was copied or cut: one clip, or several with the shape they were in. */
 export interface Clipboard { entries: ClipboardEntry[] }
 
-/** The tab that shows the sequence being edited. Not a bin id — ids must match
- *  `[A-Za-z_][A-Za-z0-9_-]*`, so the empty string can never name an entry and the two
- *  kinds of tab cannot collide. */
+/** The tab that shows the sequence being edited. */
 export const SEQUENCE_TAB = "";
 
 export interface State {
@@ -41,35 +31,28 @@ export interface State {
   fonts: FontFamily[];
   /** Bumped when a preview render finishes: preview images' cache key. */
   previewStamp: number;
-  /** The sequence open for editing. The daemon owns this (the preview compiles it), so it
-   *  is set through the API rather than locally. Empty until the first load. */
+  /** The sequence open for editing. */
   sequence: string;
   selection: Selection;
-  /** The track a paste lands on: the one last clicked, by id, because indices shift when
-   *  a track is added. Null until a track has been clicked, and dropped when the one it
-   *  names leaves the open sequence. View state, like the selection. */
+  /** The track a paste lands on: the one last clicked, by id, because indices shift when a
+   *  track is added. */
   track: string | null;
-  /** What was last copied or cut. Held here, not in the document: copying is not an edit,
-   *  so it costs no revision and survives switching sequences. The paste is the edit. */
+  /** What was last copied or cut. */
   clipboard: Clipboard | null;
-  /** Effects copied off a clip, to paste onto others — a grade matched on one shot, onto
-   *  the rest. View state, like the clip clipboard. */
+  /** Effects copied off a clip, to paste onto others. */
   effectClipboard: Effect[] | null;
   /** An asked-for preview reload is in flight: it can bake, which takes seconds. */
   reloading: boolean;
   playhead: number;
   playing: boolean;
-  /** Play was pressed and no frame has come back yet: what the preview is waiting on, said
-   *  on the button and the stage. Empty once a frame arrives or playback stops. */
+  /** Play was pressed and no frame has come back yet. */
   starting: string;
   /** pixels per second */
   zoom: number;
-  /** Which editor the centre shows: `SEQUENCE_TAB` for the sequence monitor, else the bin
-   *  id of an entry open in its own tab — an overlay on the workbench, a picture, video or
-   *  sound in the viewer. View state, like the selection. */
+  /** Which editor the centre shows: `SEQUENCE_TAB` for the sequence monitor, else the bin id of
+   *  an entry open in its own tab. */
   tab: string;
-  /** Sequences open as tabs, oldest first. Only one is *being edited* — `sequence`, which
-   *  the daemon owns — so these are the ones a click away rather than several at once. */
+  /** Sequences open as tabs, oldest first. */
   sequences: string[];
   /** Bin entries open as tabs, oldest first: overlays and media (`isEntryTab`). */
   entries: string[];
@@ -77,8 +60,7 @@ export interface State {
   jobs: Record<number, Job>;
   /** The project's history, newest first: every step, who made it, and refused patches. */
   history: HistoryEntry[];
-  /** Every sequence's markers as the daemon lists them: who left each, and whether it is
-   *  waiting for the agent. The open sequence's own are also `store.markers`, the document's. */
+  /** Every sequence's markers as the daemon lists them. */
   markerList: MarkerInfo[];
 }
 
@@ -96,11 +78,8 @@ class Store {
     return () => this.listeners.delete(fn);
   }
 
-  /**
-   * Subscribe to a slice of the state: `fn` runs only when one of the picked values
-   * changes (by identity). Use this for anything that rebuilds DOM — the playhead moves
-   * 25× per second during playback and must not re-render panels.
-   */
+  /** Subscribe to a slice of the state: `fn` runs only when one of the picked values changes
+   *  (by identity). */
   select(pick: (s: State) => unknown[], fn: Listener): () => void {
     let last: unknown[] | null = null;
     return this.subscribe((s) => {
@@ -111,13 +90,11 @@ class Store {
     });
   }
 
-  /** Job `id` once it has ended, from the events the daemon sends about it — which carry
-   *  its result, so there is nothing to ask for. */
+  /** Job `id` once it has ended, from the events the daemon sends about it. */
   awaitJob(id: number): Promise<Job> {
     return new Promise((resolve) => {
       let ended = false;
-      // `select` calls back at once with what the store has, before `stop` is assigned: a
-      // job already over is caught by `ended`.
+      // `select` calls back at once with what the store has, before `stop` is assigned.
       const stop = this.select((s) => [s.jobs[id]], (s) => {
         const job = s.jobs[id];
         if (ended || !job || !isFinal(job)) return;
@@ -143,15 +120,14 @@ class Store {
     void this.reloadFonts();
     subscribeEvents((e) => this.onEvent(e), (connected) => {
       this.set({ connected });
-      // Events only say what happens from now on: what is already queued or running (or
-      // happened while the socket was down) comes from the daemon's own table.
+      // Events only say what happens from now on: what is already queued or running (or happened
+      // while the socket was down) comes from the daemon's own table.
       if (connected) { void this.loadJobs(); void this.loadSession(); }
     });
   }
 
-  /** The session's side of the project, the history and the markers, from the daemon's
-   *  own tables, as jobs are: events only say what happens from now on. A daemon older
-   *  than these endpoints answers 404, and the panels say there is nothing yet. */
+  /** The session's side of the project, the history and the markers, from the daemon's own
+   *  tables, as jobs are. */
   private loadSession() {
     api.history().then((h) => this.set({ history: h.entries })).catch(() => {});
     // After this, every change to them comes as a `markers` event carrying the list.
@@ -165,36 +141,26 @@ class Store {
     } catch { /* an older daemon, or a dropped socket: events still arrive */ }
   }
 
-  /**
-   * Open a sequence for editing, and give it a tab. The daemon holds the open sequence and
-   * the engine holds its compiled timeline, so this is a round trip rather than a local
-   * flag — which is also why the tabs are a list of sequences one click away rather than
-   * several open at once. Switching costs a compile; that is the honest price.
-   */
+  /** Open a sequence for editing, and give it a tab. */
   async openSequence(id: string) {
     if (id === this.state.sequence) {
       // Already the one being edited: the click is asking for the monitor, not a reload.
       this.set({ sequences: withId(this.state.sequences, id), tab: SEQUENCE_TAB });
       return;
     }
-    // Stop first: the preview is about to show another timeline, and the transport will
-    // drive that one. Playback carrying on through the round trip is playback nobody can
-    // reach.
+    // Stop first: the preview is about to show another timeline.
     if (this.state.playing) this.set({ playing: false });
     try {
       const { current } = await api.openSequence(id);
-      // The daemon has the last word on what is open (it falls back to the master for a
-      // sequence that has gone), so the tab follows `current`, not what was asked for.
-      // Opening a timeline is asking to look at it: the monitor comes forward with it.
+      // The daemon has the last word on what is open (it falls back to the master for a sequence
+      // that has gone).
       this.set({ sequence: current, sequences: withId(this.state.sequences, current), selection: null, track: null, playhead: 0, tab: SEQUENCE_TAB });
     } catch (e) {
       toast((e as Error).message, "err");
     }
   }
 
-  /** Close a sequence tab. Only the tab — the sequence stays in the bin, and the picker
-   *  reopens it. The last one stays put: the daemon always has a sequence open, so a
-   *  strip with none would be a lie about what the preview is showing. */
+  /** Close a sequence tab. */
   async closeSequence(id: string) {
     const rest = this.state.sequences.filter((x) => x !== id);
     if (!rest.length) return;
@@ -223,17 +189,12 @@ class Store {
       const { type: _, ...job } = e;
       this.set({ jobs: { ...this.state.jobs, [e.id]: job }, ...(e.kind === "thumbs" && e.state === "done" ? { previewStamp: e.id } : {}) });
       if (e.state === "failed") toast(`${e.kind} failed: ${e.message}`, "err", 12000);
-      // A job nobody asked for (a proxy, a preview bake) is the daemon's own errand: only
-      // its failure is news.
+      // A job nobody asked for (a proxy, a preview bake) is the daemon's own errand.
       else if ((e.state === "done" || e.state === "cancelled") && e.asked_by) toast(`${e.kind} ${e.state}`, "ok", 4000);
     }
   }
 
-  /**
-   * Refetch the project. A refresh requested while one is in flight runs once more after
-   * it, so a burst of revisions (an agent applying several patches) never leaves the UI
-   * on a stale one.
-   */
+  /** Refetch the project. */
   refresh(): Promise<void> {
     if (this.refreshing) {
       this.refreshAgain = true;
@@ -244,17 +205,13 @@ class Store {
         do {
           this.refreshAgain = false;
           const [project, manifests] = await Promise.all([api.project(), api.overlays().catch(() => this.state.manifests)]);
-          // The open sequence can be deleted out from under us (undo, an agent edit); the
-          // daemon falls back to the master and so do we, rather than showing nothing.
+          // The open sequence can be deleted out from under us (undo, an agent edit).
           const sequence = sequenceOf(project, this.state.sequence) ? this.state.sequence : project.master;
           const selection = this.stillThere(project, this.state.selection);
           // The focused track can go the same way the selection can (undo, an agent edit).
           const track = sequenceOf(project, sequence)?.tracks.some((t) => t.id === this.state.track) ? this.state.track : null;
-          // A tab's subject can be removed out from under us (undo, an agent edit), so
-          // every tab is checked against the document it names — and the one being
-          // edited always has a tab, whether it was opened or fallen back to.
-          // Kept as they were when nothing went: a new array is a change to everything that
-          // follows it, and an edit rarely touches them.
+          // A tab's subject can be removed out from under us (undo, an agent edit), so every tab is
+          // checked against the document it names.
           const sequences = same(this.state.sequences, withId(this.state.sequences.filter((id) => sequenceOf(project, id)), sequence));
           const entries = same(this.state.entries, this.state.entries.filter((id) => isEntryTab(project, id)));
           const tab = entries.includes(this.state.tab) ? this.state.tab : SEQUENCE_TAB;
@@ -269,9 +226,7 @@ class Store {
     return this.refreshing;
   }
 
-  /** Re-read the fonts, and the editor's own `@font-face` for them, which is what lets the
-   *  picker show each family in its face. A font is a file, not an edit, so nothing else
-   *  says when one arrives. */
+  /** Re-read the fonts, and the editor's own `@font-face` for them. */
   async reloadFonts() {
     const fonts = await api.fonts().catch(() => this.state.fonts);
     let link = document.getElementById("kuma-fonts") as HTMLLinkElement | null;
@@ -290,8 +245,7 @@ class Store {
     this.set({ manifests: await api.overlays() });
   }
 
-  /** A selection survives a refresh only while the things it names still exist — each of
-   *  them, so deleting one of three selected clips leaves the other two selected. */
+  /** A selection survives a refresh only while the things it names still exist. */
   private stillThere(project: Project, sel: Selection): Selection {
     if (!sel) return null;
     if (sel.kind === "bin") return sel.id in project.bin ? sel : null;
@@ -303,13 +257,8 @@ class Store {
     return ids.length === sel.ids.length ? sel : ids.length ? { kind: "clip", ids } : null;
   }
 
-  /**
-   * Open a bin entry in its own tab and bring it forward — an overlay on the workbench, a
-   * picture, video or sound in the viewer — from the bin, the inspector, or its own tab,
-   * which is the same act whether or not the tab is already there. Selecting it too is the
-   * point rather than a courtesy: the inspector is where a bin entry is edited, and neither
-   * panel grows a second copy of it.
-   */
+  /** Open a bin entry in its own tab and bring it forward — an overlay on the workbench, a
+   *  picture, video or sound in the viewer — from the bin, the inspector, or its own tab. */
   openEntry(id: string) {
     if (!isEntryTab(this.state.project, id)) {
       toast(`${id} has no tab of its own: only overlays and media open on their own`, "err");
@@ -318,16 +267,14 @@ class Store {
     this.set({ entries: withId(this.state.entries, id), tab: id, selection: { kind: "bin", id } });
   }
 
-  /** Close an entry's tab. Only the tab: the entry stays in the bin, where it is the thing
-   *  every clip plays. */
+  /** Close an entry's tab. */
   closeEntry(id: string) {
     const entries = this.state.entries.filter((x) => x !== id);
     const tab = this.state.tab === id ? entries.at(-1) ?? SEQUENCE_TAB : this.state.tab;
     this.set({ entries, tab });
   }
 
-  /** Point the inspector at a clip, a bin entry or a blueprint, and at nothing else.
-   *  (`select` above is the subscription helper; these are deliberately not the same word.) */
+  /** Point the inspector at a clip, a bin entry or a blueprint, and at nothing else. */
   selectItem(kind: "clip" | "bin" | "blueprint", id: string) {
     this.set({ selection: kind === "clip" ? { kind: "clip", ids: [id] } : { kind, id } });
   }
@@ -336,8 +283,7 @@ class Store {
     this.set({ selection: { kind: "transition", track, from, to } });
   }
 
-  /** The selected transition's track and where it is — in the open sequence, since that
-   *  is the only one a transition can be clicked on. */
+  /** The selected transition's track and where it is. */
   findTransition(project: Project | null, sel: { track: string; from: string; to: string }): { ti: number; track: Track; x: Transition } | null {
     const tracks = project ? sequenceOf(project, this.state.sequence)?.tracks ?? [] : [];
     const ti = tracks.findIndex((t) => t.id === sel.track);
@@ -346,16 +292,13 @@ class Store {
   }
 
   /** Point the inspector at several clips, and aim the next paste at a track in the same
-   *  update — clicking a clip is also clicking its track, and that is one notification.
-   *  A clip in a group brings its group: expanding here is what stops a gesture forgetting. */
+   *  update. */
   selectClips(ids: string[], track?: string) {
     const all = this.groupmates(ids);
     this.set({ selection: all.length ? { kind: "clip", ids: all } : null, ...(track === undefined ? {} : { track }) });
   }
 
-  /** Add a clip to the selection, or take it out again: Ctrl/Cmd- or Shift-click. A group
-   *  goes in and comes out whole. The one just clicked goes last, so it is the one the
-   *  inspector edits. */
+  /** Add a clip to the selection, or take it out again: Ctrl/Cmd- or Shift-click. */
   toggleClip(id: string, track?: string) {
     const mates = new Set(this.groupmates([id]));
     const rest = this.selectedClips.filter((x) => !mates.has(x));
@@ -363,9 +306,7 @@ class Store {
     this.selectClips(rest.length === this.selectedClips.length ? [...rest, id] : rest, track);
   }
 
-  /** These clips and everything grouped with them, on the open sequence. The ones asked
-   *  for keep their order and stay last, because the last clicked is the one a single-clip
-   *  action means. */
+  /** These clips and everything grouped with them, on the open sequence. */
   groupmates(ids: string[]): string[] {
     const asked = new Set(ids);
     const clips = this.tracks.flatMap((t) => t.clips);
@@ -374,8 +315,7 @@ class Store {
     return [...clips.filter((c) => c.group && groups.has(c.group) && !asked.has(c.id)).map((c) => c.id), ...ids];
   }
 
-  /** Aim the next paste at a track: a paste needs a *where* as well as a *when*, and the
-   *  playhead only answers the second half. */
+  /** Aim the next paste at a track: a paste needs a *where* as well as a *when*. */
   focusTrack(id: string | null) {
     this.set({ track: id });
   }
@@ -393,10 +333,7 @@ class Store {
   async undo() { await this.reach((await api.undo()).revision); }
   async redo() { await this.reach((await api.redo()).revision); }
 
-  /** Be at `revision` (or past it). Its `project_changed` usually lands while the request
-   *  that made it is still answering, and has a refresh under way already: wait for that,
-   *  and fetch again only if it read an older document. Refreshing regardless fetched and
-   *  redrew every edit twice. */
+  /** Be at `revision` (or past it). */
   async reach(revision: number | null): Promise<void> {
     if (this.refreshing) await this.refreshing;
     if (revision === null || (this.state.project?.revision ?? -1) < revision) await this.refresh();
@@ -435,8 +372,7 @@ class Store {
     return this.state.project ? fpsValue(this.state.project.fps) : 30;
   }
 
-  /** Duration of the sequence being edited, not of the whole project. Kept until the
-   *  document or the sequence changes: a seek asks for it on every pointer move. */
+  /** Duration of the sequence being edited, not of the whole project. */
   get duration(): number {
     const p = this.state.project;
     if (!p) return 0;
@@ -463,9 +399,7 @@ class Store {
     return seqPath(this.state.sequence);
   }
 
-  /** Find a clip anywhere in the project; ids are unique across every sequence. The preview
-   *  asks for every visible overlay on every frame, and the inspector on every change, so
-   *  the clips are indexed once per document — it is replaced, never changed, by an edit. */
+  /** Find a clip anywhere in the project; ids are unique across every sequence. */
   findClip(id: string | null): Found | null {
     const p = this.state.project;
     if (!p || !id) return null;
@@ -495,14 +429,13 @@ class Store {
     return f ? clipPathOf(f) : null;
   }
 
-  /** A clip id free across the whole project: ids are global, not per sequence. `minted`
-   *  names the ids a patch has already taken but not yet added. */
+  /** A clip id free across the whole project: ids are global, not per sequence. */
   newId(prefix: string, minted: Iterable<string> = []): string {
     return freeId(prefix, [...allClips(this.state.project!).map((c) => c.id), ...minted]);
   }
 
-  /** A group id free across the whole project: minting project-wide keeps a pasted group
-   *  from meeting its twin on another timeline. */
+  /** A group id free across the whole project: minting project-wide keeps a pasted group from
+   *  meeting its twin on another timeline. */
   newGroupId(minted: Iterable<string> = []): string {
     const p = this.state.project!;
     return freeId("g", [...allClips(p).flatMap((c) => (c.group ? [c.group] : [])), ...minted]);
@@ -514,8 +447,7 @@ class Store {
     return freeId(prefix, [...sequenceIds(p).flatMap((id) => sequenceOf(p, id)!.tracks.map((t) => t.id)), ...minted]);
   }
 
-  /** Half a frame: the tolerance for "on the same frame", since the playhead is on the
-   *  frame grid and a keyframe or a cut need not be. */
+  /** Half a frame: the tolerance for "on the same frame". */
   get halfFrame(): number {
     return 0.5 / this.fps;
   }
@@ -526,9 +458,7 @@ class Store {
     return Math.max(0, Math.round(t * f) / f);
   }
 
-  /** Jump to the nearest cut before or after the playhead — Alt+←/→. A cut is any clip's
-   *  start or end on the open sequence, whichever track, plus 0. Nothing that way means
-   *  staying put. */
+  /** Jump to the nearest cut before or after the playhead — Alt+←/→. */
   seekEdge(dir: -1 | 1) {
     const edges = [0, ...this.tracks.flatMap((t) => t.clips.flatMap((c) => [c.start, c.end]))];
     const t = nearest(edges, this.state.playhead, dir, this.halfFrame);
@@ -569,8 +499,7 @@ export function toast(text: string, kind: "ok" | "err" | "" = "", ms = 3500) {
   setTimeout(() => el.remove(), ms);
 }
 
-/** Start a background job and say so. Its outcome arrives as a job event and, for jobs
- *  that edit, as a project change; nothing here waits for it. */
+/** Start a background job and say so. */
 export async function startJob(label: string, start: () => Promise<{ job: number }>): Promise<void> {
   try {
     const r = await start();

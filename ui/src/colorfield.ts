@@ -1,16 +1,9 @@
 // Colour fields: the picker a colour var or a colour entry is edited with.
-//
-// The picker is a swatch and its hex, opening into a saturation/value square, a hue strip
-// and an alpha strip — alpha because a colour here may be `#rrggbbaa`, which the browser's
-// own colour input cannot hold — and an eyedropper where the browser has one, to take a
-// colour off the frame. Like every field
-// here, it commits once, on release.
 
 import { button, dragPointer, el, row } from "./dom";
 import { hsvToRgb, parseHex, rgbToHsv, toHex, type Hsv } from "./color";
 
-/** The hues round a circle, as CSS colours at 0°, 60°, … 360°: data, painted inline, so
- *  no theme moves them. */
+/** The hues round a circle, as CSS colours at 0°, 60°, … 360°. */
 const hues = (sat: number) => [0, 60, 120, 180, 240, 300, 360].map((h) => `hsl(${h} ${sat}% 50%)`);
 
 /** The browser's eyedropper (Chromium: the app, and Chrome), absent elsewhere. */
@@ -20,14 +13,10 @@ const eyeDropper = (): EyeDropperApi | null => {
   return ctor ? new ctor() : null;
 };
 
-/** Which pickers are open, by the key their field was given: a commit rebuilds the panel,
- *  and a picker that closed under every click could not be used. View state; nothing saves
- *  it. */
+/** Which pickers are open, by the key their field was given. */
 const openPickers = new Set<string>();
 
-/** A colour: its swatch and hex, and the picker under them once the swatch is pressed.
- *  `key` names it across rebuilds of the panel (the document path it edits), so an open
- *  picker stays open. */
+/** A colour: its swatch and hex, and the picker under them once the swatch is pressed. */
 export function colorField(initial: string, commit: (css: string) => void, opts: { title?: string; key?: string } = {}): HTMLElement {
   const wrap = el("div", "color-field");
   const swatch = button("", () => toggle(), opts.title ?? "Pick a colour", "color-swatch");

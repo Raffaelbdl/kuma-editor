@@ -523,8 +523,7 @@ async fn main() -> anyhow::Result<()> {
         builder.init();
     }
 
-    // The `.mcp.json` of a project folder that has moved names where it was. Opening anything
-    // but the file named is said, to the agent as well.
+    // The `.mcp.json` of a project folder that has moved names where it was.
     let mut opened = None;
     if matches!(cli.cmd, Cmd::Mcp { daemon: None } | Cmd::Doctor) {
         if let Some(found) = moved_project(&cli.project, &std::env::current_dir()?) {
@@ -545,9 +544,7 @@ async fn main() -> anyhow::Result<()> {
             println!("kuma: http://{addr}  project={}", state.config.project_file.display());
             #[cfg(unix)]
             {
-                // The desktop shell stops its daemons with SIGTERM. Exiting from here rather
-                // than returning skips the runtime's wait on blocking work (a render), as the
-                // signal's default did; only the note for `kuma servers` is taken first.
+                // The desktop shell stops its daemons with SIGTERM.
                 let mut term = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())?;
                 tokio::select! {
                     r = tokio::signal::ctrl_c() => r?,
@@ -765,8 +762,8 @@ async fn main() -> anyhow::Result<()> {
             let mut opts = jobs::compile_options(&state);
             opts.sequence = sequence.clone();
             let root = opts.sequence.as_deref().unwrap_or(&project.master);
-            // Overlays as the render would have them: every bake the cache holds, and with
-            // `--bake` the rest, so the graph printed is the one that would render.
+            // Overlays as the render would have them: every bake the cache holds, and with `--bake`
+            // the rest.
             opts.bakes = if *bake {
                 jobs::bake_for(&state, &project, root, OverlayScope::All, None, &|_, m| eprintln!("kuma: {m}"), None)?.0
             } else {
@@ -956,8 +953,7 @@ async fn main() -> anyhow::Result<()> {
             println!("installed {n} entries into {}", dst.display());
         }
         Cmd::AddMedia { paths, id, parent, recursive } => {
-            // The daemon owns the project while it runs: route the edit through it rather
-            // than writing the file underneath it.
+            // The daemon owns the project while it runs.
             let paths = paths.iter().map(|p| absolute(p)).collect::<anyhow::Result<Vec<_>>>()?;
             let v = if let Some(url) = running_daemon(&cli).await {
                 let body = serde_json::json!({ "paths": paths, "id": id, "parent": parent, "recursive": recursive, "origin": origin("add media") });
@@ -1123,12 +1119,10 @@ fn install_library(src: &Path, dst: &Path, force: bool) -> anyhow::Result<usize>
         for e in rd.flatten() {
             let target = dst.join(kind).join(e.file_name());
             let is_dir = e.path().is_dir();
-            // `_vendor/` is kuma's runtime, not an asset of the user's: the blueprints just
-            // installed need the one shipped with them, so it is always replaced.
+            // `_vendor/` is kuma's runtime, not an asset of the user's.
             let runtime = kind == "blueprints" && e.file_name() == "_vendor";
             if target.exists() && !force && !runtime {
-                // A font family already there takes the faces it lacks; anything else there
-                // is left as it is, since it may be someone's edit.
+                // A font family already there takes the faces it lacks.
                 if kind == "fonts" && is_dir {
                     n += usize::from(kuma_daemon::add_missing(&e.path(), &target)? > 0);
                 }
@@ -1218,8 +1212,7 @@ async fn servers(cli: &Cli, as_json: bool) -> anyhow::Result<()> {
     let mut found: Vec<Server> = Vec::new();
     for ((file, note), probe) in notes.into_iter().zip(probes) {
         let health = probe.await?;
-        // Both sides are the daemon's own `project_file`, so they are compared as written:
-        // canonicalizing one would fail for a file renamed while it is served.
+        // Both sides are the daemon's own `project_file`, so they are compared as written.
         if health.as_ref().is_some_and(|h| h["project"].as_str() != note.project.to_str()) {
             let _ = std::fs::remove_file(&file);
             continue;
@@ -1291,8 +1284,7 @@ async fn resolve_daemon(cli: &Cli) -> anyhow::Result<(String, Option<String>)> {
             match kuma_daemon::serve(cfg.clone()).await {
                 Ok((_state, addr)) => return Ok((format!("http://{addr}"), None)),
                 Err(e) if e.downcast_ref::<std::io::Error>().is_some_and(|io| io.kind() == std::io::ErrorKind::AddrInUse) => {
-                    // Two `kuma mcp` starting at once (two Claude Code windows): join the
-                    // winner once it answers, which can take a moment after the bind.
+                    // Two `kuma mcp` starting at once (two Claude Code windows).
                     for _ in 0..10 {
                         tokio::time::sleep(std::time::Duration::from_millis(200)).await;
                         if let Some(h) = kuma_mcp::client::health(&url).await {

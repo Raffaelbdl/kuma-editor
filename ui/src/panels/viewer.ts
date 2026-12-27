@@ -1,19 +1,5 @@
-// The viewer: one media entry — a picture, a video, a sound — on its own, before any clip
-// says when it plays. Kdenlive's clip monitor.
-//
-// Without it a file in the bin could only be seen by placing it and scrubbing the timeline
-// to where the clip landed: looking at a take cost an edit, the same trap the overlay
-// workbench was made to get out of. So it is the workbench's sibling and keeps its rules:
-// nothing here touches the sequence, the time below the picture is where this panel is
-// looking and not a document value, and `Place at playhead` is the one thing that writes.
-//
-// It is the browser playing the file (`/api/bin/{id}/source`), not MLT. Looking at a source
-// needs no compile and no engine, so it works where the engine does not build — the same
-// trade the workbench's iframe makes for overlays, and like it an optimisation of one kind
-// of entry rather than a second rendering path: nothing the viewer shows is composited.
-// What it cannot do is decode a file Chromium cannot (ProRes, say). It says so then, and
-// shows the filmstrip the timeline draws; the timeline, the preview and renders read the
-// file through MLT and are not affected.
+// The viewer: one media entry — a picture, a video, a sound — on its own, before any clip says when
+// it plays.
 
 import { Cmd, command, type Step, stepSeconds } from "../commands";
 import { button, dragPointer, el, row } from "../dom";
@@ -53,8 +39,8 @@ export class Viewer {
   private raf = 0;
   /** What the waveform was last painted for; a resize that changes neither paints nothing. */
   private waveKey = "";
-  /** Bumped by every unmount, so a callback from a file this panel has let go of — an
-   *  image that fails late, a filmstrip that arrives late — can tell it is stale. */
+  /** Bumped by every unmount, so a callback from a file this panel has let go of — an image
+   *  that fails late, a filmstrip that arrives late — can tell it is stale. */
   private mounted = 0;
 
   constructor(private host: HTMLElement) {
@@ -63,8 +49,7 @@ export class Viewer {
     new ResizeObserver(() => this.drawWave()).observe(this.waveBox);
     command(Cmd.viewerTogglePlay, "Play/Pause in the Viewer", () => this.togglePlay());
     command(Cmd.viewerStep, "Step in the Viewer", (by) => this.step(by as Step));
-    // One thing plays at a time: the sequence starting pauses the file, and the file
-    // starting (`onplay`) stops the sequence.
+    // One thing plays at a time: the sequence starting pauses the file.
     store.select((s) => [s.playing], (s) => { if (s.playing) this.media?.pause(); });
   }
 
@@ -149,15 +134,12 @@ export class Viewer {
     this.sync();
   }
 
-  /** Let go of the file: a hidden `<video>` would keep its decoder, and its sound. Its
-   *  handlers go first — emptying it fires events, and a late one would sync a clock that
-   *  is no longer its own. */
+  /** Let go of the file: a hidden `<video>` would keep its decoder, and its sound. */
   private unmount() {
     cancelAnimationFrame(this.raf);
     const m = this.media;
     if (m) {
-      // Where it is now, not where the last frame drawn saw it: the tab on screen is
-      // already another, so `sync` cannot say.
+      // Where it is now, not where the last frame drawn saw it.
       if (this.placed !== null) this.times.set(this.placed, m.currentTime);
       this.placed = null;
       m.onloadedmetadata = m.onplay = m.onpause = m.onerror = null;
@@ -172,11 +154,7 @@ export class Viewer {
     this.play.replaceChildren(icon("play"));
   }
 
-  /** What this window could not do with the file, and that nothing else is affected.
-   *  Chromium names every answer it cannot use a format error, a refusal included, so the
-   *  daemon is asked what it answered: a missing file, or a daemon older than this editor
-   *  (it reads `ui/dist` from disk, so a rebuild reaches a running one half-way), is not
-   *  the codec's fault. */
+  /** What this window could not do with the file, and that nothing else is affected. */
   private cannot(what: string, url: string) {
     const gen = this.mounted;
     this.hint.replaceChildren(el("div", "", `This window cannot ${what}. The timeline, the preview and renders read it through MLT and are not affected.`));
@@ -184,15 +162,14 @@ export class Viewer {
       if (r.ok) return;
       const body = (await r.json().catch(() => ({}))) as { error?: string };
       if (gen !== this.mounted) return;
-      // A daemon from before the viewer routes `source` to `/api/bin/{id}/{file}`, whose
-      // answer is a bare "not found"; this route's own refusals name the file.
+      // A daemon from before the viewer routes `source` to `/api/bin/{id}/{file}`, whose answer is
+      // a bare "not found".
       const why = body.error && body.error !== "not found" ? body.error : `the daemon answered ${r.status}, so it is older than this editor and has no viewer route — restart it`;
       this.hint.replaceChildren(el("div", "", `This window cannot ${what}: ${why}.`));
     }, () => {});
   }
 
-  /** Chromium could not decode it: say so, and show what the timeline draws of it instead —
-   *  a sound's waveform, a video's filmstrip; the daemon makes both, whatever the codec. */
+  /** Chromium could not decode it: say so, and show what the timeline draws of it instead. */
   private failed(id: string, source: FileSource, url: string) {
     const why = this.media?.error?.message || "it cannot decode this file";
     this.unmount();
@@ -283,8 +260,7 @@ export class Viewer {
     const e = this.entry();
     if (!e) return;
     await placeBinItem(e.id, store.state.playhead);
-    // Placing does not change what you are looking at; `placeBinItem` selects the new
-    // clip, and the entry stays the one in the inspector, as on the workbench.
+    // Placing does not change what you are looking at.
     if (isMediaEntry(store.state.project, e.id)) store.selectItem("bin", e.id);
   }
 }

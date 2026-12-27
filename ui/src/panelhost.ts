@@ -1,10 +1,5 @@
-// The dock: which panel is where.
-//
-// A panel is one module that draws into an element of its own and never knows where that
-// element is. This puts each in the dock round the frame (a tree of splits and tab groups,
-// `dock.ts`) and remembers the arrangement: this browser's, never the project's. The frame
-// is the dock's one leaf that is not a panel. It is never re-parented except by a drop that
-// moves it, because moving an iframe reloads the overlay in it.
+// The dock: which panel is where. A panel is one module that draws into an element of its own and
+// never knows where that element is.
 
 import { Cmd, command } from "./commands";
 import { button, dragPointer, el, loadLocal, loadLocalJSON, reconcile, saveLocal } from "./dom";
@@ -42,9 +37,7 @@ class PanelHost {
   private panelEls = new Map<string, HTMLElement>();
   /** The stored dock, read once the panels are registered (`layoutDock`). */
   private tree: Node = defaultTree({ side: [], right: [], bottom: [] });
-  /** Whether panels can be moved: dragged to another group or place, or closed. Off, the
-   *  dock holds still — tabs still switch, seams still resize — so a drag that started on a
-   *  tab by accident never rearranges anything. Off by default. */
+  /** Whether panels can be moved: dragged to another group or place, or closed. */
   private movable = loadLocal(MOVABLE_KEY) === "1";
   /** The group each panel was last closed out of: where its letter puts it back. */
   private home: Record<string, string> = loadLocalJSON<Record<string, string>>(HOME_KEY, {});
@@ -77,12 +70,7 @@ class PanelHost {
     return groupOf(this.tree, id)?.active === id;
   }
 
-  /**
-   * `draw`, run only while panel `id` is on screen: called while it is behind another tab
-   * or closed, it waits and runs once the panel is shown. For a redraw that costs something
-   * — a whole timeline, five hundred history rows — and shows nothing unseen. `stop` lets
-   * it go, for one made per render.
-   */
+  /** `draw`, run only while panel `id` is on screen. */
   lazily(id: string, draw: () => void): { run: () => void; stop: () => void } {
     let stale = false;
     const run = () => {
@@ -167,18 +155,13 @@ class PanelHost {
     return { w: r.width || innerWidth / 2, h: r.height || innerHeight / 2 };
   }
 
-  /**
-   * Read the stored dock and draw it. Done once the panels are registered and before the
-   * preview mounts, so the frame is in its place before it has an overlay iframe to lose by
-   * moving.
-   */
+  /** Read the stored dock and draw it. */
   layoutDock(): void {
     this.tree = sanitize(loadLocalJSON(DOCK_KEY, {}), new Set(this.specs.keys()), this.firstTree());
     this.apply();
   }
 
-  /** Put every panel where the tree says. Cheap: nothing is rebuilt, elements only move, and
-   *  an element already in its place is not touched. */
+  /** Put every panel where the tree says. */
   private apply(): void {
     document.getElementById("app")!.classList.toggle("dock-locked", !this.movable);
     const root = this.nodeEl(this.tree);
@@ -202,8 +185,7 @@ class PanelHost {
     n.children.forEach((c, i) => {
       if (i > 0) kids.push(this.grip(n, i));
       const ce = this.nodeEl(c);
-      // A kept size is what it wants, not what it insists on: when the space runs short
-      // (a window made smaller, a column that took one group too many) they all give.
+      // A kept size is what it wants, not what it insists on.
       ce.style.flex = c === fill ? "1 1 0" : `${fill ? 0 : 1} 1 ${c.size ?? 240}px`;
       kids.push(ce);
     });
@@ -243,8 +225,8 @@ class PanelHost {
     return ge.root;
   }
 
-  /** The element a panel's body lives in, made once: hidden behind another tab, never
-   *  taken out, so a panel keeps its scroll and what it had drawn. */
+  /** The element a panel's body lives in, made once: hidden behind another tab, never taken
+   *  out. */
   private panelEl(id: string): HTMLElement {
     let e = this.panelEls.get(id);
     if (!e) {
@@ -263,8 +245,7 @@ class PanelHost {
     return g?.kind === "group" ? g.active : undefined;
   }
 
-  /** A tab: the panel's letter, and its title while it is the one showing. Click shows it,
-   *  a drag moves it, a right-click offers the rest. */
+  /** A tab: the panel's letter, and its title while it is the one showing. */
   private tabEl(id: string, on: boolean): HTMLElement {
     let t = this.tabEls.get(id);
     const spec = this.specs.get(id)!;
@@ -333,16 +314,14 @@ class PanelHost {
 
   // ---- moving panels by dragging -------------------------------------------------------
 
-  /** The dock as a drag sees it: its box, and each group's and the frame's. Measured once
-   *  when a drag starts — nothing in the dock moves under one — so a move only does sums. */
+  /** The dock as a drag sees it: its box, and each group's and the frame's. */
   private dockBoxes(): { dock: DOMRect; boxes: { e: HTMLElement; box: DOMRect }[] } {
     const dock = this.dockEl();
     const boxes = [...dock.querySelectorAll<HTMLElement>(".dock-group:not([hidden]), #center")].map((e) => ({ e, box: e.getBoundingClientRect() }));
     return { dock: dock.getBoundingClientRect(), boxes };
   }
 
-  /** Where a drop at (x, y) would put a panel in the dock: a group's middle or edge, the
-   *  frame's edge, or the dock's own edge. Null off the dock. */
+  /** Where a drop at (x, y) would put a panel in the dock. */
   private targetAt(x: number, y: number, at: ReturnType<PanelHost["dockBoxes"]>): { target: Target; box: DOMRect } | null {
     const { dock } = at;
     if (x < dock.left || x > dock.right || y < dock.top || y > dock.bottom) return null;
@@ -369,8 +348,7 @@ class PanelHost {
     Object.assign(hint.style, { left: `${at.box.left}px`, top: `${at.box.top}px`, width: `${at.box.width}px`, height: `${at.box.height}px` });
   }
 
-  /** Drag a panel by its tab, onto another group or beside one: where it would land is shown
-   *  as it moves. A press that does not move shows it; a drop off the dock changes nothing. */
+  /** Drag a panel by its tab, onto another group or beside one. */
   private dragTab(e: PointerEvent, id: string) {
     // Locked: a press on a tab only shows it.
     if (!this.movable) { this.show(id); return; }

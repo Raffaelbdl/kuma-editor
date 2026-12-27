@@ -1,9 +1,4 @@
 //! The preview's reload contract, against a real daemon and a real engine process.
-//!
-//! What is being pinned is that *the client never has to know* what the compiler depends
-//! on: it asks on every edit, and the daemon reloads the engine only when the compiled
-//! document actually differs. Skips (with a message) when the engine is not built, the way
-//! the render tests skip without melt.
 
 use std::sync::atomic::Ordering;
 use std::sync::Arc;
@@ -12,9 +7,6 @@ use kuma_daemon::preview;
 use kuma_daemon::{AppState, Config, Libraries};
 use serde_json::{json, Value};
 
-/// A project of one colour clip and one sound: enough to compile, and it needs neither
-/// ffmpeg, melt nor hyperframes to get through a preview compile. The sound is two seconds
-/// of silence that [`wav`] writes, since an edit is validated against files on disk.
 const PROJECT: &str = r##"{
   "version": 1, "name": "t", "master": "main",
   "fps": { "num": 30, "den": 1 }, "width": 320, "height": 240, "sample_rate": 48000,
@@ -32,7 +24,6 @@ const PROJECT: &str = r##"{
   }
 }"##;
 
-/// `None` when this machine cannot run the engine, which is the signal to skip.
 fn fixture() -> Option<(Arc<AppState>, tempfile::TempDir)> {
     let repo = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
     if !repo.join("engine/build/kuma-preview").is_file() {
@@ -57,7 +48,6 @@ fn fixture() -> Option<(Arc<AppState>, tempfile::TempDir)> {
     Some((Arc::new(AppState::load(config).unwrap()), dir))
 }
 
-/// `secs` of 48 kHz mono 16-bit silence as a WAV file.
 fn wav(secs: u32) -> Vec<u8> {
     let data = 48_000 * 2 * secs;
     let mut w = Vec::new();
@@ -82,9 +72,8 @@ fn patch(state: &AppState, path: &str, value: Value) {
     state.apply_patch(&ops.0, None, "test", &[]).expect("patch accepted");
 }
 
-/// The whole point of moving the decision into the daemon: an edit that cannot reach the
-/// compiled document must not cost the engine a graph rebuild, and the client does not
-/// have to know which edits those are.
+/// The whole point of moving the decision into the daemon: an edit that cannot reach the compiled
+/// document must not cost the engine a graph rebuild.
 #[tokio::test]
 async fn the_engine_is_reloaded_only_when_the_compiled_document_changes() {
     let Some((state, _dir)) = fixture() else { return };
@@ -97,19 +86,15 @@ async fn the_engine_is_reloaded_only_when_the_compiled_document_changes() {
     patch(&state, &format!("{clip}/label"), json!("renamed"));
     assert!(!preview::reload(&state).await.unwrap().changed, "a label is not in the compiled document");
 
-    // Moving a cut is.
     patch(&state, &format!("{clip}/end"), json!(3.0));
     assert!(preview::reload(&state).await.unwrap().changed, "the clip's out point moved");
     assert!(!preview::reload(&state).await.unwrap().changed, "and then settles");
 
-    // The Reload button hands it over anyway: a file replaced on disk is not in the document.
     let forced = preview::reload_forced(&state).await.unwrap();
     assert!(forced.video && forced.audio, "both halves, unchanged or not");
     assert_eq!((forced.baked, forced.baking.len()), (0, 0), "nothing nested, nothing to bake");
 }
 
-/// The picture and the sound are two graphs, and an edit reloads only the one it reaches:
-/// a colour is picture, a volume is sound, a cut is both.
 #[tokio::test]
 async fn an_edit_reloads_only_the_graph_it_changes() {
     let Some((state, _dir)) = fixture() else { return };
@@ -126,9 +111,8 @@ async fn an_edit_reloads_only_the_graph_it_changes() {
     assert_eq!(halves(preview::reload(&state).await.unwrap()), (true, true), "the timeline got longer");
 }
 
-/// A burst of edits — an agent applying patches, undo held down — must not queue one
-/// compile per request. They collapse into the pass already running, plus one more to pick
-/// up whatever arrived while it worked.
+/// A burst of edits — an agent applying patches, undo held down — must not queue one compile per
+/// request.
 #[tokio::test]
 async fn concurrent_reloads_collapse_into_one_pass() {
     let Some((state, _dir)) = fixture() else { return };
@@ -145,30 +129,21 @@ async fn concurrent_reloads_collapse_into_one_pass() {
     for task in asked {
         task.await.unwrap().expect("every caller gets an answer, not just the one that did the work");
     }
-    // Two is the shape of the mechanism: the pass that was running, plus one more for
-    // everything that queued behind it. The headroom is for scheduling, not for slippage —
-    // one compile per request would be 32.
     let compiles = state.preview.compiles.load(Ordering::SeqCst) - before;
     assert!(compiles <= 4, "{burst} reloads cost {compiles} compiles; they are not being coalesced");
 }
 
-/// A restarted engine is holding nothing, whatever the daemon last compiled — so the
-/// stored document hash cannot be what decides, and `changed` counts loads instead.
 #[tokio::test]
 async fn a_restarted_engine_is_given_the_timeline_again() {
     let Some((state, _dir)) = fixture() else { return };
     preview::reload(&state).await.unwrap();
     assert!(!preview::reload(&state).await.unwrap().changed);
 
-    // Drop the engine the way its process dying does: the next `ensure` starts a new one.
     state.preview.forget();
     assert!(preview::reload(&state).await.unwrap().changed, "the new process was never given a timeline");
 }
 
-/// A reload never waits on hyperframes. Opening a sequence whose nested overlays were never
-/// baked used to hang the request for as long as baking every one of them took; now the
-/// compile leaves them out, says so, and hands them to one background `preview-bake` job,
-/// whose end the client answers with another reload.
+/// A reload never waits on hyperframes.
 #[tokio::test]
 async fn a_reload_leaves_unbaked_nested_overlays_to_a_background_job() {
     let Some((state, dir)) = fixture() else { return };

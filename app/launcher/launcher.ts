@@ -1,5 +1,4 @@
-// The launcher page. It talks to the main process through `window.launcher` (see
-// `preload/launcher.cjs`) and never touches the filesystem or a daemon itself.
+// The launcher page.
 
 interface Recent {
   path: string;
@@ -11,8 +10,7 @@ interface Recent {
   missing?: boolean;
 }
 
-/** A daemon already serving a project on this machine (`kuma servers`), as the main
- *  process describes it. */
+/** A daemon already serving a project on this machine (`kuma servers`). */
 interface Running {
   url: string;
   project: string;
@@ -83,11 +81,7 @@ function button(label: string, onClick: () => void, className = ""): HTMLButtonE
   return b;
 }
 
-/**
- * A path short enough for one line, keeping both ends: the tail names the project and the
- * head says where it lives. Done here rather than with `text-overflow`, which can only
- * drop one end, or `direction: rtl`, which reorders the leading separator.
- */
+/** A path short enough for one line, keeping both ends. */
 function shortPath(p: string, max = 68): string {
   const home = info?.defaultParent;
   const short = home && p.startsWith(home + "/") ? "~" + p.slice(home.length) : p;
@@ -121,8 +115,7 @@ let recents: Recent[] = [];
 let running: Running[] = [];
 let filter = "";
 let view: "recents" | "new" = "recents";
-/** Redraw the projects page's two lists in place, set by `showRecents`: typing in the filter
- *  or a daemon coming and going leaves the rest of the page, the filter's focus above all. */
+/** Redraw the projects page's two lists in place, set by `showRecents`. */
 let redrawLists = () => {};
 
 const MOD = navigator.platform.startsWith("Mac") ? "⌘" : "Ctrl ";
@@ -155,8 +148,7 @@ function renderChrome() {
   openBtn.disabled = newBtn.disabled = !ready;
   actions.replaceChildren(openBtn, newBtn);
 
-  // Which kuma this app will run, and from where: the usual cause of a project the app
-  // cannot open is a `kuma` from somewhere other than the checkout you think you are running.
+  // Which kuma this app will run, and from where.
   statusLine.replaceChildren(el("span", "mode", "launcher"), el("span", "", `app ${info.version}`));
   if (info.kuma) {
     statusLine.appendChild(el("span", "", info.kuma.version));
@@ -249,8 +241,8 @@ function shape(r: { width?: number; height?: number }): HTMLElement {
   return box;
 }
 
-/** One project's row, in either list: its shape, name and tags, path, size and rate, a
- *  last line of its own, and one button. A row that cannot be opened is drawn dimmed. */
+/** One project's row, in either list: its shape, name and tags, path, size and rate, a last
+ *  line of its own, and one button. */
 function projectRow(r: {
   file: string;
   name: string;
@@ -380,9 +372,8 @@ async function refreshRunning() {
   if (view === "recents" && shownOf(running) !== drawn) redrawLists();
 }
 
-/** How often the launcher asks which daemons run while its projects are on screen. Each ask
- *  is one `kuma servers`: a process and a loopback request per daemon. A chain of timeouts
- *  rather than an interval, so a slow ask is never overlapped by the next. */
+/** How often the launcher asks which daemons run while its projects are on screen. A chain of
+ *  timeouts rather than an interval, so a slow ask is never overlapped by the next. */
 const RUNNING_EVERY_MS = 5_000;
 async function pollRunning() {
   if (document.visibilityState === "visible" && view === "recents") await refreshRunning();

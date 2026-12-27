@@ -1,14 +1,4 @@
-//! Where one recording of a scene sits against another: a camera's own sound against the
-//! mic that recorded the same words, found by cross-correlating the two.
-//!
-//! Both are decoded by ffmpeg to mono at a few kHz, high-passed so rumble and hum (which
-//! both recordings share whatever the offset) do not pull the peak, normalised, and
-//! correlated through an FFT. The peak is the offset; how far it stands over the next best
-//! one, outside its own neighbourhood, is the confidence. At [`RATE`] the offset is to a
-//! quarter of a millisecond, which is far finer than the frame a clip's `in` is rounded to.
-//! Measured on real takes (a Lumix and a Boya mic, one to two minutes each): matched pairs
-//! scored 2.6 to 5, unrelated pairs about 1.03, and the clocks drifted less than a
-//! millisecond over a take, so one offset holds for the whole of one.
+//! Where one recording of a scene sits against another.
 
 use std::io::Read;
 use std::path::Path;
@@ -17,22 +7,17 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 /// The rate both recordings are decoded at: speech has its energy under 2 kHz.
 pub const RATE: u32 = 4000;
-/// The most samples the two may come to between them, at whatever rate: the FFT is the
-/// next power of two over that, `2^23` floats twice over (about 130 MB). Past it the rate
-/// halves, and halves again, down to 1 kHz — still a millisecond.
+/// The most samples the two may come to between them, at whatever rate.
 const MAX_SAMPLES: f64 = (1u64 << 23) as f64;
-/// Under this the peak is not told apart from the noise: unrelated recordings score about
-/// 1.03, and matched ones 2.6 and up.
+/// Under this the peak is not told apart from the noise.
 pub const MIN_CONFIDENCE: f64 = 1.5;
-/// How much either side of the peak is its own neighbourhood, seconds: the confidence is
-/// the peak over the best correlation outside it.
+/// How much either side of the peak is its own neighbourhood, seconds.
 const NEIGHBOURHOOD: f64 = 0.05;
 
 /// Where `other` sits against `reference`.
 #[derive(Debug, Clone, Copy, PartialEq, serde::Serialize)]
 pub struct Alignment {
-    /// Seconds: at `reference`'s time `t`, `other` is at `t + offset`. Positive when
-    /// `other` started recording first.
+    /// Seconds: at `reference`'s time `t`, `other` is at `t + offset`.
     pub offset: f64,
     /// The peak over the next best correlation; [`MIN_CONFIDENCE`] and up is a match.
     pub confidence: f64,
@@ -46,9 +31,7 @@ impl Alignment {
     }
 }
 
-/// Align `other` to `reference`, two files whose first sound streams recorded the same
-/// scene. `total` — their lengths added, seconds, as far as known — chooses the rate before
-/// anything is decoded.
+/// Align `other` to `reference`, two files whose first sound streams recorded the same scene.
 pub fn align(reference: &Path, other: &Path, total: f64, cancel: &AtomicBool) -> Result<Alignment, String> {
     let rate = [RATE, RATE / 2, RATE / 4].into_iter().find(|&r| total * r as f64 <= MAX_SAMPLES).unwrap_or(RATE / 4);
     // Two ffmpeg processes, side by side: neither waits on the other.
@@ -97,9 +80,7 @@ fn decode(src: &Path, rate: u32, cancel: &AtomicBool) -> Result<Vec<f32>, String
     Ok(samples)
 }
 
-/// Cross-correlate two signals at `rate`: where `other` best matches `reference`. `None`
-/// when either is empty or silent. Each signal becomes its own transform's buffer, so no
-/// copy of it is held beside it.
+/// Cross-correlate two signals at `rate`: where `other` best matches `reference`.
 pub fn correlate(reference: Vec<f32>, other: Vec<f32>, rate: u32) -> Option<Alignment> {
     let reference_len = reference.len();
     let n = (reference_len + other.len()).next_power_of_two();
@@ -127,8 +108,7 @@ pub fn correlate(reference: Vec<f32>, other: Vec<f32>, rate: u32) -> Option<Alig
     Some(Alignment { offset: lag as f64 / rate as f64, confidence, rate })
 }
 
-/// `x` less its mean, over its deviation, in place, then padded with zeros to `n`; `None`
-/// when it has no deviation (or is empty).
+/// `x` less its mean, over its deviation, in place, then padded with zeros to `n`.
 fn normalised(mut x: Vec<f32>, n: usize) -> Option<Vec<f32>> {
     if x.is_empty() {
         return None;
@@ -145,8 +125,7 @@ fn normalised(mut x: Vec<f32>, n: usize) -> Option<Vec<f32>> {
     Some(x)
 }
 
-/// The forward transform's table for length `n`: `e^(-2πik/n)` for `k < n/2`, in `f64` so a
-/// long transform does not accumulate its error.
+/// The forward transform's table for length `n`.
 fn twiddles(n: usize) -> Vec<(f32, f32)> {
     (0..n / 2)
         .map(|k| {
@@ -156,9 +135,8 @@ fn twiddles(n: usize) -> Vec<(f32, f32)> {
         .collect()
 }
 
-/// An in-place radix-2 FFT of a power-of-two length, unscaled either way (the correlation
-/// wants where its peak is and how tall against the rest, not its units). `twiddles` is the
-/// forward table ([`twiddles`]); the inverse conjugates it.
+/// An in-place radix-2 FFT of a power-of-two length, unscaled either way (the correlation wants
+/// where its peak is and how tall against the rest, not its units).
 fn fft(re: &mut [f32], im: &mut [f32], twiddles: &[(f32, f32)], inverse: bool) {
     let n = re.len();
     debug_assert!(n.is_power_of_two() && im.len() == n);
@@ -199,8 +177,8 @@ fn fft(re: &mut [f32], im: &mut [f32], twiddles: &[(f32, f32)], inverse: bool) {
 mod tests {
     use super::*;
 
-    /// A repeatable noise, xorshift: the tests need speech-like broadband, not a tone,
-    /// whose correlation would peak once a period.
+    /// A repeatable noise, xorshift: the tests need speech-like broadband, not a tone, whose
+    /// correlation would peak once a period.
     fn noise(seed: u64, n: usize) -> Vec<f32> {
         let mut s = seed;
         (0..n)

@@ -1,5 +1,4 @@
-//! Work: overlay bakes, renders, frame sampling, asset registration. Long-running work
-//! runs as a job on a blocking thread and reports through the event bus.
+//! Work: overlay bakes, renders, frame sampling, asset registration.
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -27,8 +26,8 @@ pub enum JobState {
     Cancelled,
 }
 
-/// A background job as clients see it: progress while running, then a final `state` with
-/// either a `result` or an error in `message`.
+/// A background job as clients see it: progress while running, then a final `state` with either a
+/// `result` or an error in `message`.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Job {
     pub id: u64,
@@ -39,22 +38,20 @@ pub struct Job {
     pub message: String,
     #[serde(default)]
     pub result: serde_json::Value,
-    /// Whether `POST /api/jobs/{id}/cancel` can stop it now: a transcription only while it
-    /// waits its turn.
+    /// Whether `POST /api/jobs/{id}/cancel` can stop it now.
     #[serde(default)]
     pub cancellable: bool,
     /// What it was asked to do, as the queue shows it: a render's sequence, preset, output.
     #[serde(default)]
     pub params: serde_json::Value,
-    /// Who asked for it, as the request said: `null` when it said neither an origin nor a
-    /// call (an old client).
+    /// Who asked for it, as the request said: `null` when it said neither an origin nor a call (an
+    /// old client).
     #[serde(default)]
     pub asked_by: Option<AskedBy>,
 }
 
-/// Who asked for a job, stamped the way an edit is: its `origin` (`ui: render`,
-/// `mcp: sample_frames`, `cli: bake`), the author that reads as
-/// ([`crate::history::author`]), and the agent's tool call when one asked.
+/// Who asked for a job, stamped the way an edit is: its `origin` (`ui: render`, `mcp:
+/// sample_frames`, `cli: bake`), the author that reads as ([`crate::history::author`]).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct AskedBy {
     /// `user`, `agent` or `other`.
@@ -66,8 +63,7 @@ pub struct AskedBy {
 }
 
 impl AskedBy {
-    /// From a request's `origin` and `call`: `None` when it gave neither. A call without an
-    /// origin is an agent's, `agent: <tool>`.
+    /// From a request's `origin` and `call`: `None` when it gave neither.
     pub fn new(origin: Option<String>, call: Option<Call>) -> Option<AskedBy> {
         let origin = origin.filter(|o| !o.trim().is_empty());
         let origin = match (origin, &call) {
@@ -98,9 +94,7 @@ fn client_name<'de, D: serde::Deserializer<'de>>(d: D) -> Result<String, D::Erro
     Ok(Option::<String>::deserialize(d)?.filter(|c| !c.trim().is_empty()).unwrap_or_else(agent))
 }
 
-/// A job's request body as a client sends it: the request, with who is asking — its
-/// `origin`, as an edit's, and the tool call when an agent's is (`call`, which `kuma mcp`
-/// adds beside `origin: "mcp: <tool>"`).
+/// A job's request body as a client sends it: the request, with who is asking.
 #[derive(Debug, Deserialize)]
 pub struct Asked<T> {
     #[serde(default)]
@@ -117,8 +111,7 @@ impl<T> Asked<T> {
         (AskedBy::new(self.origin, self.call), self.req)
     }
 
-    /// [`Self::split`], with the origin a job's edit is made under too: the request's, else
-    /// [`default_origin`].
+    /// [`Self::split`], with the origin a job's edit is made under too.
     pub fn split_with_origin(self) -> (Option<AskedBy>, String, T) {
         let origin = self.origin.clone().filter(|o| !o.trim().is_empty()).unwrap_or_else(default_origin);
         let (by, req) = self.split();
@@ -146,8 +139,7 @@ pub struct Jobs {
     /// The flags of the cancellable jobs not yet finished.
     cancels: Mutex<HashMap<u64, Arc<AtomicBool>>>,
     renders: Lane,
-    /// Its own: whisper takes every core it is given, but waits for no render, nor a render
-    /// for it.
+    /// Its own: whisper takes every core it is given, but waits for no render, nor a render for it.
     transcriptions: Lane,
 }
 
@@ -166,8 +158,8 @@ struct LaneState {
 }
 
 impl Lane {
-    /// Run `f` once everything that joined earlier has finished, reporting the start (which
-    /// makes the job `running`). Cancelled while waiting, it gives up its place.
+    /// Run `f` once everything that joined earlier has finished, reporting the start (which makes
+    /// the job `running`).
     fn run<T>(&self, cancel: &AtomicBool, progress: &dyn Fn(u8, &str), f: impl FnOnce() -> anyhow::Result<T>) -> anyhow::Result<T> {
         let mut s = lock(&self.state);
         s.next += 1;
@@ -247,15 +239,13 @@ pub enum CancelError {
     NotCancellable(String),
 }
 
-/// Ask a job to stop: at once while queued, by killing melt while it encodes. It then
-/// reports itself `cancelled`. A transcription already running is refused.
+/// Ask a job to stop: at once while queued, by killing melt while it encodes.
 pub fn cancel(state: &AppState, id: u64) -> Result<Job, CancelError> {
     let job = state.jobs.get(id).ok_or(CancelError::NotFound)?;
     if job.state.is_final() {
         return Err(CancelError::Finished(id));
     }
-    // Set under the lock a starting job takes to withdraw its flag, so a cancel that is
-    // accepted is always seen.
+    // Set under the lock a starting job takes to withdraw its flag.
     match lock(&state.jobs.cancels).get(&id) {
         Some(flag) => flag.store(true, Ordering::SeqCst),
         None => return Err(CancelError::NotCancellable(job.kind)),
@@ -274,8 +264,7 @@ where
     spawn_with(state, kind, serde_json::Value::Null, None, f)
 }
 
-/// [`spawn`], with `params` saying what the job works on, for the queue to show, and who
-/// asked for it, if the request said.
+/// [`spawn`], with `params` saying what the job works on, for the queue to show.
 pub fn spawn_with<F>(state: Arc<AppState>, kind: &str, params: serde_json::Value, asked_by: Option<AskedBy>, f: F) -> u64
 where
     F: FnOnce(&dyn Fn(u8, &str)) -> anyhow::Result<serde_json::Value> + Send + 'static,
@@ -283,8 +272,7 @@ where
     spawn_inner(state, kind, params, asked_by, Stop::Never, move |progress, _| f(progress))
 }
 
-/// Spawn a cancellable job: `queued` until its first progress report. `f` watches the
-/// flag; once set, the job ends `cancelled` however `f` returns.
+/// Spawn a cancellable job: `queued` until its first progress report.
 pub fn spawn_cancellable<F>(state: Arc<AppState>, kind: &str, params: serde_json::Value, asked_by: Option<AskedBy>, f: F) -> u64
 where
     F: FnOnce(&dyn Fn(u8, &str), &AtomicBool) -> anyhow::Result<serde_json::Value> + Send + 'static,
@@ -292,8 +280,7 @@ where
     spawn_inner(state, kind, params, asked_by, Stop::Always, f)
 }
 
-/// [`spawn_cancellable`], for work nothing can stop once it runs: its first progress report
-/// ends its being cancellable, and the flag can no longer change.
+/// [`spawn_cancellable`], for work nothing can stop once it runs.
 pub fn spawn_cancellable_while_queued<F>(state: Arc<AppState>, kind: &str, params: serde_json::Value, asked_by: Option<AskedBy>, f: F) -> u64
 where
     F: FnOnce(&dyn Fn(u8, &str), &AtomicBool) -> anyhow::Result<serde_json::Value> + Send + 'static,
@@ -379,7 +366,7 @@ where
 const SUBTITLES_BLUEPRINT: &str = "subtitles";
 
 /// The folder a new transcript shares: one a transcript in the bin uses (its manifest takes
-/// `cues`), else `overlays/subtitles` if an undone one left it. None means copy the blueprint.
+/// `cues`), else `overlays/subtitles` if an undone one left it.
 fn subtitles_folder(state: &AppState, p: &Project) -> Option<String> {
     let takes_cues = |rel: &str| crate::overlays::resolve(state, rel).is_ok_and(|r| r.manifest.vars.values().any(|v| v.ty == kuma_core::VarType::Cues));
     let left_behind = format!("overlays/{SUBTITLES_BLUEPRINT}");
@@ -392,33 +379,23 @@ pub struct TranscribeRequest {
     /// The media entry to transcribe. The result is listed under it, unplaced.
     #[serde(default)]
     pub bin: Option<String>,
-    /// Or a clip playing one: the result is placed over that clip, aligned to it — same
-    /// start, end and speed, and the entry's `offset` is the clip's `in` — on the first
-    /// overlay track with room there, else a new one. One of `bin` or `clip`.
+    /// Or a clip playing one: the result is placed over that clip, aligned to it — same start, end
+    /// and speed.
     #[serde(default)]
     pub clip: Option<String>,
-    /// Which entry the transcript is. Naming one is how you say *this* entry: to
-    /// `replace` it, or to insist on a name for a new one. Left out, the daemon mints
-    /// `<bin>-subs` (or `<bin>-subs-2`…) once the words are in, so a second run adds a
-    /// second transcript instead of colliding, and no name can be taken meanwhile.
+    /// Which entry the transcript is.
     #[serde(default)]
     pub id: Option<String>,
     /// Overwrite the transcript that is there: the entry `id` names, or `<bin>-subs`.
-    /// Without it, naming an entry that exists is refused rather than overwritten.
     #[serde(default)]
     pub replace: bool,
     /// Cut the transcript at pauses into entries of about this many seconds, each its own
-    /// `subtitles` entry with its own cues and `offset` (`kuma_overlay::split_at_pauses`):
-    /// one long entry bakes as one long clip, and again after every correction. Default
-    /// [`SPLIT_SECONDS`]; 0 keeps one entry. Several pieces are `<id>-1`, `<id>-2`…, and
-    /// from a clip, the pieces it plays, each placed over its stretch. `replace` overwrites
-    /// one entry's words, so with it the default is 0 and a split is refused.
+    /// `subtitles` entry with its own cues and `offset` (`kuma_overlay::split_at_pauses`).
     #[serde(default)]
     pub split: Option<f64>,
     #[serde(flatten)]
     pub options: TranscribeOptions,
-    /// The edit's origin: the request's `origin`, which [`Asked`] reads, so the handler
-    /// sets it.
+    /// The edit's origin: the request's `origin`, which [`Asked`] reads, so the handler sets it.
     #[serde(skip, default = "default_origin")]
     pub origin: String,
 }
@@ -426,22 +403,11 @@ pub fn default_origin() -> String {
     "ui".into()
 }
 
-/// How long a transcript entry is by default, in seconds: past about a minute, a bake is
-/// long enough to wait on.
+/// How long a transcript entry is by default, in seconds.
 pub const SPLIT_SECONDS: f64 = 60.0;
 
-/// Transcribe a media entry's audio and add the result to the bin as `subtitles` overlay
-/// entries under that media, cues in source seconds: one per stretch of about a minute,
-/// cut at pauses (`split`). From a clip, also place them over the clip. With `replace`, an
-/// entry that is already there keeps everything but its words. One patch either way, so it
-/// is revision-checked and one undo step.
-///
-/// The model runs for minutes, and the document is edited while it does. So nothing about
-/// *where the words go* is decided until they exist: the id, the entry to replace, the
-/// track and the clip id are all worked out against the project as it is at the moment
-/// the patch is applied, under the edit lock. Deciding any of it up front raced every
-/// edit made meanwhile — an unrelated one threw the transcription away, and one that took
-/// the id had its entry silently overwritten.
+/// Transcribe a media entry's audio and add the result to the bin as `subtitles` overlay entries
+/// under that media, cues in source seconds.
 pub fn transcribe(state: &AppState, req: &TranscribeRequest, progress: &dyn Fn(u8, &str)) -> anyhow::Result<serde_json::Value> {
     let Transcribable { bin, clip, path, folder: existing, split } = transcribable(state, req)?;
 
@@ -458,16 +424,13 @@ pub fn transcribe(state: &AppState, req: &TranscribeRequest, progress: &dyn Fn(u
         None => crate::overlays::copy_blueprint(state, SUBTITLES_BLUEPRINT, None)?,
     };
     let pieces = kuma_overlay::split_at_pauses(&cues, split);
-    // The language asked for is the page's too, where the folder takes one: kanji then come
-    // in Japanese forms without anyone setting it. A detected language is not used, since
-    // whisper can guess wrong on a short take.
+    // The language asked for is the page's too, where the folder takes one.
     let lang_var = crate::overlays::resolve(state, &overlay).ok().and_then(|r| r.manifest.lang_var().map(String::from));
     let lang = req.options.language.clone().filter(|l| !l.is_empty() && l != "auto").zip(lang_var);
     let (outcome, rev, warnings) = state.apply_built(&req.origin, None, |p| {
         // Everything below reads `p`, the project as it is now — never the snapshot above.
         let media_item = p.bin.get(&bin).ok_or_else(|| anyhow::anyhow!("`{bin}` is gone"))?;
-        // The clip may have been moved, retrimmed or deleted while the model ran; its
-        // current state is what the subtitles are aligned to.
+        // The clip may have been moved, retrimmed or deleted while the model ran.
         let placement = match &clip {
             None => None,
             Some((_, clip_id)) => {
@@ -478,21 +441,19 @@ pub fn transcribe(state: &AppState, req: &TranscribeRequest, progress: &dyn Fn(u
         let made = transcript_pieces(&pieces, &cues, placement.as_ref().map(|(_, c)| c))?;
         let several = made.len() > 1;
         let ids = transcript_ids(p, req, &bin, made.len())?;
-        // Placed unless on a timeline already: a re-run must not stack a second clip on
-        // the one the first run put there.
+        // Placed unless on a timeline already: a re-run must not stack a second clip on the one the
+        // first run put there.
         let on_a_timeline: HashSet<&str> = p.all_clips().map(|(_, _, c)| c.bin.as_str()).collect();
         let places: Vec<_> = made.iter().zip(&ids).map(|((_, at), (id, _))| at.zip(placement.as_ref()).filter(|_| !on_a_timeline.contains(id.as_str()))).collect();
         let mut clip_ids = p.free_track_or_clip_ids("subs", places.iter().flatten().count()).into_iter();
 
         let mut ops = Vec::new();
-        // The overlay track the clips go on, found once: they are side by side within the
-        // media clip's range.
+        // The overlay track the clips go on, found once.
         let mut track: Option<(String, usize)> = None;
         let mut written = Vec::new();
         for (((piece, at), (id, replacing)), place) in made.iter().zip(&ids).zip(places) {
             let words = serde_json::to_value(&cues[piece.cues.clone()])?;
-            // A piece's `offset` is where its stretch starts, placed or not; an unsplit
-            // transcript has one only when placed, as it always had.
+            // A piece's `offset` is where its stretch starts, placed or not.
             let offset = at.map(|(_, _, o)| o).or_else(|| several.then_some(piece.start));
             if *replacing {
                 // Only the vars the transcript owns: the entry's own styling stays as it is.
@@ -516,9 +477,7 @@ pub fn transcribe(state: &AppState, req: &TranscribeRequest, progress: &dyn Fn(u
             }
             let placed = place.is_some();
             if let Some(((start, end, _), (seq, c))) = place {
-                // The overlay clip has the media clip's speed, and starts where its stretch
-                // does, so at every timeline instant the overlay's own time is `source −
-                // offset`: the cues line up.
+                // The overlay clip has the media clip's speed, and starts where its stretch does.
                 if track.is_none() {
                     let tracks = &p.seq(seq).ok_or_else(|| anyhow::anyhow!("`{seq}` is not a sequence"))?.tracks;
                     let free = |t: &kuma_core::Track| t.kind == kuma_core::TrackKind::Overlay && !t.clips.iter().any(|x| x.start < c.end && x.end > c.start);
@@ -552,8 +511,7 @@ pub fn transcribe(state: &AppState, req: &TranscribeRequest, progress: &dyn Fn(u
     Ok(out)
 }
 
-/// [`transcribe`], once every transcription asked for earlier has finished. A request that
-/// cannot work is refused before the wait, and checked again after it.
+/// [`transcribe`], once every transcription asked for earlier has finished.
 pub fn transcribe_in_turn(state: &AppState, req: &TranscribeRequest, progress: &dyn Fn(u8, &str), cancel: &AtomicBool) -> anyhow::Result<serde_json::Value> {
     transcribable(state, req)?;
     state.jobs.transcriptions.run(cancel, progress, || transcribe(state, req, progress))
@@ -589,8 +547,8 @@ fn transcribable(state: &AppState, req: &TranscribeRequest) -> anyhow::Result<Tr
     if folder.is_none() {
         state.find_blueprint(SUBTITLES_BLUEPRINT)?;
     }
-    // A courtesy, not the check that counts: refuse an id that is plainly taken before
-    // spending minutes on it. The one that decides runs below, against the live project.
+    // A courtesy, not the check that counts: refuse an id that is plainly taken before spending
+    // minutes on it.
     if let Some(id) = req.id.as_ref().filter(|_| !req.replace) {
         anyhow::ensure!(!project.bin.contains_key(id), "`{id}` already exists; pass `replace` to overwrite its transcript, or a different `id`");
     }
@@ -614,9 +572,7 @@ struct Written {
     piece: kuma_overlay::Piece,
 }
 
-/// The pieces a run makes, each with where it goes on the clip's sequence, `(start, end,
-/// offset)`. One piece is the clip's whole length; of several, a clip makes those it plays
-/// a word of, each over its stretch; a bin entry makes them all, unplaced.
+/// The pieces a run makes, each with where it goes on the clip's sequence, `(start, end, offset)`.
 fn transcript_pieces<'a>(pieces: &'a [kuma_overlay::Piece], cues: &[kuma_overlay::Cue], clip: Option<&kuma_core::Clip>) -> anyhow::Result<Vec<(&'a kuma_overlay::Piece, Option<(f64, f64, f64)>)>> {
     Ok(match clip {
         None => pieces.iter().map(|piece| (piece, None)).collect(),
@@ -638,9 +594,7 @@ fn transcript_pieces<'a>(pieces: &'a [kuma_overlay::Piece], cues: &[kuma_overlay
     })
 }
 
-/// The entries `n` pieces go in, each with whether it is there to be replaced: the entry
-/// named, else the one `replace` means, else a free name minted with the words in hand.
-/// Several pieces are `<id>-1`, `<id>-2`…, all of them free.
+/// The entries `n` pieces go in, each with whether it is there to be replaced.
 fn transcript_ids(p: &Project, req: &TranscribeRequest, bin: &str, n: usize) -> anyhow::Result<Vec<(String, bool)>> {
     if n > 1 {
         let ids = p.free_bin_ids(req.id.as_deref().unwrap_or(&format!("{bin}-subs")), n);
@@ -690,18 +644,13 @@ pub(crate) fn bin_replace_op(id: &str, rest: &str, value: serde_json::Value) -> 
 
 pub type Bakes = HashMap<String, OverlayBake>;
 
-/// Which overlays a compile carries bakes for. `Nested` and the live DOM the editor draws
-/// partition the overlays between them, so none is ever drawn twice.
-///
-/// On the wire this is the bool it always was — `Nested` is for the daemon's own callers
-/// (the preview, and the snapshot that stands in for it), not for clients.
+/// Which overlays a compile carries bakes for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize, Serialize)]
 #[serde(from = "bool", into = "bool")]
 pub enum OverlayScope {
     /// Footage only.
     None,
-    /// Only the overlays inside the sequences the root *nests* — the ones a preview of
-    /// that root cannot drive as live DOM, their clip times being their own sequence's.
+    /// Only the overlays inside the sequences the root *nests*.
     Nested,
     /// Every overlay the root reaches, its own included.
     #[default]
@@ -720,30 +669,20 @@ impl From<OverlayScope> for bool {
     }
 }
 
-/// Overlay clips in the sequences `root` reaches; `nested_only` drops `root`'s own, and
-/// `within` keeps only those drawn at one of its times, in frames as the sample renders
-/// them. The times are followed through every placement: a nested sequence is asked for
-/// the frames of its own that the sampled ones show, so a frame of a master that places a
-/// hundred scenes bakes the overlays of the scene it shows and not the other ninety-nine.
-///
-/// Reachability matters: a bin full of unplaced sequences must cost neither a bake on
-/// every preview reload nor a browser run on every render. So does what a track gives: a
-/// hidden overlay track is left out of the graph, by the same rule the compiler applies
-/// (`Project::track_streams`), so its clips need no bake.
+/// Overlay clips in the sequences `root` reaches.
 fn overlay_clips(project: &Project, root: &str, nested_only: bool, within: Option<&[f64]>) -> Vec<String> {
     let order = project.compile_order(root).unwrap_or_default();
     let fps = project.fps;
     // The frames of each sequence's own time that are shown; `None` is all of them.
     let mut shown: HashMap<&str, Option<Vec<i64>>> = HashMap::from([(root, within.map(|times| times.iter().map(|&t| fps.frame(t)).collect()))]);
-    // Outermost first, so a sequence's frames are settled before it hands them on: every
-    // sequence placing another comes after it in `compile_order`.
+    // Outermost first, so a sequence's frames are settled before it hands them on.
     for id in order.iter().rev() {
         let (Some(s), Some(mine)) = (project.seq(id), shown.get(id.as_str()).cloned()) else { continue };
         for track in &s.tracks {
             for c in track.clips.iter().filter(|c| project.item(c).is_some_and(kuma_core::BinItem::is_sequence)) {
                 let inner = mine.as_ref().map(|frames| {
                     // A dissolve shows a placement past its own edges, by no more than the
-                    // transition's length; a freeze shows one frame, whichever is asked for.
+                    // transition's length.
                     let pad = track.transitions.iter().filter(|x| x.from == c.id || x.to == c.id).map(|x| fps.length(x.duration)).max().unwrap_or(0);
                     let held = c.effects.iter().find_map(|e| match e {
                         kuma_core::Effect::Freeze { t } => Some(project.held_frame(c, *t, (pad, pad)).0),
@@ -783,9 +722,7 @@ fn overlay_clips(project: &Project, root: &str, nested_only: bool, within: Optio
         .collect()
 }
 
-/// Bake the overlays `scope` asks for. `Nested` is best effort: an overlay that will not
-/// bake — or no hyperframes at all — costs you that overlay in the preview and never the
-/// preview itself, which used to be free because overlays were skipped entirely.
+/// Bake the overlays `scope` asks for.
 pub fn bake_for(
     state: &AppState,
     project: &Project,
@@ -808,17 +745,15 @@ pub fn bake_for(
     Ok((out, warnings))
 }
 
-/// Bake these overlay clips, best effort: what baked, and why the rest did not. The
-/// preview's background bake, which must not fail for one broken overlay.
+/// Bake these overlay clips, best effort: what baked, and why the rest did not. The preview's
+/// background bake, which must not fail for one broken overlay.
 pub fn bake_ids(state: &AppState, project: &Project, ids: &[String], progress: &dyn Fn(u8, &str)) -> (Bakes, Vec<anyhow::Error>) {
     let _cache = read(&state.cache_users);
     let (out, errs, _) = bake_clips(state, project, ids, progress, None, &|r, key| state.baker.bake_keyed(r, key, None).map(Some));
     (out, errs)
 }
 
-/// Bake the named overlay clips, or every one in the project when none are named. This is
-/// the explicit `bake` command, where "all" means the whole bin rather than what some
-/// timeline reaches — warming the cache for an entry you have not placed yet is the point.
+/// Bake the named overlay clips, or every one in the project when none are named.
 pub fn bake_all(state: &AppState, project: &Project, only: Option<&[String]>, progress: &dyn Fn(u8, &str), cancel: Option<&AtomicBool>) -> anyhow::Result<(Bakes, Vec<Issue>)> {
     let _cache = read(&state.cache_users);
     let ids: Vec<String> = every_overlay_clip(project)
@@ -829,14 +764,12 @@ pub fn bake_all(state: &AppState, project: &Project, only: Option<&[String]>, pr
 }
 
 /// The bakes the cache already holds for every overlay `root` shows, nested ones included,
-/// rendering none; and the clips left out because theirs is not there (or cannot be
-/// keyed). What `kuma compile` includes without waiting on hyperframes.
+/// rendering none.
 pub fn cached_bakes(state: &AppState, project: &Project, root: &str) -> (Bakes, Vec<String>) {
     cached(state, project, overlay_clips(project, root, false, None))
 }
 
-/// [`cached_bakes`] for the overlays of the sequences `root` nests only — what the preview
-/// bakes, its own being drawn live.
+/// [`cached_bakes`] for the overlays of the sequences `root` nests only.
 pub fn cached_nested(state: &AppState, project: &Project, root: &str) -> (Bakes, Vec<String>) {
     cached(state, project, overlay_clips(project, root, true, None))
 }
@@ -857,20 +790,12 @@ fn strict((out, errs, warnings): (Bakes, Vec<anyhow::Error>, Vec<Issue>)) -> any
     errs.into_iter().next().map_or(Ok((out, warnings)), Err)
 }
 
-/// How `bake_clips` gets a clip's bake: `Baker::bake_keyed`, or `Baker::cached_keyed` to
-/// render none, given the key when it could be worked out. Called from several threads.
+/// How `bake_clips` gets a clip's bake: `Baker::bake_keyed`, or `Baker::cached_keyed` to render
+/// none, given the key when it could be worked out.
 type Fetch<'a> = &'a (dyn Fn(&BakeRequest, Option<&str>) -> Result<Option<kuma_overlay::BakeResult>, kuma_overlay::BakeError> + Sync);
 
-/// Bake the named overlay clips (cached), returning what succeeded, what did not, and a
-/// warning for each bake a script threw in or that drew nothing: the renderer exits 0 on
-/// both, and an entry with nothing to show is legal, so neither is a failure.
-/// Whether a failure is fatal is the caller's to decide — the loop does not care. A set
-/// `cancel` stops it starting another bake, which the cache makes free to pick up again.
-/// `fetch` bakes a clip or only looks it up; `None` from it leaves the clip out, no error.
-///
-/// Clips bake on up to `Baker::concurrency` threads, longest first. Clips that come to one
-/// key are fetched once, rather than parking a thread on `Baker::claim` for the length of a
-/// bake. Progress comes from this thread alone, and errors in `ids` order.
+/// Bake the named overlay clips (cached), returning what succeeded, what did not, and a warning for
+/// each bake a script threw in or that drew nothing.
 fn bake_clips(state: &AppState, project: &Project, ids: &[String], progress: &dyn Fn(u8, &str), cancel: Option<&AtomicBool>, fetch: Fetch) -> (Bakes, Vec<anyhow::Error>, Vec<Issue>) {
     let cancelled = || cancel.is_some_and(|c| c.load(Ordering::SeqCst));
     // Clips of one entry, and entries of one folder, share a manifest and a digest: read each once.
@@ -986,9 +911,7 @@ pub(crate) fn bake_request<'a>(r: &'a crate::overlays::Resolved, vars: &'a serde
     BakeRequest { overlay_dir: &r.dir, manifest: &r.manifest, vars, fps: project.fps, width: project.width, height: project.height, duration: clip.duration(), frames: project.fps.clip_frames(clip.start, clip.end).len(), speed: clip.speed }
 }
 
-/// Compile options pointed at this project's directories. Callers set what they need on
-/// it (`bakes`, `unbaked`, `size`, `sequence`) — a new compile knob is then a field rather
-/// than another parameter on every function between here and the caller.
+/// Compile options pointed at this project's directories.
 pub fn compile_options(state: &AppState) -> CompileOptions {
     let mut opts = CompileOptions::new(state.config.project_root());
     opts.cache_dir = state.config.compile_cache_dir();
@@ -1000,15 +923,12 @@ pub fn compile_xml(project: &Project, opts: &CompileOptions) -> anyhow::Result<S
     Ok(compile(project, opts)?)
 }
 
-/// Compile to `.kuma/<name>.mlt`, replacing the file atomically: a melt or engine that
-/// is still reading the previous compile keeps its own (unlinked) copy.
+/// Compile to `.kuma/<name>.mlt`, replacing the file atomically.
 pub fn compile_project(state: &AppState, project: &Project, opts: &CompileOptions, name: &str) -> anyhow::Result<PathBuf> {
     write_compiled(state, &compile_xml(project, opts)?, name)
 }
 
-/// Publish already-compiled XML as `.kuma/<name>.mlt`, replacing it atomically. Split from
-/// `compile_project` because the preview compiles first and only writes when the result
-/// differs from what the engine already holds.
+/// Publish already-compiled XML as `.kuma/<name>.mlt`, replacing it atomically.
 pub fn write_compiled(state: &AppState, xml: &str, name: &str) -> anyhow::Result<PathBuf> {
     let path = state.config.cache_dir().join(format!("{name}.mlt"));
     write_atomic(&path, xml.as_bytes())?;
@@ -1026,8 +946,7 @@ pub fn write_atomic(path: &Path, bytes: &[u8]) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// What a render or an export of `sequence` is named after when no output is asked for:
-/// `renders/<project>`, then `-<sequence>` unless it is the master. Each adds its suffix.
+/// What a render or an export of `sequence` is named after when no output is asked for.
 pub fn output_stem(project: &Project, sequence: &str) -> String {
     let name = if project.name.is_empty() { "kuma" } else { project.name.as_str() };
     let part = if sequence == project.master { String::new() } else { format!("-{sequence}") };
@@ -1044,8 +963,7 @@ pub struct RenderRequest {
     /// Sequence to render. The master when absent — rendering a part is the exception.
     #[serde(default)]
     pub sequence: Option<String>,
-    /// What this render changes of its preset (`kuma_mlt::Tuning`); each absent is the
-    /// preset's own, or the machine's for threads.
+    /// What this render changes of its preset (`kuma_mlt::Tuning`).
     #[serde(default)]
     pub threads: Option<usize>,
     #[serde(default)]
@@ -1070,9 +988,6 @@ impl RenderRequest {
 }
 
 /// A render request with its defaults filled in: sequence, preset, absolute output path.
-/// Its tuning, and whether this machine has the preset's encoder, are checked here too, so
-/// a bad one is refused when the render is asked for rather than when its turn comes. Can
-/// block the first time a hardware preset is asked for, while it is tried.
 pub fn render_target(state: &AppState, req: &RenderRequest) -> anyhow::Result<(String, &'static kuma_mlt::ExportPreset, PathBuf)> {
     let project = read(&state.project);
     let preset = kuma_mlt::presets::find(&req.preset).ok_or_else(|| anyhow::anyhow!("unknown preset `{}`", req.preset))?;
@@ -1084,8 +999,8 @@ pub fn render_target(state: &AppState, req: &RenderRequest) -> anyhow::Result<(S
     Ok((sequence, preset, output))
 }
 
-/// Run `f` once every render asked for earlier has finished, reporting the start (which
-/// makes the job `running`). Cancelled while waiting, it gives up its place.
+/// Run `f` once every render asked for earlier has finished, reporting the start (which makes the
+/// job `running`).
 pub fn in_render_lane<T>(state: &AppState, cancel: &AtomicBool, progress: &dyn Fn(u8, &str), f: impl FnOnce() -> anyhow::Result<T>) -> anyhow::Result<T> {
     state.jobs.renders.run(cancel, progress, f)
 }
@@ -1133,8 +1048,7 @@ pub struct MeasureRequest {
     /// `[start, end]` seconds of it; all of it when absent.
     #[serde(default)]
     pub range: Option<(f64, f64)>,
-    /// Parts to measure one by one. When absent, every clip of the sequence that places
-    /// another sequence: its chapters, if it is built of them.
+    /// Parts to measure one by one.
     #[serde(default)]
     pub sections: Option<Vec<Section>>,
     /// Track ids to silence for this measurement only. See [`audition`].
@@ -1156,15 +1070,7 @@ pub struct Section {
     pub clip: Option<String>,
 }
 
-/// How loud a sequence is, measured rather than modelled: its sound rendered through the
-/// real graph — every fade, volume and mix as a render builds them, and no bakes, since
-/// overlays make no sound — then metered to EBU R128 (`kuma_overlay::loudness`). The whole,
-/// each section, the loudest moments and the silent stretches, in sequence seconds.
-///
-/// The sequence is compiled as the root, so its own effects — the master stage, for the
-/// master — are in what is measured. Loudness and peak are whatever the gains and that
-/// stage make them; this is how an agent that cannot listen finds out, before and after
-/// rendering.
+/// How loud a sequence is, measured rather than modelled.
 pub fn measure_audio(state: &AppState, req: &MeasureRequest, progress: &dyn Fn(u8, &str), cancel: &AtomicBool) -> anyhow::Result<serde_json::Value> {
     let mut project = read(&state.project).clone();
     let sequence = project.sequence_or_master(req.sequence.as_deref()).map_err(|e| anyhow::anyhow!(e))?.clone();
@@ -1222,9 +1128,7 @@ pub fn measure_audio(state: &AppState, req: &MeasureRequest, progress: &dyn Fn(u
     Ok(out)
 }
 
-/// The sound of `sequence` in `project` — a copy, which may hold sequences made for the
-/// measurement — compiled as the root, rendered over `frames` (inclusive) and metered.
-/// `progress` counts the render, 0 to 100.
+/// The sound of `sequence` in `project` — a copy.
 pub(crate) fn scan_sound(state: &AppState, project: &Project, sequence: &str, frames: (i64, i64), progress: &dyn Fn(u8, &str), cancel: &AtomicBool) -> anyhow::Result<kuma_overlay::loudness::Scan> {
     let mut opts = compile_options(state);
     opts.sequence = Some(sequence.to_string());
@@ -1264,10 +1168,8 @@ pub struct Silenced {
     pub clips: usize,
 }
 
-/// Mute and solo tracks of `project` (a copy about to be compiled, never the document) to
-/// hear one part of `root`: a soloed track plays whole, a track leading to one keeps only
-/// the clips that lead there, and every other track on the way is muted. Both only add
-/// silence, and an unknown id is refused, since it would otherwise measure the whole mix.
+/// Mute and solo tracks of `project` (a copy about to be compiled, never the document) to hear one
+/// part of `root`.
 pub fn audition(project: &mut Project, root: &str, mute: &[String], solo: &[String]) -> anyhow::Result<Silenced> {
     if mute.is_empty() && solo.is_empty() {
         return Ok(Silenced::default());
@@ -1329,12 +1231,11 @@ pub struct MediaMeasureRequest {
     /// `[start, end]` source seconds; all of it when absent.
     #[serde(default)]
     pub range: Option<(f64, f64)>,
-    /// The loudness over time: `short_term` (3 s windows, the default), `momentary` (400 ms)
-    /// or `none`.
+    /// The loudness over time: `short_term` (3 s windows, the default), `momentary` (400 ms) or
+    /// `none`.
     #[serde(default)]
     pub curve: Option<String>,
-    /// Seconds between the curve's values, a multiple of 0.1. By default the step of
-    /// 0.1, 0.2, 0.5, 1, 2, 5, 10, 15, 30 or 60 s that keeps it to [`CURVE_POINTS`] values.
+    /// Seconds between the curve's values, a multiple of 0.1.
     #[serde(default)]
     pub step: Option<f64>,
     /// What counts as quiet: every sample under this many dBFS (default -35)…
@@ -1352,14 +1253,7 @@ pub const MAX_CURVE_POINTS: usize = 1200;
 /// The most quiet stretches a result lists; the rest are counted.
 pub const MAX_SILENCES: usize = 500;
 
-/// How loud one source is, and where it is quiet: a media entry or a file in the project,
-/// read by ffmpeg in one pass (`kuma_overlay::loudness::measure`), in the file's own
-/// seconds. What is otherwise `ffmpeg -af ebur128` and `silencedetect` by hand: a take's
-/// level, a music bed's level over time to key a volume by, the pauses of a voice, and the
-/// onset of a sound effect, which is where a silence ends.
-///
-/// Measured, never stored: the result depends on the stretch and the threshold asked for,
-/// and the bin's probed metadata is already a copy of the file that can go stale.
+/// How loud one source is, and where it is quiet.
 pub fn measure_media(state: &AppState, req: &MediaMeasureRequest, progress: &dyn Fn(u8, &str), cancel: &AtomicBool) -> anyhow::Result<serde_json::Value> {
     let file = match (&req.bin, &req.path) {
         (Some(id), None) => {
@@ -1440,8 +1334,7 @@ pub fn measure_media(state: &AppState, req: &MediaMeasureRequest, progress: &dyn
     Ok(out)
 }
 
-/// A sequence's chapters: its clips that place another sequence, in time order. What
-/// `measure_audio` measures one by one, and what `export::chapters` lists for YouTube.
+/// A sequence's chapters: its clips that place another sequence, in time order.
 pub(crate) fn chapters(project: &Project, sequence: &str) -> Vec<Section> {
     let Some(seq) = project.seq(sequence) else { return Vec::new() };
     let mut out: Vec<Section> = seq
@@ -1464,15 +1357,13 @@ pub fn overlay_entries<'p>(project: &'p Project, root: &str) -> Vec<&'p str> {
     ids
 }
 
-/// One frame of the master at t=0, overlays included, by default. Callers name what they
-/// change; adding a field here no longer means visiting every construction.
+/// One frame of the master at t=0, overlays included, by default.
 #[derive(Debug, Clone, Default, Deserialize, Serialize)]
 pub struct SampleRequest {
     pub t0: f64,
     #[serde(default)]
     pub t1: Option<f64>,
-    /// Frames evenly spaced over `[t0, t1]`. One without a range; across a range, enough
-    /// to see it move (`RANGE_COUNT`) — a range asked for one frame shows none of it.
+    /// Frames evenly spaced over `[t0, t1]`.
     #[serde(default)]
     pub count: Option<usize>,
     /// Crop rectangle in composition pixels.
@@ -1481,44 +1372,30 @@ pub struct SampleRequest {
     /// Output width (keeps aspect). See [`SampleRequest::frame_width`].
     #[serde(default)]
     pub width: Option<u32>,
-    /// Which overlays to include. Accepts `true`/`false` on the wire as it always has;
-    /// the preview's `nested` scope is for callers inside the daemon.
+    /// Which overlays to include.
     #[serde(default)]
     pub overlays: OverlayScope,
     /// Sequence to sample. The master when absent.
     #[serde(default)]
     pub sequence: Option<String>,
-    /// Sample one overlay bin **entry** instead of a timeline: the workbench's view of an
-    /// overlay, for an agent. An entry is a whole thing before any clip places it, so
-    /// checking an animation must not require putting one in the cut first. Refuses to be
-    /// combined with `sequence`.
+    /// Sample one overlay bin **entry** instead of a timeline.
     #[serde(default)]
     pub overlay: Option<String>,
-    /// Several overlay entries, each sampled as `overlay` samples one, at the same times:
-    /// variants of a design side by side, which was one call per variant. With `tile`, one
-    /// sheet, a row per entry. Each runs for its own manifest's length unless `duration`
-    /// says. Refuses `overlay`, `sequence` and `before` beside it.
+    /// Several overlay entries, each sampled as `overlay` samples one, at the same times.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub entries: Vec<String>,
-    /// How long to run that overlay for. The overlay's own default when absent — an
-    /// entry has no length until a clip gives it one.
+    /// How long to run that overlay for.
     #[serde(default)]
     pub duration: Option<f64>,
-    /// What to composite it over, as a colour entry would spell it (`#102030`). Black by
-    /// default, and `transparent` for straight alpha: an overlay is transparent, and a
-    /// frame of it over nothing is not a picture of anything.
+    /// What to composite it over, as a colour entry would spell it (`#102030`).
     #[serde(default)]
     pub backdrop: Option<String>,
-    /// With `overlay`: the frame to render into, when it is not the project's. An overlay
-    /// has to look right at 1920×1080 and 1080×1920 alike, and checking the other way
-    /// round should not mean editing the project to find out.
+    /// With `overlay`: the frame to render into, when it is not the project's.
     #[serde(default)]
     pub frame_width: Option<u32>,
     #[serde(default)]
     pub frame_height: Option<u32>,
-    /// Frames at exactly these times, in place of `t0`, `t1` and `count`: every cut and a
-    /// moment either side of it, the key beat of each scene. Each bakes only the overlays
-    /// it shows, not everything between the first and the last.
+    /// Frames at exactly these times, in place of `t0`, `t1` and `count`.
     #[serde(default)]
     pub times: Option<Vec<f64>>,
     /// Also tile the frames into one image, captioned with their times (`contact_sheet`).
@@ -1527,27 +1404,24 @@ pub struct SampleRequest {
     /// The sheet's columns; about square when absent.
     #[serde(default)]
     pub columns: Option<u32>,
-    /// Also sample the same frames of another version of the document, to see what an edit
-    /// did: each moment comes back as a pair, and on the sheet as a row, before then after.
+    /// Also sample the same frames of another version of the document, to see what an edit did.
     #[serde(default)]
     pub before: Option<Before>,
 }
 
-/// What a sample compares itself with: the same frames of another version of the document,
-/// built as a copy and never stored.
+/// What a sample compares itself with: the same frames of another version of the document, built as
+/// a copy and never stored.
 #[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(untagged)]
 pub enum Before {
     /// The document as it was at `revision` — before an edit, the edit's revision less one.
-    /// The history keeps the last [`crate::history::SNAPSHOTS`].
     Revision { revision: u64 },
     /// The document as it is, with effects taken out: see [`Without`].
     Without { without: Without },
 }
 
-/// Which effects a `before` takes out: those of `kinds` (`grade`, `color`; every effect
-/// that acts on the picture when empty) on `clips` (every clip when empty) — or, with one
-/// clip named, the ones at `effects`, its effects' indexes: one window of several.
+/// Which effects a `before` takes out: those of `kinds` (`grade`, `color`; every effect that acts
+/// on the picture when empty) on `clips` (every clip when empty).
 #[derive(Debug, Clone, Default, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Without {
@@ -1560,8 +1434,7 @@ pub struct Without {
 }
 
 impl Before {
-    /// The document to sample as the "before" of `now`. Taking out nothing is refused, so a
-    /// misspelt kind or clip is said rather than compared as two identical pictures.
+    /// The document to sample as the "before" of `now`.
     pub fn document(&self, state: &AppState, now: &Project) -> anyhow::Result<Project> {
         match self {
             Before::Revision { revision } => {
@@ -1613,9 +1486,9 @@ pub const SHEET_TILE_WIDTH: u32 = 480;
 pub const ONE_FRAME_WIDTH: u32 = 960;
 
 impl SampleRequest {
-    /// The width `frames` frames come back at: as asked, else a crop's own, else 960 for
-    /// one frame (to look closely) and [`SHEET_TILE_WIDTH`] each for several or a sheet's
-    /// (to compare moments, at a quarter of the pixels).
+    /// The width `frames` frames come back at: as asked, else a crop's own, else 960 for one frame
+    /// (to look closely) and [`SHEET_TILE_WIDTH`] each for several or a sheet's (to compare
+    /// moments, at a quarter of the pixels).
     pub fn frame_width(&self, frames: usize) -> Option<u32> {
         if self.width.is_some() || self.rect.is_some() {
             return self.width;
@@ -1634,9 +1507,7 @@ pub struct Sample {
     pub overlay: Option<String>,
 }
 
-/// Render exact frames of the composite through MLT, optionally cropped. Frames are
-/// cached per revision, frame and bake set; every cached file is written atomically so
-/// two concurrent samples of the same frame never read a half-written PNG.
+/// Render exact frames of the composite through MLT, optionally cropped.
 pub fn sample_frames(state: &AppState, req: &SampleRequest, progress: &dyn Fn(u8, &str), cancel: Option<&AtomicBool>) -> anyhow::Result<Vec<Sample>> {
     Ok(sample_frames_warned(state, req, progress, cancel)?.0)
 }
@@ -1647,21 +1518,18 @@ fn sample_frames_warned(state: &AppState, req: &SampleRequest, progress: &dyn Fn
     sample_frames_of(state, doc, req, progress, cancel)
 }
 
-/// [`sample_frames`] of `doc`, a project that need not be the open one: the open one with
-/// something taken out for a measurement, which is never stored.
+/// [`sample_frames`] of `doc`, a project that need not be the open one: the open one with something
+/// taken out for a measurement, which is never stored.
 pub(crate) fn sample_frames_of(state: &AppState, doc: Project, req: &SampleRequest, progress: &dyn Fn(u8, &str), cancel: Option<&AtomicBool>) -> anyhow::Result<(Vec<Sample>, Vec<Issue>)> {
     let _cache = read(&state.cache_users);
-    // Sampling an entry is sampling a timeline that holds nothing else. Everything below
-    // is then the ordinary path — the same bake, the same compiler, the same melt — so
-    // what comes back is the composite the render would produce, not an approximation.
+    // Sampling an entry is sampling a timeline that holds nothing else.
     let (project, sequence, scope) = match req.overlay.as_deref() {
         Some(id) => {
             if req.sequence.is_some() {
                 anyhow::bail!("`overlay` samples one bin entry on its own and `sequence` samples a timeline; ask for one or the other");
             }
             let (p, seq) = overlay_project(state, &doc, id, req)?;
-            // An overlay sample with the overlays turned off would be a picture of the
-            // backdrop, so that combination is read as a mistake rather than obeyed.
+            // An overlay sample with the overlays turned off would be a picture of the backdrop.
             (p, seq, OverlayScope::All)
         }
         None => {
@@ -1670,8 +1538,8 @@ pub(crate) fn sample_frames_of(state: &AppState, doc: Project, req: &SampleReque
         }
     };
     let times = sample_times(req)?;
-    // Only the overlays this sample can actually show: one frame must not pay for a bake
-    // of every overlay on the timeline, nor fail because one somewhere else is broken.
+    // Only the overlays this sample can actually show: one frame must not pay for a bake of every
+    // overlay on the timeline, nor fail because one somewhere else is broken.
     let (bakes, warnings) = bake_for(state, &project, &sequence, scope, Some(&times), &|p, m| progress(p / 2, m), cancel)?;
     let out_dir = state.config.samples_dir();
     std::fs::create_dir_all(&out_dir)?;
@@ -1679,10 +1547,10 @@ pub(crate) fn sample_frames_of(state: &AppState, doc: Project, req: &SampleReque
     opts.bakes = bakes;
     opts.sequence = Some(sequence.clone());
     let xml = compile_xml(&project, &opts)?;
-    // The frame cache is keyed on the compiled document, which is the whole input: every
-    // producer, the bake directories (content hashes, so an overlay edited on disk
-    // changes it without a project revision), and whatever the compiler itself does, so a
-    // kuma that compiles differently never serves a frame an older one sampled.
+    // The frame cache is keyed on the compiled document, which is the whole input: every producer,
+    // the bake directories (content hashes, so an overlay edited on disk changes it without a
+    // project revision), and whatever the compiler itself does, so a kuma that compiles differently
+    // never serves a frame an older one sampled.
     let doc_stamp = hash_str(&xml);
     let mlt_file = tempfile::Builder::new().prefix("sample-").suffix(".mlt").tempfile_in(state.config.cache_dir())?;
     std::fs::write(mlt_file.path(), xml)?;
@@ -1707,9 +1575,7 @@ pub(crate) fn sample_frames_of(state: &AppState, doc: Project, req: &SampleReque
         })?;
         Ok(p)
     };
-    // Each frame is a melt run of its own, which loads the whole document: several at once,
-    // as a render builds several frames at once, and once however many times round to it.
-    // Progress is reported from this thread.
+    // Each frame is a melt run of its own, which loads the whole document.
     let mut frames: Vec<i64> = times.iter().map(|&t| project.fps.frame(t)).collect();
     frames.sort_unstable();
     frames.dedup();
@@ -1752,8 +1618,8 @@ fn sample_times(req: &SampleRequest) -> anyhow::Result<Vec<f64>> {
     })
 }
 
-/// Produce `target` in `dir` through `f(tmp)` and publish it with a rename, unless it is
-/// there already: a reader never sees a half-written file, and scratch is named `.tmp-…`.
+/// Produce `target` in `dir` through `f(tmp)` and publish it with a rename, unless it is there
+/// already: a reader never sees a half-written file.
 fn publish(dir: &Path, target: &Path, f: &dyn Fn(&Path) -> anyhow::Result<()>) -> anyhow::Result<()> {
     if target.is_file() {
         return Ok(());
@@ -1785,10 +1651,7 @@ pub fn sample(state: &AppState, req: &SampleRequest, progress: &dyn Fn(u8, &str)
     Ok(serde_json::json!({ "samples": samples, "before": earlier, "sheet": sheet, "warnings": warnings }))
 }
 
-/// [`sample`] of several overlay `entries` at the same moments: each sampled as `overlay`
-/// samples one (its own synthetic timeline, bake and melt), side by side up to the baker's
-/// [`concurrency`](kuma_overlay::Baker::concurrency), and on the sheet a row per entry. The
-/// frames together are held to [`MAX_FRAMES`], as one sample's.
+/// [`sample`] of several overlay `entries` at the same moments.
 fn sample_entries(state: &AppState, req: &SampleRequest, progress: &dyn Fn(u8, &str), cancel: Option<&AtomicBool>) -> anyhow::Result<serde_json::Value> {
     anyhow::ensure!(req.overlay.is_none() && req.sequence.is_none(), "`entries` samples overlay entries on their own: leave out `overlay` and `sequence`");
     anyhow::ensure!(req.before.is_none(), "`before` compares versions of a timeline; sample overlay entries without it");
@@ -1804,8 +1667,8 @@ fn sample_entries(state: &AppState, req: &SampleRequest, progress: &dyn Fn(u8, &
     if each.width.is_none() && each.rect.is_none() {
         each.width = req.frame_width(total);
     }
-    // One document for every entry, each checked before any is baked: a misspelt last one
-    // must not cost the bakes of the others first.
+    // One document for every entry, each checked before any is baked: a misspelt last one must not
+    // cost the bakes of the others first.
     let doc = read(&state.project).clone();
     for id in &ids {
         entry_view(state, &doc, id, each.duration, each.frame_width, each.frame_height)?;
@@ -1856,10 +1719,8 @@ fn sample_entries(state: &AppState, req: &SampleRequest, progress: &dyn Fn(u8, &
     Ok(serde_json::json!({ "samples": samples, "sheet": sheet, "warnings": warnings }))
 }
 
-/// Frames tiled into one image, left to right then down, each with its caption (its time,
-/// and in a comparison which side it is): a contact sheet, so looking at a dozen moments is
-/// one image rather than a dozen. Cached beside the frames, under the frames it holds.
-/// Captions are kuma's own text (times and words), so nothing in them needs escaping.
+/// Frames tiled into one image, left to right then down, each with its caption (its time, and in a
+/// comparison which side it is).
 pub fn contact_sheet(state: &AppState, tiles: &[(&Path, String)], columns: Option<u32>) -> anyhow::Result<PathBuf> {
     anyhow::ensure!(!tiles.is_empty(), "no frames to tile");
     let n = tiles.len();
@@ -1898,11 +1759,7 @@ pub fn contact_sheet(state: &AppState, tiles: &[(&Path, String)], columns: Optio
     Ok(out)
 }
 
-/// An overlay entry as the workbench or an agent asks to see it: at some length, in some
-/// frame. Both are views, not document values — an entry has no length until a clip
-/// gives it one, and the project's frame is only the default — so they are resolved
-/// against the overlay's manifest and the project here, and **clamped rather than validated**:
-/// nothing is stored, and a silly number costs one render.
+/// An overlay entry as the workbench or an agent asks to see it: at some length, in some frame.
 #[derive(Debug, Clone)]
 pub struct EntryView {
     /// The entry's overlay folder, resolved.
@@ -1913,9 +1770,7 @@ pub struct EntryView {
     pub height: u32,
 }
 
-/// Why an entry cannot be viewed. Typed rather than a message, because the HTTP layer
-/// answers "gone" and "not that kind of thing" with different statuses and must not have
-/// to read a sentence to tell them apart.
+/// Why an entry cannot be viewed.
 #[derive(Debug, thiserror::Error)]
 pub enum EntryError {
     #[error("no bin entry `{0}`")]
@@ -1943,19 +1798,8 @@ pub fn entry_view(state: &AppState, doc: &Project, id: &str, duration: Option<f6
     })
 }
 
-/// A throwaway project whose master timeline is one overlay clip over a colour, so an
-/// entry can be sampled with no placement in the real document.
-///
-/// Built rather than patched in: the document must not gain a clip nobody asked for, and
-/// undo must not have to know about one. It is never stored and never validated — it is
-/// well formed by construction, and it lives for one compile.
-///
-/// The sequence id carries a hash of what the caller asked for, because it is part of the
-/// frame cache's key: two samples of the same entry and frame over different backdrops
-/// are different pictures and must not share a cached file.
-///
-/// Public for the tests: the shape is the contract (one clip, the real fps and revision,
-/// the asked-for frame), and it must not need a renderer to be checked.
+/// A throwaway project whose master timeline is one overlay clip over a colour. It is never stored
+/// and never validated — it is well formed by construction, and it lives for one compile.
 pub fn overlay_project(state: &AppState, doc: &Project, id: &str, req: &SampleRequest) -> anyhow::Result<(Project, String)> {
     let item = doc.bin.get(id).ok_or_else(|| anyhow::anyhow!("no bin entry `{id}`"))?;
     let view = entry_view(state, doc, id, req.duration, req.frame_width, req.frame_height)?;
@@ -1981,15 +1825,12 @@ pub fn overlay_project(state: &AppState, doc: &Project, id: &str, req: &SampleRe
         markers: Vec::new(),
         effects: Vec::new(),
     };
-    // The rate and the revision are the real project's — an overlay is sampled as the
-    // video it is going into would show it, and the revision keeps the frame cache honest
-    // when the entry's vars change — and so is the frame unless the caller asked for
-    // another one to check the other orientation in.
+    // The rate and the revision are the real project's — an overlay is sampled as the video it is
+    // going into would show it.
     let mut out = doc.clone();
     (out.width, out.height) = frame;
     out.bin = [
-        // Out of whatever folder it is filed under, which this bin does not hold: the
-        // folder is where the bin lists it, nothing it shows.
+        // Out of whatever folder it is filed under, which this bin does not hold.
         (id.to_string(), kuma_core::BinItem { parent: None, ..item.clone() }),
         (bg_id, entry(kuma_core::BinSource::Color { color: colour })),
         (seq_id.clone(), entry(kuma_core::BinSource::Sequence(sequence))),
@@ -2015,16 +1856,15 @@ pub fn resolve_path(state: &AppState, p: &Path) -> PathBuf {
     }
 }
 
-/// A user-supplied path that must be inside the project (relative to it, or absolute and
-/// under it), resolved and canonical.
+/// A user-supplied path that must be inside the project (relative to it, or absolute and under it),
+/// resolved and canonical.
 pub fn resolve_in_project(state: &AppState, path: &str) -> anyhow::Result<PathBuf> {
     let file = resolve_path(state, Path::new(path)).canonicalize().map_err(|e| anyhow::anyhow!("cannot read `{path}`: {e}"))?;
     anyhow::ensure!(file.starts_with(state.config.project_root().canonicalize()?), "`{path}` is not inside the project");
     Ok(file)
 }
 
-/// `p` as the project stores it: relative when it is inside the project, as given or
-/// under its real path.
+/// `p` as the project stores it: relative when it is inside the project.
 pub fn project_relative(state: &AppState, p: &Path) -> String {
     let root = state.config.project_root();
     let real = root.canonicalize().unwrap_or_else(|_| root.clone());
@@ -2074,11 +1914,7 @@ mod tests {
         json!({ "id": id, "start": 0, "end": 4, "bin": bin })
     }
 
-    /// The preview bakes the overlays it cannot drive and nothing else. Its own are live
-    /// DOM (baking them too would draw every overlay twice), and a sequence sitting
-    /// unplaced in the bin must cost neither a bake on every reload nor a browser run on
-    /// every render, just for being there; nor must a hidden overlay track, which the
-    /// compiler leaves out (`Project::track_streams`, the one rule both follow).
+    /// The preview bakes the overlays it cannot drive and nothing else.
     #[test]
     fn a_preview_bakes_the_overlays_it_nests_and_no_others() {
         let p: Project = serde_json::from_value(json!({
@@ -2099,15 +1935,12 @@ mod tests {
         assert_eq!(overlay_clips(&p, "main", true, None), vec!["o_nested"]);
         // Open the inner sequence and the same overlays become live DOM instead.
         assert!(overlay_clips(&p, "inner", true, None).is_empty());
-        // A render of the master wants its own overlay as well — but still nothing from
-        // the sequence nobody placed, which would be a headless browser run for nothing.
-        // Innermost first, the order `compile_order` walks in.
+        // A render of the master wants its own overlay as well.
         assert_eq!(overlay_clips(&p, "main", false, None), vec!["o_nested", "o_own"]);
     }
 
-    /// Sampling one frame must not bake every overlay on the timeline, on the sequence
-    /// sampled or in the ones it nests: the sampled frames are followed through each
-    /// placement into the nested sequence's own time.
+    /// Sampling one frame must not bake every overlay on the timeline, on the sequence sampled or
+    /// in the ones it nests.
     #[test]
     fn a_time_window_narrows_the_root_and_what_it_nests() {
         let p: Project = serde_json::from_value(json!({
@@ -2141,8 +1974,7 @@ mod tests {
         assert_eq!(overlay_clips(&p, "main", false, None), vec!["o_head", "o_tail", "o_early", "o_late"]);
     }
 
-    /// A placement can show other frames of a sequence than its own span: a dissolve reads
-    /// past its edge, and a freeze holds one frame whichever is sampled.
+    /// A placement can show other frames of a sequence than its own span.
     #[test]
     fn a_dissolve_or_a_freeze_keeps_what_the_placement_may_show() {
         let project = |clip: serde_json::Value, transitions: serde_json::Value| -> Project {
@@ -2159,16 +1991,16 @@ mod tests {
         let placed = json!({ "id": "s1", "start": 10, "end": 12, "bin": "inner", "in": 2 });
         let plain = project(placed.clone(), json!([]));
         assert!(overlay_clips(&plain, "main", false, Some(&[9.9])).is_empty());
-        // Half a second before the cut the dissolve already shows the incoming sequence,
-        // from before its `in`.
+        // Half a second before the cut the dissolve already shows the incoming sequence, from
+        // before its `in`.
         let dissolved = project(placed, json!([{ "from": "b1", "to": "s1", "duration": 1.0 }]));
         assert_eq!(overlay_clips(&dissolved, "main", false, Some(&[9.9])), vec!["o_head"]);
         let frozen = project(json!({ "id": "s1", "start": 10, "end": 12, "bin": "inner", "effects": [{ "type": "freeze", "t": 3.0 }] }), json!([]));
         assert_eq!(overlay_clips(&frozen, "main", false, Some(&[10.5])), vec!["o_tail"]);
     }
 
-    /// One frame comes back at 960 px and several at 480 each, the size a sheet's are,
-    /// unless a width is asked for; a crop keeps its pixels.
+    /// One frame comes back at 960 px and several at 480 each, the size a sheet's are, unless a
+    /// width is asked for.
     #[test]
     fn several_frames_come_back_smaller_than_one() {
         let plain = SampleRequest::default();

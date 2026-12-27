@@ -1,8 +1,5 @@
-// The Transcribe dialog offers what the daemon takes: the language, a model when several
-// are installed, snapping word edges to pauses, and how long each subtitles entry runs.
-// What it sends is read off the request; whisper itself never runs here.
-//
-// Skips, loudly, without a browser, a binary, `ui/dist` or ffmpeg to make the media.
+// The Transcribe dialog offers what the daemon takes. What it sends is read off the request;
+// whisper itself never runs here.
 
 import { strict as assert } from "node:assert";
 import { spawnSync } from "node:child_process";
@@ -24,7 +21,6 @@ describe("the transcribe dialog", { skip: why ? `skipping: ${why}` : false }, ()
     tmp = fs.mkdtempSync(path.join(os.tmpdir(), "kuma-transcribe-"));
     const r = spawnSync("ffmpeg", ["-v", "error", "-y", "-f", "lavfi", "-i", "sine=duration=1", path.join(tmp, "talk.wav")]);
     assert.equal(r.status, 0, String(r.stderr));
-    // Two models in the user library's `models/`: names are all the dialog reads.
     const models = path.join(tmp, "data/kuma/models");
     fs.mkdirSync(models, { recursive: true });
     for (const m of ["ggml-base.bin", "ggml-large-v3.bin"]) fs.writeFileSync(path.join(models, m), "");
@@ -39,7 +35,6 @@ describe("the transcribe dialog", { skip: why ? `skipping: ${why}` : false }, ()
     process.env.XDG_DATA_HOME = path.join(tmp, "data");
     daemon = await startDaemon(projectFile);
     page = await driver(daemon.url);
-    // Every request the dialog's job sends, with its body.
     await page.eval(`(() => { const f = window.fetch; window.sent = []; window.fetch = (u, init) => { if (String(u).includes("/api/transcribe")) window.sent.push(JSON.parse(init.body)); return f(u, init); }; return true; })()`);
     await page.until(`!!document.querySelector('.bin-row[title="Talk"]')`);
   });

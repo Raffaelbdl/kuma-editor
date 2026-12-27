@@ -39,7 +39,7 @@ pub struct ValidationContext {
     /// Project directory; bin paths and overlay folders resolve against it.
     pub root: PathBuf,
     /// If false, nothing on disk is read: media files, overlay folders and overlay vars go
-    /// unchecked (the compiler). The daemon passes true.
+    /// unchecked (the compiler).
     pub check_files: bool,
 }
 
@@ -51,8 +51,7 @@ pub fn is_library(dir: &std::path::Path) -> bool {
     LIBRARY_KINDS.iter().any(|k| dir.join(k).is_dir())
 }
 
-/// Each library named once and by a path. On disk, one that is not there is a warning, not an
-/// error: a drive not mounted must leave the project editable, and it reads as empty.
+/// Each library named once and by a path.
 fn check_libraries(issues: &mut Vec<Issue>, p: &Project, ctx: &ValidationContext) {
     let mut seen = HashSet::new();
     for (i, (name, dir)) in p.libraries.iter().zip(p.library_dirs(&ctx.root)).enumerate() {
@@ -83,8 +82,7 @@ pub fn validate(p: &Project, ctx: &ValidationContext) -> Vec<Issue> {
     }
     check_libraries(&mut issues, p, ctx);
 
-    // Bin entries are checked once each, however many clips place them. Overlay vars are
-    // checked here rather than per clip, because the entry is what carries them now.
+    // Bin entries are checked once each, however many clips place them.
     let mut bin_ids = HashSet::new();
     // Entries may share a folder; read each manifest once.
     let mut manifests: HashMap<&str, Result<OverlayManifest, String>> = HashMap::new();
@@ -93,8 +91,8 @@ pub fn validate(p: &Project, ctx: &ValidationContext) -> Vec<Issue> {
         check_id(&mut issues, &mut bin_ids, id, format!("{ip}/id"), "bin");
         match &item.source {
             BinSource::File { path, .. } => {
-                // A warning, not an error: a project that already holds one must stay
-                // editable, and the entry renders — as nothing worth having.
+                // A warning, not an error: a project that already holds one must stay editable, and
+                // the entry renders.
                 if let Some(why) = unplayable_media(path) {
                     issues.push(Issue::warn(format!("{ip}/source/path"), format!("`{id}`: {why}")));
                 }
@@ -128,9 +126,7 @@ pub fn validate(p: &Project, ctx: &ValidationContext) -> Vec<Issue> {
             // A sequence's own contents are checked below, with every other timeline.
             BinSource::Sequence(_) | BinSource::Folder { .. } => {}
         }
-        // What the source is, set once for every placement: a picture file's grade, a
-        // sound file's chain. Each kind once, over the whole source, holding still; and the
-        // entry's gain before its limiter, which is the limiter's whole point.
+        // What the source is, set once for every placement.
         let mut kinds: HashSet<&str> = HashSet::new();
         let mut limited = false;
         for (ei, e) in item.effects.iter().enumerate() {
@@ -166,8 +162,8 @@ pub fn validate(p: &Project, ctx: &ValidationContext) -> Vec<Issue> {
         } else if !(item.volume >= 0.0 && item.volume.is_finite()) {
             issues.push(Issue::error(format!("{ip}/volume"), "volume must be >= 0"));
         }
-        // `parent` is organisation, but a dangling or circular one still breaks the
-        // browser: the chain up from every entry must end at the top level.
+        // `parent` is organisation, but a dangling or circular one still breaks the browser: the
+        // chain up from every entry must end at the top level.
         if let Some(parent) = &item.parent {
             let mut seen = HashSet::from([id.as_str()]);
             let mut at = Some(parent.as_str());
@@ -195,10 +191,8 @@ pub fn validate(p: &Project, ctx: &ValidationContext) -> Vec<Issue> {
         Some(_) => {}
     }
 
-    // A sequence containing itself, however indirectly, would make the compiler recurse
-    // forever. Checked over the whole bin rather than only what the master reaches, so a
-    // cycle is refused when it is built rather than when it is first placed. One report:
-    // every entry on the ring would otherwise raise the same error.
+    // A sequence containing itself, however indirectly, would make the compiler recurse forever.
+    // One report: every entry on the ring would otherwise raise the same error.
     if let Err(ring) = p.check_cycles() {
         issues.push(Issue::error(
             format!("/bin/{}/source/tracks", ring[0]),
@@ -206,12 +200,10 @@ pub fn validate(p: &Project, ctx: &ValidationContext) -> Vec<Issue> {
         ));
     }
 
-    // Track and clip ids are unique across the *whole project*, not per sequence: they
-    // become MLT element ids in one compiled document and URL segments in one daemon.
+    // Track and clip ids are unique across the *whole project*, not per sequence.
     let mut track_ids = HashSet::new();
     let mut clip_ids = HashSet::new();
-    // Which sequence each group was first seen on: a group is an editing relation on one
-    // timeline, and a block cannot move on two at once.
+    // Which sequence each group was first seen on.
     let mut groups: HashMap<&str, &str> = HashMap::new();
     for (seq_id, seq) in p.sequences() {
         check_sequence(&mut issues, p, ctx, &manifests, seq_id, seq, &mut track_ids, &mut clip_ids, &mut groups);
@@ -232,8 +224,8 @@ fn check_sequence<'a>(
     groups: &mut HashMap<&'a str, &'a str>,
 ) {
     let base = format!("/bin/{seq_id}/source");
-    // Overlays draw over video, never under it: the live preview draws the open sequence's
-    // overlays above its whole picture, so a video track after one would render otherwise.
+    // Overlays draw over video, never under it: the live preview draws the open sequence's overlays
+    // above its whole picture, so a video track after one would render otherwise.
     if let Some(first) = seq.tracks.iter().position(|t| t.kind == TrackKind::Overlay) {
         for (ti, t) in seq.tracks.iter().enumerate().skip(first + 1).filter(|(_, t)| t.kind == TrackKind::Video) {
             issues.push(Issue::error(
@@ -254,12 +246,12 @@ fn check_sequence<'a>(
         for (ci, c) in &clips {
             let cp = format!("{tp}/clips/{ci}");
             check_id(issues, clip_ids, &c.id, format!("{cp}/id"), "clip");
-            // A group id is shared on purpose, so it gets the format check and not the
-            // uniqueness one.
+            // A group id is shared on purpose, so it gets the format check and not the uniqueness
+            // one.
             if !c.group.is_empty() && check_id_format(issues, &c.group, format!("{cp}/group"), "group") {
                 if *groups.entry(&c.group).or_insert(seq_id) != seq_id {
-                    // Whichever sequence it was met on first is the group's; a member
-                    // anywhere else would be a clip the block can never take with it.
+                    // Whichever sequence it was met on first is the group's; a member anywhere else
+                    // would be a clip the block can never take with it.
                     issues.push(Issue::error(
                         format!("{cp}/group"),
                         format!("group `{}` is on sequence `{}`; a group's clips must be on one timeline", c.group, groups[c.group.as_str()]),
@@ -278,9 +270,7 @@ fn check_sequence<'a>(
                 // The bake renders at fps/|speed|, which hyperframes bounds to 1..240.
                 issues.push(Issue::error(format!("{cp}/speed"), "overlay speed must keep fps/|speed| within 1..240"));
             } else if item.is_some_and(BinItem::is_sequence) && (c.speed - 1.0).abs() > 1e-9 {
-                // MLT's `timewarp` producer takes a resource *path*: handed the id of a
-                // tractor it resolves it as a file, fails to load, and renders one frozen
-                // frame. Measured, not assumed — see docs/decisions.md.
+                // MLT's `timewarp` producer takes a resource *path*.
                 issues.push(Issue::error(
                     format!("{cp}/speed"),
                     "a sequence clip cannot be sped up or slowed down; render the sequence out and place the result as media",
@@ -289,15 +279,8 @@ fn check_sequence<'a>(
             match item {
                 None => issues.push(Issue::error(format!("{cp}/bin"), format!("unknown bin entry `{}`", c.bin))),
                 Some(item) => {
-                    // A track's kind changes what the compiler does, so only the case that
-                    // actually breaks is an error. An overlay track is skipped by the
-                    // preview compile, so anything else on one is invisible while
-                    // scrubbing and then reappears in the render. The rest render
-                    // correctly and are warnings about intent: a baked overlay is an
-                    // ordinary producer anywhere, and an audio-only entry on a video track
-                    // simply shows the tracks beneath it while its sound still plays.
-                    // Video on an audio track stays silent here: the compiler hides its
-                    // picture deliberately, which is the normal "use only the audio" move.
+                    // A track's kind changes what the compiler does, so only the case that actually
+                    // breaks is an error.
                     if item.is_folder() {
                         issues.push(Issue::error(format!("{cp}/bin"), format!("`{}` is a folder and cannot be placed", c.bin)));
                     } else if t.kind == TrackKind::Overlay && !item.is_overlay() {
@@ -315,10 +298,7 @@ fn check_sequence<'a>(
                     } else if c.source_in > 0.0 && !item.is_timed_media() {
                         issues.push(Issue::error(format!("{cp}/in"), "in applies only to video, audio and sequence entries; this one is generated to fit the clip"));
                     }
-                    // An overlay squeezed far below the length it is made for usually is not
-                    // meant: a neighbour's edge moved over it, and what is left bakes as a few
-                    // frames of its entrance, or nothing. Half a second at most, so a flash
-                    // made to be short says nothing.
+                    // An overlay squeezed far below the length it is made for usually is not meant.
                     if let BinSource::Overlay { overlay, .. } = &item.source {
                         if let Some(Ok(m)) = manifests.get(overlay.as_str()) {
                             if c.duration() < (m.duration_default / 4.0).min(0.5) - 1e-9 {
@@ -329,17 +309,17 @@ fn check_sequence<'a>(
                             }
                         }
                     }
-                    // An empty sequence compiles to nothing, so a clip placing one would
-                    // silently be a gap. Say so where it is placed.
+                    // An empty sequence compiles to nothing, so a clip placing one would silently
+                    // be a gap.
                     match source_duration(p, c) {
                         Some(d) if d <= 0.0 && item.is_sequence() => {
                             issues.push(Issue::error(format!("{cp}/bin"), format!("sequence `{}` is empty; put a clip on it before placing it", c.bin)))
                         }
                         Some(d) => {
-                            // Counted in frames, as the compiler cuts: a source a fraction
-                            // of a frame short of the clip is not short at all — MLT plays
-                            // a frame that starts inside the source — so only a whole frame
-                            // the source does not have is worth a word.
+                            // Counted in frames, as the compiler cuts: a source a fraction of a
+                            // frame short of the clip is not short at all — MLT plays a frame that
+                            // starts inside the source — so only a whole frame the source does not
+                            // have is worth a word.
                             let (_, end) = c.source_span(p.fps);
                             let short = p.source_frames(c).map_or(0, |have| end - have);
                             if short > 0 {
@@ -354,14 +334,10 @@ fn check_sequence<'a>(
                     }
                 }
             }
-            // A second effect of these kinds would stack (two volume filters square the
-            // gain) or silently shadow the first (blend); only `mlt` may repeat, and the
-            // masked ones — each a window of its own, stacking being what they are for.
+            // A second effect of these kinds would stack (two volume filters square the gain) or
+            // silently shadow the first (blend); only `mlt` may repeat, and the masked ones.
             let mut kinds = HashSet::new();
-            // What the clip can show and sound, for the effects that act on neither. Only
-            // for an entry that resolves to something placeable (the others are errors
-            // already, and a warning per effect on top would bury them), and only for a
-            // clip with effects: for a sequence it is a walk of everything nested.
+            // What the clip can show and sound, for the effects that act on neither.
             let placeable = item.is_some_and(|i| !i.is_folder());
             let carries = if placeable && !c.effects.is_empty() { p.clip_streams(t, c) } else { None };
             for (ei, e) in c.effects.iter().enumerate() {
@@ -370,9 +346,7 @@ fn check_sequence<'a>(
                 if e.one_per_clip() && !kinds.insert(kind) {
                     issues.push(Issue::error(ep.clone(), format!("duplicate `{kind}` effect on this clip")));
                 }
-                // A warning, not an error: it renders, and does nothing. The editor does not
-                // offer it; this is for one that arrived by patch, or whose clip moved to a
-                // track that takes away what it acted on.
+                // A warning, not an error: it renders, and does nothing.
                 if placeable && !carries.is_some_and(|s| e.acts_on(s)) {
                     let lacks = if e.streams().video() { "shows no picture" } else { "has no sound" };
                     issues.push(Issue::warn(ep.clone(), format!("`{kind}` does nothing here: this clip {lacks}")));
@@ -386,8 +360,7 @@ fn check_sequence<'a>(
                     }
                     Effect::Grade(g) => check_grade_luts(issues, &ep, g, ctx),
                     Effect::Freeze { t } => {
-                        // Outside the source the compiler holds the nearest frame: a warning,
-                        // not a refusal of whatever edit moved the clip's `in`.
+                        // Outside the source the compiler holds the nearest frame.
                         if !t.is_finite() {
                             issues.push(Issue::error(format!("{ep}/t"), "freeze `t` must be a number of seconds"));
                         } else if p.held_frame(c, *t, (0, 0)).1 {
@@ -411,8 +384,7 @@ fn check_sequence<'a>(
             }
         }
 
-        // Transitions must join adjacent media clips and have handles. A clip may be the
-        // `to` of one transition and the `from` of the next; the two halves must fit.
+        // Transitions must join adjacent media clips and have handles.
         let mut handles: BTreeMap<&str, f64> = BTreeMap::new();
         let mut pairs = HashSet::new();
         for (xi, x) in t.transitions.iter().enumerate() {
@@ -450,16 +422,14 @@ fn check_sequence<'a>(
                     issues.push(Issue::error(format!("{xp}/duration"), format!("transitions on `{}` are longer than the clip", c.id)));
                 }
             }
-            // Handles are in source time: a 2× clip eats twice the material. Stills and
-            // colours are generated to any length and need none.
+            // Handles are in source time: a 2× clip eats twice the material.
             if p.item(b).is_some_and(BinItem::is_timed_media) {
                 let need = half * b.speed.abs();
                 if b.source_in < need - 1e-9 {
                     issues.push(Issue::error(format!("{xp}/duration"), format!("`{}` needs {need:.2}s of handle before its in point", b.id)));
                 }
             }
-            // The `from` side needs material after its out point; only checkable when the
-            // source length is known (probed for a file, exact for a sequence).
+            // The `from` side needs material after its out point.
             if let Some(d) = source_duration(p, a) {
                 let need = a.source_in + (a.duration() + half) * a.speed.abs();
                 if need > d + 1e-6 {
@@ -487,9 +457,7 @@ fn check_sequence<'a>(
     }
 }
 
-/// What an effect is wherever it sits, on a clip or a sequence: its keyframes (times in
-/// order, within `duration`, naming parameters the kind has) and the bounds of its kind,
-/// checked on every sample the effect will be evaluated at.
+/// What an effect is wherever it sits, on a clip or a sequence.
 fn check_effect(issues: &mut Vec<Issue>, fps: Fps, ep: &str, e: &Effect, kind: &str, owner: (&str, f64)) {
     if let Some(m) = e.mask() {
         let mp = format!("{ep}/mask");
@@ -516,9 +484,9 @@ fn check_effect(issues: &mut Vec<Issue>, fps: Fps, ep: &str, e: &Effect, kind: &
             }
         }
     }
-    // A key naming a parameter the kind does not have is refused here rather than by serde
-    // — the parameters *are* a keyframe's unknown fields — and this error can say what the
-    // kind's parameters are.
+    // A key naming a parameter the kind does not have is refused here rather than by serde — the
+    // parameters *are* a keyframe's unknown fields — and this error can say what the kind's
+    // parameters are.
     let keys = e.keyframes();
     check_keyframes(issues, fps, ep, owner, keys.iter().map(|k| k.t));
     for (ki, k) in keys.iter().enumerate() {
@@ -570,9 +538,8 @@ fn check_effect(issues: &mut Vec<Issue>, fps: Fps, ep: &str, e: &Effect, kind: &
                 }
             }
         }
-        // The ranges ffmpeg's `alimiter`, `highpass` and `acompressor` and MLT's
-        // `dynamic_loudness` take: outside them the filter clamps or refuses, so the number
-        // would not mean what it says.
+        // The ranges ffmpeg's `alimiter`, `highpass` and `acompressor` and MLT's `dynamic_loudness`
+        // take.
         Effect::Limiter { .. } | Effect::AutoLevel { .. } | Effect::HighPass { .. } | Effect::Compressor { .. } => {
             let ranges = match *e {
                 Effect::Limiter { ceiling, attack, release } => vec![("ceiling", ceiling, -24.0, 0.0), ("attack", attack, 0.1, 80.0), ("release", release, 1.0, 8000.0)],
@@ -623,8 +590,7 @@ fn check_effect(issues: &mut Vec<Issue>, fps: Fps, ep: &str, e: &Effect, kind: &
     }
 }
 
-/// A grade's numbers: within the ranges its fields document, and a curve the compiler can
-/// draw. Its LUT files are checked where the project's root is known, with the clip.
+/// A grade's numbers: within the ranges its fields document, and a curve the compiler can draw.
 fn check_grade(issues: &mut Vec<Issue>, ep: &str, g: &Grade) {
     let scalars = [
         ("temperature", g.temperature, Grade::TEMPERATURE),
@@ -670,8 +636,8 @@ fn check_grade(issues: &mut Vec<Issue>, ep: &str, g: &Grade) {
     }
 }
 
-/// A grade curve's points: at most 32, `x` rising within 0..1 (below 1 for a curve that
-/// wraps, where 1 is 0 again), `y` within `ys`.
+/// A grade curve's points: at most 32, `x` rising within 0..1 (below 1 for a curve that wraps,
+/// where 1 is 0 again), `y` within `ys`.
 fn check_curve(issues: &mut Vec<Issue>, fp: &str, points: &[[f64; 2]], ys: std::ops::RangeInclusive<f64>, one: bool, what: &str) {
     if points.len() > 32 {
         issues.push(Issue::error(fp.to_string(), "a grade's curve takes at most 32 points"));
@@ -704,15 +670,14 @@ fn check_grade_luts(issues: &mut Vec<Issue>, ep: &str, g: &Grade, ctx: &Validati
 }
 
 
-/// Whether `path` is relative and never climbs out of the directory it is read from — the
-/// test for a file the project names that must be the project's own (a LUT, a luma).
+/// Whether `path` is relative and never climbs out of the directory it is read from — the test for
+/// a file the project names that must be the project's own (a LUT, a luma).
 pub fn stays_inside(path: &str) -> bool {
     let p = std::path::Path::new(path);
     !p.is_absolute() && p.components().all(|c| matches!(c, std::path::Component::Normal(_))) && !path.is_empty()
 }
 
-/// A sequence's own effects, which act on its mix: only the kinds that can, once each, and
-/// keyed in the sequence's own seconds.
+/// A sequence's own effects, which act on its mix.
 fn check_sequence_effects(issues: &mut Vec<Issue>, p: &Project, seq_id: &str, seq: &Sequence) {
     let mut kinds = HashSet::new();
     // A walk of everything nested, so only for a sequence that has effects.
@@ -737,9 +702,7 @@ fn check_sequence_effects(issues: &mut Vec<Issue>, p: &Project, seq_id: &str, se
     }
 }
 
-/// How much material a clip's entry has, when that is knowable: the probed duration of a
-/// media file, or a sequence's own length. `None` for a still, a colour, an overlay or an
-/// unprobed file, all of which are generated to whatever length is asked of them.
+/// How much material a clip's entry has, when that is knowable.
 fn source_duration(p: &Project, c: &Clip) -> Option<f64> {
     let item = p.item(c)?;
     if item.is_sequence() {
@@ -751,23 +714,19 @@ fn source_duration(p: &Project, c: &Clip) -> Option<f64> {
     }
 }
 
-/// Every point an effect is evaluated at — its static values (`None`), then each keyframe
-/// — with the path an issue about that sample should name. Read a parameter there with
-/// [`at`]: bounds are checked on every sample, so a key cannot smuggle in a value the
-/// static field would have been refused for.
+/// Every point an effect is evaluated at — its static values (`None`), then each keyframe — with
+/// the path an issue about that sample should name.
 fn samples<'a>(ep: &'a str, e: &'a Effect) -> impl Iterator<Item = (String, Option<&'a Keyframe>)> + 'a {
     std::iter::once((ep.to_string(), None)).chain(e.keyframes().iter().enumerate().map(move |(ki, k)| (format!("{ep}/keyframes/{ki}"), Some(k))))
 }
 
-/// A parameter at a sample: the static value, or what the key says with the static
-/// filling in what it leaves out — exactly as the compiler reads it.
+/// A parameter at a sample: the static value, or what the key says with the static filling in what
+/// it leaves out.
 fn at(k: Option<&Keyframe>, name: &str, stat: f64) -> f64 {
     k.map_or(stat, |k| k.or(name, stat))
 }
 
-/// Keyframe times must be non-negative and sorted; beyond the end of the clip (or the
-/// sequence) that carries them they are pointless. `owner` is which, and how long. Less than
-/// a frame past it is an end rounded to frames: the compiler plays that key on the last frame.
+/// Keyframe times must be non-negative and sorted.
 fn check_keyframes(issues: &mut Vec<Issue>, fps: Fps, ep: &str, (owner, duration): (&str, f64), times: impl Iterator<Item = f64>) {
     let mut last = f64::NEG_INFINITY;
     for (ki, t) in times.enumerate() {
@@ -806,9 +765,8 @@ mod tests {
     use super::*;
     use serde_json::json;
 
-    /// Build a project from `{bin, tracks, …}`, folding a bare `tracks` into the master
-    /// sequence entry. Most of these fixtures are about one timeline, and saying so twice
-    /// would bury what each test is actually checking.
+    /// Build a project from `{bin, tracks, …}`, folding a bare `tracks` into the master sequence
+    /// entry.
     fn project(mut v: serde_json::Value) -> Project {
         if let Some(tracks) = v.as_object_mut().and_then(|o| o.remove("tracks")) {
             v["bin"]["main"] = json!({ "name": "Main", "source": { "tracks": tracks } });
@@ -841,8 +799,7 @@ mod tests {
         assert_eq!(bad.len(), 3, "{bad:?}");
     }
 
-    /// A video track may sit under an overlay track, never over one; audio tracks may go
-    /// anywhere, since they composite nothing.
+    /// A video track may sit under an overlay track, never over one.
     #[test]
     fn a_video_track_never_goes_over_an_overlay_track() {
         let tracks = |kinds: &[&str]| json!(kinds.iter().enumerate().map(|(i, k)| json!({ "id": format!("t{i}"), "kind": k })).collect::<Vec<_>>());
@@ -886,8 +843,8 @@ mod tests {
         validate(p, &ValidationContext::default()).into_iter().map(|i| i.message).collect()
     }
 
-    /// A group holds clips together for editing, on one timeline: the same id on two
-    /// sequences names a block that could never move as one, so it is refused.
+    /// A group holds clips together for editing, on one timeline: the same id on two sequences
+    /// names a block that could never move as one, so it is refused.
     #[test]
     fn a_group_must_be_on_one_timeline() {
         let p = project(json!({
@@ -937,8 +894,7 @@ mod tests {
         assert_eq!((at("song"), at("loud"), at("logo")), (0, 1, 1), "{issues:?}");
     }
 
-    /// An SVG already in the bin is said, not refused: the project stays editable, and the
-    /// warning says how to get a picture that renders.
+    /// An SVG already in the bin is said, not refused.
     #[test]
     fn an_svg_entry_is_a_warning_that_says_how_to_rasterise_it() {
         let p = project(json!({ "bin": { "logo": { "source": { "path": "art/logo.svg", "kind": "image" } } }, "tracks": [] }));
@@ -948,9 +904,9 @@ mod tests {
         assert!(issues[0].message.contains("rasterise"), "{issues:?}");
     }
 
-    /// A sequence's effects act on its mix, so it takes only the kinds that do — once each,
-    /// keyed in its own seconds, bounded like anywhere else — and refuses the rest saying
-    /// where they go instead.
+    /// A sequence's effects act on its mix, so it takes only the kinds that do — once each, keyed
+    /// in its own seconds, bounded like anywhere else — and refuses the rest saying where they go
+    /// instead.
     #[test]
     fn a_sequence_carries_only_effects_on_its_mix() {
         let p = project(json!({
@@ -983,8 +939,8 @@ mod tests {
         assert!(issues.iter().any(|i| i.path == "/bin/quiet/source/effects/0" && i.severity == Severity::Warning && i.message.contains("no sound")), "{issues:?}");
     }
 
-    /// A key at a clip's end, rounded to frames, lands a fraction of a frame past it and plays
-    /// on the last one; a whole frame past is a key nobody sees.
+    /// A key at a clip's end, rounded to frames, lands a fraction of a frame past it and plays on
+    /// the last one.
     #[test]
     fn a_keyframe_is_beyond_the_end_only_by_a_whole_frame() {
         let warned = |fps: u32, t: f64| {
@@ -1008,9 +964,7 @@ mod tests {
         assert_eq!(warned(60, 2.77), 2, "a frame is the project's");
     }
 
-    /// A clip is short of its source only by a whole frame: MLT plays a frame that starts
-    /// inside the source. A 0.366 s sound placed for 11 frames at 30 fps reads all of it,
-    /// and a sequence placed for its exact length is not read past by a rounding error.
+    /// A clip is short of its source only by a whole frame.
     #[test]
     fn a_clip_is_short_of_its_source_only_by_a_whole_frame() {
         let p = project(json!({
@@ -1034,8 +988,7 @@ mod tests {
         assert!(short[0].path.ends_with("tracks/0/clips/1/end") && short[0].message.contains("last 2 frames"), "{short:?}");
     }
 
-    /// A freeze holds a frame the clip's source has; one outside it is held at the nearest,
-    /// which is worth a warning rather than a refusal of the edit that moved the clip.
+    /// A freeze holds a frame the clip's source has.
     #[test]
     fn a_freeze_outside_its_source_is_a_warning() {
         let p = project(json!({
@@ -1055,8 +1008,8 @@ mod tests {
         assert_eq!((warned(0), warned(1), warned(2), warned(3)), (false, true, true, true), "{issues:?}");
     }
 
-    /// A grade's numbers stay in their ranges, its curve rises, and its LUTs are `.cube`s
-    /// inside the project that parse — read only when files are.
+    /// A grade's numbers stay in their ranges, its curve rises, and its LUTs are `.cube`s inside
+    /// the project that parse.
     #[test]
     fn a_grade_is_held_to_its_ranges_and_its_luts_to_the_project() {
         let dir = tempfile::tempdir().unwrap();
@@ -1094,8 +1047,7 @@ mod tests {
         assert!(!unread.iter().any(|i| i.path.contains("/tracks/4/")), "{unread:?}");
     }
 
-    /// A clip has one of each kind over its whole picture and any number masked; a mask is
-    /// a rectangle with a size.
+    /// A clip has one of each kind over its whole picture and any number masked.
     #[test]
     fn masked_effects_may_repeat_and_a_mask_has_a_size() {
         let window = json!({ "x": 10, "y": 10, "w": 100, "h": 80 });
@@ -1129,8 +1081,8 @@ mod tests {
         assert!(m.iter().any(|m| m.contains("duplicate `grade`")), "two over the whole picture still clash: {m:?}");
     }
 
-    /// A picture file's entry takes a grade of its own — once, still, over the whole frame —
-    /// and nothing else does.
+    /// A picture file's entry takes a grade of its own — once, still, over the whole frame — and
+    /// nothing else does.
     #[test]
     fn an_entry_takes_a_still_grade_of_its_own() {
         let p = project(json!({
@@ -1150,8 +1102,8 @@ mod tests {
         }
     }
 
-    /// A sound file's entry takes a mic's chain — a high-pass, an equaliser, a compressor, a
-    /// still volume, a limiter, each once — and only a file that sounds does.
+    /// A sound file's entry takes a mic's chain — a high-pass, an equaliser, a compressor, a still
+    /// volume, a limiter, each once — and only a file that sounds does.
     #[test]
     fn an_entry_takes_a_sound_chain_of_its_own() {
         let chain = json!([
@@ -1206,8 +1158,8 @@ mod tests {
         assert!(!validate(&seq, &Default::default()).iter().any(|i| i.message.contains("a sequence carries only")), "{:?}", messages(&seq));
     }
 
-    /// A keyframe's parameters are its unknown fields, so the validator is what says a
-    /// name is wrong — and it says which names are right.
+    /// A keyframe's parameters are its unknown fields, so the validator is what says a name is
+    /// wrong.
     #[test]
     fn a_keyframe_may_only_set_parameters_its_effect_has() {
         let p = project(json!({
@@ -1220,8 +1172,8 @@ mod tests {
         assert!(m.iter().any(|m| m.contains("`blur` has no parameter `sigma`") && m.contains("radius")), "{m:?}");
     }
 
-    /// An effect with nothing to act on renders and does nothing, so it is a warning that
-    /// says what is missing — never an error, which would refuse unrelated edits.
+    /// An effect with nothing to act on renders and does nothing, so it is a warning that says what
+    /// is missing — never an error.
     #[test]
     fn an_effect_that_cannot_act_on_its_clip_is_a_warning() {
         let p = project(json!({
@@ -1250,15 +1202,14 @@ mod tests {
         assert!(at("effects/2/keyframes/0").is_empty(), "{issues:?}");
     }
 
-    /// The bounds a static value gets, a key gets too — on what the key *means*, with the
-    /// statics filling in what it leaves out.
+    /// The bounds a static value gets, a key gets too.
     #[test]
     fn a_keyframe_is_held_to_the_same_bounds_as_the_static_value() {
         let p = project(json!({
             "bin": { "x": { "source": { "path": "x.mp4" } } },
             "tracks": [{ "id": "v1", "clips": [{ "id": "a", "start": 0, "end": 5, "bin": "x", "effects": [
-                // Static crop is fine; the second key, with `right` filled in from the
-                // static 0.5, leaves nothing visible.
+                // Static crop is fine; the second key, with `right` filled in from the static 0.5,
+                // leaves nothing visible.
                 { "type": "crop", "left": 0.2, "right": 0.5, "keyframes": [ { "t": 0, "left": 0.2 }, { "t": 2, "left": 0.6 } ] },
                 { "type": "blur", "radius": 2, "keyframes": [ { "t": 0, "radius": -1 } ] }
             ] }] }]
@@ -1345,8 +1296,7 @@ mod tests {
         assert_eq!(m.iter().filter(|m| m.contains("nope")).count(), 1, "{m:?}");
     }
 
-    /// A title cut to a few frames by its neighbour bakes as nothing, and used to be found
-    /// only when the render came back without it. One made short on purpose says nothing.
+    /// A title cut to a few frames by its neighbour bakes as nothing.
     #[test]
     fn an_overlay_far_shorter_than_it_is_made_for_is_flagged() {
         let tmp = tempfile::tempdir().unwrap();
@@ -1366,8 +1316,7 @@ mod tests {
         assert_eq!(short, [(Severity::Warning, format!("{}/end", clip_path("main", 0, 0)))], "0.2 s of a 4 s title, not half a second of it, nor 0.2 s of a 0.4 s flash");
     }
 
-    /// Track kinds change what the compiler emits, so the rules differ by direction:
-    /// only the combination that renders wrongly is refused.
+    /// Track kinds change what the compiler emits, so the rules differ by direction.
     #[test]
     fn a_clip_is_checked_against_its_track_kind() {
         let p = project(json!({
@@ -1401,8 +1350,7 @@ mod tests {
         std::fs::write(dir.join("index.html"), "<div data-composition-id=\"main\"></div>").unwrap();
     }
 
-    /// An agent must not be able to add an overlay whose folder is not there: it used to
-    /// pass validation and fail much later, at bake time.
+    /// An agent must not be able to add an overlay whose folder is not there.
     #[test]
     fn an_overlay_needs_its_folder_in_the_project() {
         let tmp = tempfile::tempdir().unwrap();
@@ -1433,8 +1381,7 @@ mod tests {
         assert!(issues.iter().any(|i| i.severity == Severity::Error && i.path == "/bin/far/source/overlay"), "{issues:?}");
     }
 
-    /// A library is named once, by a path; one not there, or not a library, is a warning —
-    /// a drive not mounted leaves the project editable.
+    /// A library is named once, by a path; one not there, or not a library, is a warning.
     #[test]
     fn libraries_are_named_once_and_missing_ones_warn() {
         let tmp = tempfile::tempdir().unwrap();

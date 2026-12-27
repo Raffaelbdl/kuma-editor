@@ -1,6 +1,5 @@
 // The inspector's colour picker, masks and effect clipboard, in a real browser against a real
-// daemon: each gesture is one patch, and the document says what the widget showed. Skips,
-// loudly, without a browser, a binary or `ui/dist`, as its neighbours do.
+// daemon.
 
 import { strict as assert } from "node:assert";
 import { after, before, describe, it } from "node:test";
@@ -28,8 +27,6 @@ const PROJECT = JSON.stringify({
 const GRADE = `fetch("/api/project").then(r => r.json()).then(p => p.bin.main.source.tracks[0].clips[0].effects[0])`;
 const CARD = `fetch("/api/project").then(r => r.json()).then(p => p.bin.card.source.color)`;
 
-/** Press at a fraction of `sel`'s box, drag to another, and let go — a pointer the way
- *  `dragPointer` reads one: down on the element, moves and up on the window. */
 const drag = (sel, [fx0, fy0], [fx1, fy1], index = 0) => `(() => {
   const t = document.querySelectorAll(${JSON.stringify(sel)})[${index}]; const r = t.getBoundingClientRect();
   const at = (fx, fy) => ({ bubbles: true, button: 0, pointerId: 1, clientX: r.left + r.width * fx, clientY: r.top + r.height * fy });
@@ -63,12 +60,10 @@ describe("the inspector's colour picker", { skip: why ? `skipping: ${why}` : fal
     await page.until(`!!document.querySelector("#inspector .color-swatch")`);
     await page.eval(`document.querySelector("#inspector .color-swatch").click(), true`);
     await page.until(`!!document.querySelector("#inspector .color-alpha")`);
-    // Half alpha: the browser's own colour input would have dropped it.
     await page.eval(drag("#inspector .color-alpha", [0.5, 0.5], [0.5, 0.5]));
     await page.until(`${CARD}.then(c => c === "#80808080")`);
     await settled(page);
     assert.equal(await page.eval(`!!document.querySelector("#inspector .color-alpha")`), true, "the edit rebuilt the panel, and the picker is still open");
-    // Typed, in any form the model takes.
     await page.eval(`(() => { const i = document.querySelector("#inspector .color-hex"); i.value = "f00"; i.dispatchEvent(new Event("change", { bubbles: true })); return true; })()`);
     await page.until(`${CARD}.then(c => c === "#ff0000")`);
   });
@@ -112,7 +107,6 @@ describe("copying an effect onto other clips", { skip: why ? `skipping: ${why}` 
     await selectClip(page, "a");
     await page.until(`!!document.querySelector("#inspector .fx-copy")`);
     await page.eval(`document.querySelector("#inspector .fx-copy").click(), true`);
-    // Select b and c (Shift adds to a selection), then Ctrl + Alt + V.
     await selectClip(page, "b");
     await page.eval(`(() => { const c = document.querySelector('.clip[data-id="c"]'); const r = c.getBoundingClientRect();
       c.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true, shiftKey: true, clientX: r.left + 20, clientY: r.top + 2 }));
@@ -165,7 +159,6 @@ describe("a mask: where an effect acts", { skip: why ? `skipping: ${why}` : fals
     assert.deepEqual(await page.eval(`${EFFECTS}.then(e => e[0].mask.keyframes[0])`), { t: 0, x: 80, y: 45, w: 160, h: 90, rotation: 0 });
     await settled(page);
     await page.until(`${where}.textContent.includes("1 key")`);
-    // X typed with the mask keyed: the key changes, the static shape does not.
     await page.eval(`(() => { const i = ${where}.querySelector(".axis-x input"); i.focus(); i.value = "200"; i.dispatchEvent(new Event("change", { bubbles: true })); i.blur(); return true; })()`);
     await page.until(`${EFFECTS}.then(e => e[0].mask.keyframes[0].x === 200)`);
     assert.equal(await page.eval(`${EFFECTS}.then(e => e[0].mask.x)`), 80);
@@ -201,7 +194,6 @@ describe("a mask: where an effect acts", { skip: why ? `skipping: ${why}` : fals
 
 describe("a grade on the source: every placement's", { skip: why ? `skipping: ${why}` : false }, () => {
   let tmp, daemon, page;
-  // A one-pixel grey PNG: an image entry to grade.
   const PNG = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAAAAAA6fptVAAAACklEQVR4nGNoAAAAggCBd81ytgAAAABJRU5ErkJggg==", "base64");
   const ENTRY = `fetch("/api/project").then(r => r.json()).then(p => p.bin.still)`;
 

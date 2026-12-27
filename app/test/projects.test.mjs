@@ -1,6 +1,4 @@
-// Creating and vetting a project. The interesting cases are the ones a wrong `kuma`
-// binary causes, so a stand-in script takes its place: no Rust build needed, and the
-// failure it produces is the exact one a stale binary produced in practice.
+// Creating and vetting a project.
 
 import { strict as assert } from "node:assert";
 import { describe, it } from "node:test";
@@ -15,7 +13,6 @@ const REPO = path.resolve(import.meta.dirname, "..", "..");
 
 const { dir: tmp, write } = scratch("kuma-projects-test-");
 
-/** A fake `kuma` whose `init` writes `body` at `--project`. */
 function fakeKuma(name, body) {
   return write(name, `#!/bin/sh
 out=""
@@ -37,8 +34,6 @@ describe("checkOpenable", () => {
   });
 
   it("names the old format rather than blaming the file", () => {
-    // The cause is a `kuma` older than the bin refactor, and saying so is the difference
-    // between rebuilding and reading a file that is fine for whatever wrote it.
     assert.throws(() => projects.checkOpenable(write("old.kuma.json", OLD_FORMAT)), (e) => {
       assert.match(e.message, /old project format/);
       assert.match(e.message, /cargo build --release/);
@@ -69,7 +64,6 @@ describe("create", () => {
     const bin = fakeKuma("kuma-stale", OLD_FORMAT);
     const spec = { parentDir: parent, name: "testangular", width: 1920, height: 1080, fps: "30" };
     await assert.rejects(projects.create(bin, REPO, spec), /cannot open[\s\S]*old project format/);
-    // A folder left behind blocks the retry while being useless — the reported bug.
     assert.equal(fs.existsSync(path.join(parent, "testangular")), false);
   });
 

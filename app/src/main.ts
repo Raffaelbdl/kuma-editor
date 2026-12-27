@@ -1,9 +1,8 @@
 // The kuma desktop shell.
 
-import { app, BrowserWindow, dialog, ipcMain, Menu, MenuItemConstructorOptions, net, protocol, session, shell } from "electron";
+import { app, BrowserWindow, dialog, ipcMain, Menu, MenuItemConstructorOptions, session, shell } from "electron";
 import fs from "node:fs";
 import path from "node:path";
-import { pathToFileURL } from "node:url";
 
 import * as daemon from "./daemon";
 import type { Daemon } from "./daemon";
@@ -12,7 +11,6 @@ import { Recents, describe, nameOf } from "./recents";
 import { Kuma, libraryFallback, repoWarnings, resolveKuma, uiBuildProblem } from "./kuma";
 
 const APP_DIR = path.resolve(__dirname, "..");
-const LAUNCHER_ORIGIN = "kuma-app://launcher";
 
 let kuma: Kuma | null = null;
 let kumaError: string | null = null;
@@ -30,29 +28,6 @@ let menuTemplate: MenuItemConstructorOptions[] = [];
 /** Projects with a start in flight, so a double click cannot open two daemons for one. */
 const starting = new Set<string>();
 let quitting = false;
-
-// ---------------------------------------------------------------- launcher assets
-
-// A real scheme rather than `file://`: ES modules, a meaningful origin for the CSP.
-protocol.registerSchemesAsPrivileged([{ scheme: "kuma-app", privileges: { standard: true, secure: true, supportFetchAPI: true } }]);
-
-function serveLauncher() {
-  const root = path.join(APP_DIR, "dist", "launcher");
-  protocol.handle("kuma-app", async (req) => {
-    const url = new URL(req.url);
-    if (url.host !== "launcher") return new Response("not found", { status: 404 });
-    const rel = decodeURIComponent(url.pathname).replace(/^\/+/, "") || "index.html";
-    const file = path.join(root, rel);
-    // `path.join` normalizes `..` away, so re-check that we stayed inside the root.
-    if (!file.startsWith(root + path.sep)) return new Response("forbidden", { status: 403 });
-    if (!fs.existsSync(file)) return new Response("not found", { status: 404 });
-    const res = await net.fetch(pathToFileURL(file).toString());
-    // These files are read off disk next to the app.
-    const headers = new Headers(res.headers);
-    headers.set("cache-control", "no-store");
-    return new Response(res.body, { status: res.status, headers });
-  });
-}
 
 // ---------------------------------------------------------------- windows
 
@@ -82,7 +57,7 @@ function showLauncher() {
   launcher.on("closed", () => {
     launcher = null;
   });
-  launcher.loadURL(`${LAUNCHER_ORIGIN}/index.html`);
+  launcher.loadFile(path.join(APP_DIR, "dist", "launcher", "index.html"));
 }
 
 function hideLauncher() {
@@ -532,7 +507,6 @@ if (!app.requestSingleInstanceLock()) {
     // Everything an editor window loads comes from a daemon on loopback, so there is nothing worth
     // keeping between runs.
     session.defaultSession.clearCache().catch((e) => console.error("kuma: could not clear the cache:", e));
-    serveLauncher();
     wireIpc();
     rebuildMenu();
 

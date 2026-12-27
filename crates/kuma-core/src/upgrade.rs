@@ -21,62 +21,20 @@ pub fn canonical(text: &str) -> serde_json::Result<String> {
     project_text(&parse_project(text)?)
 }
 
-/// Bring `v` forward to [`crate::PROJECT_VERSION`], one version at a time.
+/// Bring `v` forward to [`crate::PROJECT_VERSION`]. Every bump so far only added fields that default
+/// to what their absence meant, but one: before 7, an overlay entry named a library template.
 fn upgrade(v: &mut Value) -> Result<(), String> {
     // A missing version means "the current one" to serde, so it means that here too.
-    let Some(mut version) = v.get("version").and_then(Value::as_u64) else { return Ok(()) };
-    if version == 1 {
-        // 1 → 2: keyframes gained `ease`, whose default — `linear` — is exactly what a version 1
-        // keyframe always did.
-        version = 2;
+    let Some(version) = v.get("version").and_then(Value::as_u64) else { return Ok(()) };
+    if !(1..=u64::from(crate::PROJECT_VERSION)).contains(&version) {
+        return Err(format!("the project is format version {version}, and this kuma reads 1 to {}", crate::PROJECT_VERSION));
     }
-    if version == 2 {
-        // 2 → 3: crop, blur and color took `keyframes`, defaulting to none.
-        version = 3;
-    }
-    if version == 3 {
-        // 3 → 4: a clip may carry a `group`, and no group is the absent field.
-        version = 4;
-    }
-    if version == 4 {
-        // 4 → 5: `volume` gained a static `gain`, defaulting to 1.
-        version = 5;
-    }
-    if version == 5 {
-        // 5 → 6: a bin entry may carry a `volume`, absent meaning 1. A stamp.
-        version = 6;
-    }
-    if version == 6 {
-        // 6 → 7: overlay entries name a project folder (`overlay`), not a library template
-        // (`template`).
+    if version < 7 {
         if let Some((id, template)) = template_overlay(v) {
             return Err(format!("bin entry `{id}` names template `{template}` (before v7): copy the blueprint to `overlays/{template}/` and set its source to {{ \"overlay\": \"overlays/{template}\" }}"));
         }
-        version = 7;
     }
-    if version == 7 {
-        // 7 → 8: a sequence may carry `effects`, defaulting to none, and `limiter`, `auto_level`
-        // and `freeze` are new kinds.
-        version = 8;
-    }
-    if version == 8 {
-        // 8 → 9: a marker may carry an `origin`, who left it.
-        version = 9;
-    }
-    if version == 9 {
-        // 9 → 10: a project may name the `libraries` it uses, absent meaning none.
-        version = 10;
-    }
-    if version == 10 {
-        // 10 → 11: `grade` is a new effect kind, so no older document has one.
-        version = 11;
-    }
-    if version == 11 {
-        // 11 → 12: `high_pass`, `eq` and `compressor` are new kinds, and an entry's sound effects
-        // are new.
-        version = 12;
-    }
-    v["version"] = Value::from(version);
+    v["version"] = Value::from(crate::PROJECT_VERSION);
     Ok(())
 }
 
@@ -147,9 +105,8 @@ mod tests {
     }
 
     #[test]
-    fn a_version_from_the_future_is_left_for_the_validator_to_refuse() {
-        let text = V1.replace("\"version\": 1", "\"version\": 99");
-        let p = parse_project(&text).expect("parse");
-        assert_eq!(p.version, 99, "an unknown version is reported, not silently adopted");
+    fn a_version_from_the_future_is_refused_by_its_number() {
+        let text = V1.replace("\"version\": 1", "\"version\": 99, \"later\": 1");
+        assert!(parse_project(&text).unwrap_err().to_string().contains("version 99"));
     }
 }

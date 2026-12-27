@@ -651,7 +651,7 @@ impl AppState {
         let ctx = self.validation_context();
         Ok(self.edit(&label, Kind::Restore, &Step::default(), |p| {
             // `replace_project` sets the revision past the current one, whatever the snapshot says.
-            let outcome = edit::replace_project(p, None, doc, &ctx)?;
+            let outcome = edit::replace_project(p, doc, &ctx)?;
             let (targets, changes) = history::diff(p, &outcome.project);
             Ok(Edited { targets, changes, ops: 1, outcome })
         })?)

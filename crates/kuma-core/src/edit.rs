@@ -34,52 +34,19 @@ pub fn apply_patch(
     patch: &[json_patch::PatchOperation],
     ctx: &ValidationContext,
 ) -> Result<EditOutcome, EditError> {
-    check_base(current, base_revision)?;
+    if let Some(base) = base_revision.filter(|b| *b != current.revision) {
+        return Err(EditError::RevisionMismatch { current: current.revision, base });
+    }
     let mut doc: Value = serde_json::to_value(current).map_err(|e| EditError::Patch(e.to_string()))?;
     json_patch::patch(&mut doc, patch).map_err(|e| EditError::Patch(e.to_string()))?;
-    finish(current, doc, ctx)
-}
-
-fn check_base(current: &Project, base_revision: Option<u64>) -> Result<(), EditError> {
-    match base_revision {
-        Some(base) if base != current.revision => Err(EditError::RevisionMismatch { current: current.revision, base }),
-        _ => Ok(()),
-    }
+    let project: Project = serde_json::from_value(doc).map_err(|e| EditError::Patch(format!("result is not a valid project: {e}")))?;
+    replace_project(current, project, ctx)
 }
 
 /// Replace the whole document (undo/redo).
-pub fn replace(
-    current: &Project,
-    base_revision: Option<u64>,
-    doc: Value,
-    ctx: &ValidationContext,
-) -> Result<EditOutcome, EditError> {
-    check_base(current, base_revision)?;
-    finish(current, doc, ctx)
-}
-
-/// [`replace`] with a document already typed.
-pub fn replace_project(
-    current: &Project,
-    base_revision: Option<u64>,
-    mut project: Project,
-    ctx: &ValidationContext,
-) -> Result<EditOutcome, EditError> {
-    check_base(current, base_revision)?;
-    project.revision = current.revision + 1;
-    checked(project, ctx)
-}
-
-fn finish(current: &Project, mut doc: Value, ctx: &ValidationContext) -> Result<EditOutcome, EditError> {
+pub fn replace_project(current: &Project, mut project: Project, ctx: &ValidationContext) -> Result<EditOutcome, EditError> {
     // The revision is owned by the editor, never by the patch.
-    if let Some(obj) = doc.as_object_mut() {
-        obj.insert("revision".into(), Value::from(current.revision + 1));
-    }
-    let project: Project = serde_json::from_value(doc).map_err(|e| EditError::Patch(format!("result is not a valid project: {e}")))?;
-    checked(project, ctx)
-}
-
-fn checked(project: Project, ctx: &ValidationContext) -> Result<EditOutcome, EditError> {
+    project.revision = current.revision + 1;
     let issues = validate(&project, ctx);
     if has_errors(&issues) {
         return Err(EditError::Invalid(issues));
@@ -500,11 +467,10 @@ mod tests {
         assert!(matches!(err, EditError::Invalid(_)));
 
         // A typed replace takes the revision past the current one, whatever the document says.
-        let back = replace_project(&out.project, Some(1), Project { revision: 0, ..p.clone() }, &ValidationContext::default()).unwrap();
+        let back = replace_project(&out.project, Project { revision: 0, ..p }, &ValidationContext::default()).unwrap();
         assert_eq!((back.project.revision, back.project.master_seq().unwrap().tracks[0].clips.len()), (2, 0));
         let mut broken = out.project.clone();
         broken.master = "nowhere".into();
-        assert!(matches!(replace_project(&out.project, None, broken, &ValidationContext::default()), Err(EditError::Invalid(_))));
-        assert!(matches!(replace_project(&out.project, Some(0), p, &ValidationContext::default()), Err(EditError::RevisionMismatch { .. })));
+        assert!(matches!(replace_project(&out.project, broken, &ValidationContext::default()), Err(EditError::Invalid(_))));
     }
 }

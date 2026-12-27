@@ -33,7 +33,8 @@ project: every edit is saved. Stop a daemon by PID; `pkill -f` matches its own s
 - The `bin` holds everything placeable, timelines included; a clip places one entry and has no
   source of its own. `master` names the sequence that renders. Clip and track ids are unique
   project-wide. A clip's `group` is for editing only; the compiler ignores it.
-- Changing the format means bumping `PROJECT_VERSION` and adding a step in `parse_project`.
+- Changing the format means bumping `PROJECT_VERSION`, and a step in `upgrade` when an older
+  document has to change to mean the same.
 - Every mutation is a revision-checked JSON Patch, validated whole and undoable.
 - Session state (open sequence, history, jobs, marker answers) never goes in the project file.
 

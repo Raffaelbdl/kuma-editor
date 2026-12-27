@@ -9,7 +9,7 @@
 //!
 //! The steps, in order, on display-encoded R'G'B' from 0 to 1:
 //!
-//! 1. the camera log into Rec. 709 (`log`, [`crate::camera`]), or the input LUT;
+//! 1. the input LUT (a camera's log into Rec. 709, say);
 //! 2. white balance and exposure, on the light the values stand for (BT.1886's 2.4 gamma
 //!    decodes, and encodes back after);
 //! 3. lift, gain, then gamma, per channel;
@@ -29,7 +29,6 @@ use std::fmt::Write;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use crate::camera::{self, Log};
 use crate::model::Grade;
 
 /// The edge of the grid a grade is written as: 33³ is what grading tools exchange, and
@@ -93,7 +92,6 @@ impl Grade {
     /// no file.
     pub fn is_neutral(&self) -> bool {
         self.input_lut.is_none()
-            && self.log.is_none()
             && (self.look.is_none() || self.look_amount == 0.0)
             && std::iter::once(None).chain(self.keyframes.iter().map(Some)).all(|k| {
                 let [t, m, e] = self.light_at(k);
@@ -114,8 +112,8 @@ impl Grade {
     /// which is a gain on display values too, so this is the grade's own maths; the parts
     /// round and clip to the frame's range between them, as one LUT does not.
     pub fn keyed_parts(&self) -> (Option<Grade>, Grade) {
-        let input = (self.log.is_some() || self.input_lut.is_some()).then(|| Grade { log: self.log.clone(), input_lut: self.input_lut.clone(), ..Grade::default() });
-        let rest = Grade { log: None, input_lut: None, temperature: 0.0, tint: 0.0, exposure: 0.0, mask: None, keyframes: Vec::new(), ..self.clone() };
+        let input = self.input_lut.is_some().then(|| Grade { input_lut: self.input_lut.clone(), ..Grade::default() });
+        let rest = Grade { input_lut: None, temperature: 0.0, tint: 0.0, exposure: 0.0, mask: None, keyframes: Vec::new(), ..self.clone() };
         (input, rest)
     }
 
@@ -305,29 +303,18 @@ pub(crate) fn remembered<T: Clone + Send + 'static>(path: &Path, load: impl FnOn
     read
 }
 
-/// The files a grade reads, read: its camera log's curve, its input LUT (or the LUT its log
-/// is), and its look.
+/// The files a grade reads, read: its input LUT and its look.
 #[derive(Debug, Clone, Default)]
 pub struct Inputs {
-    pub log: Option<Arc<camera::Conversion>>,
     pub input: Option<Arc<Lut>>,
     pub look: Option<Arc<Lut>>,
 }
 
 impl Inputs {
-    /// `grade`'s files: its LUTs under `root`, its log found in `log_dirs` (the project's own
-    /// `logs/` last), each remembered while it does not change.
-    pub fn load(grade: &Grade, root: &Path, log_dirs: &[PathBuf]) -> Result<Inputs, String> {
+    /// `grade`'s LUTs under `root`, each remembered while it does not change.
+    pub fn load(grade: &Grade, root: &Path) -> Result<Inputs, String> {
         let lut = |path: &str| Lut::cached(&root.join(path)).map_err(|e| format!("LUT `{path}`: {e}"));
-        let mut inputs = Inputs { input: grade.input_lut.as_deref().map(lut).transpose()?, look: grade.look.as_deref().map(lut).transpose()?, log: None };
-        if let Some(id) = &grade.log {
-            let path = camera::find(id, log_dirs).ok_or_else(|| format!("no camera log `{id}`: add `logs/{id}.json` to the project or a library"))?;
-            match camera::load(&path).map_err(|e| format!("camera log `{id}`: {e}"))? {
-                Log::Curve(c) => inputs.log = Some(c),
-                Log::Lut(cube) => inputs.input = Some(Lut::cached(&cube).map_err(|e| format!("camera log `{id}`'s LUT: {e}"))?),
-            }
-        }
-        Ok(inputs)
+        Ok(Inputs { input: grade.input_lut.as_deref().map(lut).transpose()?, look: grade.look.as_deref().map(lut).transpose()? })
     }
 }
 
@@ -362,29 +349,11 @@ impl<'a> Grading<'a> {
         [Curve::through(&grade.curve), r, g, b, hs, hh, hl, ls, ss]
     }
 
-    /// The same grade with other white balance and exposure: what a match tries in turn,
-    /// without parsing the grade's LUTs again for each try.
-    pub(crate) fn set_light(&mut self, temperature: f64, tint: f64, exposure: f64) {
-        self.light = light_gains(temperature, tint, exposure);
-    }
-
     /// What the grade makes of the display-encoded colour `c`; see the module's steps.
-    pub fn apply(&self, c: [f64; 3]) -> [f64; 3] {
-        self.after_input(self.input(c))
-    }
-
-    /// Step 1 alone: the camera log or the input LUT. It comes before the light, so a match
-    /// converts its pixels once and tries each light on what came out.
-    pub(crate) fn input(&self, c: [f64; 3]) -> [f64; 3] {
-        match (&self.inputs.log, &self.inputs.input) {
-            (Some(log), _) => log.apply(c),
-            (None, Some(lut)) => lut.apply(c),
-            (None, None) => c,
+    pub fn apply(&self, mut c: [f64; 3]) -> [f64; 3] {
+        if let Some(lut) = &self.inputs.input {
+            c = lut.apply(c);
         }
-    }
-
-    /// Steps 2 onwards, on what [`Grading::input`] made of a colour.
-    pub(crate) fn after_input(&self, mut c: [f64; 3]) -> [f64; 3] {
         let g = self.grade;
         if self.light != [1.0; 3] {
             c = std::array::from_fn(|i| encode(decode(c[i]) * self.light[i]));
@@ -463,13 +432,6 @@ impl<'a> Grading<'a> {
             let _ = writeln!(out, "{x:.6} {y:.6} {z:.6}");
         }
         out
-    }
-
-    /// The grade at `n`³ points, red fastest, as a byte a channel: what the editor's live
-    /// preview applies to a frame while a control is dragged — the same maths the render
-    /// gets as a `.cube`, at the precision a frame on screen has.
-    pub fn table_rgb8(&self, n: usize) -> Vec<u8> {
-        self.grid(n).flat_map(|c| c.map(|v| (v * 255.0).round() as u8)).collect()
     }
 
     /// The grade at every point of an `n`³ grid of colours, red fastest.
@@ -691,37 +653,35 @@ mod tests {
         assert!(flat.is_neutral());
     }
 
-    /// `g` on `c`, its camera log read from the starter set.
-    fn logged(g: &Grade, c: [f64; 3]) -> [f64; 3] {
-        let starter = [PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/../../library/logs"))];
-        Grading::new(g, Inputs::load(g, Path::new("."), &starter).unwrap()).apply(c)
+    /// `g` on `c`, its input LUT one that takes a tenth off.
+    fn converted(g: &Grade, c: [f64; 3]) -> [f64; 3] {
+        let lut = Lut::parse("LUT_1D_SIZE 2\n0 0 0\n0.9 0.9 0.9\n").unwrap();
+        Grading::new(g, Inputs { input: g.input_lut.is_some().then(|| Arc::new(lut)), look: None }).apply(c)
     }
 
     #[test]
-    fn a_camera_log_comes_first_and_is_never_neutral() {
-        let log = |id: &str| Some(id.to_string());
-        let g = Grade { log: log("s-log3-cine"), saturation: 0.0, ..Grade::default() };
-        assert!(!Grade { log: log("v-log"), ..Grade::default() }.is_neutral());
+    fn an_input_lut_comes_first_and_is_never_neutral() {
+        let input = Grade { input_lut: Some("in.cube".into()), ..Grade::default() };
+        assert!(!input.is_neutral());
         // The conversion, then the rest of the grade on what it gave.
         let c = [0.55, 0.42, 0.33];
-        let converted = logged(&Grade { log: log("s-log3-cine"), ..Grade::default() }, c);
-        let y = luma(converted);
-        assert!(close(logged(&g, c), [y; 3]), "{:?}", logged(&g, c));
+        let y = luma(converted(&input, c));
+        assert!(close(converted(&Grade { saturation: 0.0, ..input }, c), [y; 3]));
     }
 
     /// A keyed grade's parts — input, a gain, the rest — make what the grade makes, for a
     /// colour none of them clips.
     #[test]
     fn a_keyed_grade_in_parts_is_the_grade() {
-        let g = Grade { log: Some("v-log".into()), temperature: 0.4, tint: -0.2, exposure: 0.3, lift: Rgb { r: 0.02, g: 0.0, b: -0.02 }, contrast: 1.2, saturation: 0.9, ..Grade::default() };
+        let g = Grade { input_lut: Some("in.cube".into()), temperature: 0.4, tint: -0.2, exposure: 0.3, lift: Rgb { r: 0.02, g: 0.0, b: -0.02 }, contrast: 1.2, saturation: 0.9, ..Grade::default() };
         let (input, rest) = g.keyed_parts();
         let input = input.unwrap();
-        assert!(rest.log.is_none() && rest.temperature == 0.0 && rest.contrast == 1.2);
+        assert!(rest.input_lut.is_none() && rest.temperature == 0.0 && rest.contrast == 1.2);
         let scale = light_scale(g.temperature, g.tint, g.exposure);
         for c in [[0.4, 0.42, 0.38], [0.3, 0.35, 0.45]] {
-            let mid = logged(&input, c);
+            let mid = converted(&input, c);
             let parts = graded(&rest, std::array::from_fn(|i| mid[i] * scale[i]));
-            assert!(close(parts, logged(&g, c)), "{c:?}: {parts:?} vs {:?}", logged(&g, c));
+            assert!(close(parts, converted(&g, c)), "{c:?}: {parts:?} vs {:?}", converted(&g, c));
         }
     }
 

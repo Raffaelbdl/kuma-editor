@@ -136,9 +136,7 @@ export async function driver(url) {
   // looks for an X server and exits before it ever opens the debugging port.
   const chrome = spawn(findBrowser(), [
     "--headless", `--remote-debugging-port=${port}`, "--no-sandbox", "--hide-scrollbars",
-    // WebGL2 in software, which the grade preview draws with: `--disable-gpu` leaves none, and
-    // a real GPU would make what is drawn depend on the machine.
-    "--use-angle=swiftshader", "--enable-unsafe-swiftshader",
+    "--disable-gpu",
     "--window-size=1600,950", "about:blank",
   ], { stdio: "ignore" });
 

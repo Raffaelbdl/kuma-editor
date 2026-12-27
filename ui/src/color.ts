@@ -1,5 +1,5 @@
 // Colour as the inspector's colour fields edit it: CSS hex with alpha, the hue/saturation/
-// value a picker drags, and the plane a grade's colour wheel is. Pure, with no imports, so a
+// value a picker drags. Pure, with no imports, so a
 // test can load it without a browser.
 
 /** A colour as 0..255 channels; `a` 255 is opaque. */
@@ -44,24 +44,4 @@ export function hsvToRgb({ h, s, v }: Hsv, a = 255): Rgba {
     return Math.round((v - v * s * Math.max(0, Math.min(k, 4 - k, 1))) * 255);
   };
   return { r: f(5), g: f(3), b: f(1), a };
-}
-
-/** A grade wheel's three channel offsets. */
-export interface Offsets { r: number; g: number; b: number }
-
-/** Where offsets sit on a colour wheel: their shared part is `master` (moving all three
- *  alike is brightness, not colour), and what is left is a point in the plane — red to the
- *  right, green up and to the left, blue down and to the left, a third of a turn apart. */
-export function offsetsToWheel(o: Offsets): { x: number; y: number; master: number } {
-  const master = (o.r + o.g + o.b) / 3;
-  const [r, g, b] = [o.r - master, o.g - master, o.b - master];
-  return { x: r - (g + b) / 2, y: (Math.sqrt(3) / 2) * (g - b), master };
-}
-
-/** The offsets at a point of the wheel, with `master` added to each. */
-export function wheelToOffsets(x: number, y: number, master: number): Offsets {
-  const r = (2 / 3) * x;
-  const g = -x / 3 + y / Math.sqrt(3);
-  const b = -x / 3 - y / Math.sqrt(3);
-  return { r: r + master, g: g + master, b: b + master };
 }

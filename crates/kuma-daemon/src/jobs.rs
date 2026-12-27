@@ -998,7 +998,6 @@ pub(crate) fn bake_request<'a>(r: &'a crate::overlays::Resolved, vars: &'a serde
 pub fn compile_options(state: &AppState) -> CompileOptions {
     let mut opts = CompileOptions::new(state.config.project_root());
     opts.cache_dir = state.config.compile_cache_dir();
-    opts.logs = state.config.all_log_dirs();
     opts
 }
 
@@ -1538,10 +1537,6 @@ pub struct SampleRequest {
     /// did: each moment comes back as a pair, and on the sheet as a row, before then after.
     #[serde(default)]
     pub before: Option<Before>,
-    /// Sample this version of the document instead of the document: what the editor's
-    /// before view and live grade preview start from (the frame without a clip's grade).
-    #[serde(default)]
-    pub version: Option<Before>,
 }
 
 /// What a sample compares itself with: the same frames of another version of the document,
@@ -1654,11 +1649,7 @@ pub fn sample_frames(state: &AppState, req: &SampleRequest, progress: &dyn Fn(u8
 
 /// [`sample_frames`], with the warnings of the bakes the frames show.
 fn sample_frames_warned(state: &AppState, req: &SampleRequest, progress: &dyn Fn(u8, &str), cancel: Option<&AtomicBool>) -> anyhow::Result<(Vec<Sample>, Vec<Issue>)> {
-    let now = read(&state.project).clone();
-    let doc = match &req.version {
-        Some(version) => version.document(state, &now)?,
-        None => now,
-    };
+    let doc = read(&state.project).clone();
     sample_frames_of(state, doc, req, progress, cancel)
 }
 
@@ -1806,7 +1797,7 @@ pub fn sample(state: &AppState, req: &SampleRequest, progress: &dyn Fn(u8, &str)
 /// frames together are held to [`MAX_FRAMES`], as one sample's.
 fn sample_entries(state: &AppState, req: &SampleRequest, progress: &dyn Fn(u8, &str), cancel: Option<&AtomicBool>) -> anyhow::Result<serde_json::Value> {
     anyhow::ensure!(req.overlay.is_none() && req.sequence.is_none(), "`entries` samples overlay entries on their own: leave out `overlay` and `sequence`");
-    anyhow::ensure!(req.before.is_none() && req.version.is_none(), "`before` compares versions of a timeline; sample overlay entries without it");
+    anyhow::ensure!(req.before.is_none(), "`before` compares versions of a timeline; sample overlay entries without it");
     let mut seen = HashSet::new();
     let ids: Vec<&String> = req.entries.iter().filter(|id| seen.insert(*id)).collect();
     let times = sample_times(req)?;

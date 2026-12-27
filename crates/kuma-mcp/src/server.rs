@@ -600,41 +600,6 @@ pub struct MeasureAudio {
 }
 
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
-pub struct MeasureColor {
-    /// Bin id of the sequence to measure. The master when omitted; with `match`, the
-    /// clip's own sequence.
-    #[serde(default)]
-    pub sequence: Option<String>,
-    /// Moments to measure, seconds in that sequence (up to 32), pooled into `stats`.
-    /// Default: `t0`.
-    #[serde(default)]
-    pub times: Option<Vec<f64>>,
-    #[serde(default)]
-    pub t0: f64,
-    /// The region in composition pixels `{x, y, w, h}`: a face, a white wall, the sky.
-    /// The whole frame when omitted.
-    #[serde(default)]
-    pub region: Option<Rect>,
-    /// Measure with the overlays in the picture. Off by default.
-    #[serde(default)]
-    pub overlays: Option<bool>,
-    /// Solve a grade: `{clip, reference}`, where `reference` is `{"neutral": true}` (the
-    /// region is white or grey in life), `{"color": "#rrggbb"}`, or `{"t", "region"?,
-    /// "sequence"?}` (another moment of the video, as it shows now; the region defaults to
-    /// this one and the sequence to the clip's).
-    #[serde(default, rename = "match")]
-    pub matching: Option<Value>,
-    /// Also measure the same frames of another version, as `sample_frames` takes it:
-    /// `{"revision": N}` or `{"without": {"kinds"?, "clips"?}}`. Answers `before` beside the
-    /// measurement, so what an edit did to a region is numbers too.
-    #[serde(default)]
-    pub before: Option<Value>,
-    /// Seconds to wait before returning the job id instead (default 600).
-    #[serde(default)]
-    pub wait_seconds: Option<u64>,
-}
-
-#[derive(Debug, Deserialize, schemars::JsonSchema)]
 pub struct MeasureMedia {
     /// Bin id of a media entry (audio or video) to measure.
     #[serde(default)]
@@ -1084,15 +1049,6 @@ impl KumaServer {
     async fn measure_audio(&self, Parameters(p): Parameters<MeasureAudio>, ctx: RequestContext<RoleServer>) -> Result<CallToolResult, McpError> {
         let body = json!({ "sequence": p.sequence, "range": p.range, "sections": p.sections, "mute": p.mute.unwrap_or_default(), "solo": p.solo.unwrap_or_default() });
         self.job("/api/audio/measure", body, Duration::from_secs(p.wait_seconds.unwrap_or(600)), &ctx).await
-    }
-
-    #[tool(description = "Measure the colour of a region (the whole frame by default) at some moments: levels, `exposure`, `balance` as the grade's own `temperature`/`tint`, saturation, clipping. With `match: {clip, reference}` it also solves that clip's `grade` to look like the reference and returns the `patch` for `apply_edits`. Nothing is stored. How to read it in `timeline_guide`.")]
-    async fn measure_color(&self, Parameters(p): Parameters<MeasureColor>, ctx: RequestContext<RoleServer>) -> Result<CallToolResult, McpError> {
-        let body = json!({
-            "sequence": p.sequence, "times": p.times, "t0": p.t0, "overlays": p.overlays.unwrap_or(false), "match": p.matching, "before": p.before,
-            "region": p.region,
-        });
-        self.job("/api/color/measure", body, Duration::from_secs(p.wait_seconds.unwrap_or(600)), &ctx).await
     }
 
     #[tool(description = "Meter one source, a media entry (`bin`) or a file in the project (`path`), optionally over a `range` of its own seconds: loudness, loudness range, true peak, a loudness `curve`, and its quiet stretches, whose ends are where a take or a sentence starts. Nothing is stored. More in `timeline_guide`.")]

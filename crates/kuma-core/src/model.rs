@@ -498,7 +498,7 @@ pub struct BinItem {
     #[serde(default = "one", skip_serializing_if = "is_one")]
     pub volume: f64,
     /// Effects on the source itself, before every placement's own: what the footage *is*
-    /// — the camera log it was shot in, the grade that makes it match the rest — set once
+    /// — the grade that makes it match the rest — set once
     /// for every clip that places it. A video or image file's `grade`, over the whole
     /// picture and holding still: where and when are the clip's. And a sound's chain
     /// ([`Effect::fits_a_source_sound`]), on a video or audio file that sounds: what the
@@ -1166,11 +1166,6 @@ pub enum MaskShape {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Grade {
-    /// The camera log the footage was shot in, converted to Rec. 709 before anything else:
-    /// the id of a `logs/<id>.json` in the project or a library (`kuma_core::camera`), what
-    /// the maker's `.cube` would do without the file. Instead of `input_lut`, not as well.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub log: Option<String>,
     /// A `.cube` LUT under the project, applied first: the technical step that turns the
     /// footage into the picture the grade starts from (a camera's log into Rec. 709).
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1268,7 +1263,6 @@ pub struct Grade {
 impl Default for Grade {
     fn default() -> Self {
         Grade {
-            log: None,
             input_lut: None,
             temperature: 0.0,
             tint: 0.0,
@@ -1406,7 +1400,7 @@ impl Effect {
 
     /// Whether a sound file's bin entry may carry this kind, on the source before every
     /// placement: what a mic's chain is — a filter, an equaliser, a compressor, a limiter
-    /// — which is a fact about the recording, like a camera's log. And a static `volume`,
+    /// — which is a fact about the recording. And a static `volume`,
     /// which says where in the chain the entry's own `volume` acts (it folds into it, as a
     /// clip's volume folds into the clip's): first when there is none, which is right for
     /// a linear chain, and after a compressor as its makeup, so that a loudness

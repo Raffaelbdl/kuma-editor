@@ -1,4 +1,4 @@
-// The inspector's curve, colour wheels and colour picker, in a real browser against a real
+// The inspector's colour picker, masks and effect clipboard, in a real browser against a real
 // daemon: each gesture is one patch, and the document says what the widget showed. Skips,
 // loudly, without a browser, a binary or `ui/dist`, as its neighbours do.
 
@@ -38,7 +38,7 @@ const drag = (sel, [fx0, fy0], [fx1, fy1], index = 0) => `(() => {
   window.dispatchEvent(new PointerEvent("pointermove", at(${fx1}, ${fy1})));
   window.dispatchEvent(new PointerEvent("pointerup", at(${fx1}, ${fy1}))); return true; })()`;
 
-describe("the inspector's curve, wheels and colour picker", { skip: why ? `skipping: ${why}` : false }, () => {
+describe("the inspector's colour picker", { skip: why ? `skipping: ${why}` : false }, () => {
   let tmp, daemon, page;
 
   before(async () => {
@@ -49,91 +49,13 @@ describe("the inspector's curve, wheels and colour picker", { skip: why ? `skipp
     page = await driver(daemon.url);
     await page.until(`!!document.querySelector('.clip[data-id="c1"]')`);
     await selectClip(page, "c1");
-    await page.until(`!!document.querySelector("#inspector .curve-plot") && !!document.querySelector("#inspector .wheel-disc")`);
+    await page.until(`!!document.querySelector('#inspector [data-prop="curve"] textarea')`);
   });
 
   after(() => {
     page?.close();
     daemon?.proc.kill("SIGTERM");
     if (tmp) fs.rmSync(tmp, { recursive: true, force: true });
-  });
-
-  it("draws the curve's points with the corners it passes through", async () => {
-    assert.equal(await page.eval(`document.querySelectorAll("#inspector .curve-pt").length`), 3);
-    assert.equal(await page.eval(`document.querySelectorAll("#inspector .curve-pt.end").length`), 2);
-  });
-
-  it("adds a point where it is pressed and moves it while held, as one edit", async () => {
-    const before = await page.eval(`fetch("/api/project").then(r => r.json()).then(p => p.revision)`);
-    // Pressed at in 0.25, out 0.5, and dragged up to 0.6 before letting go.
-    await page.eval(drag("#inspector .curve-plot", [0.25, 0.5], [0.25, 0.4]));
-    await page.until(`${GRADE}.then(e => e.curve.length === 2)`);
-    assert.deepEqual(await page.eval(`${GRADE}.then(e => e.curve)`), [[0.25, 0.6], [0.5, 0.6]]);
-    assert.equal(await page.eval(`fetch("/api/project").then(r => r.json()).then(p => p.revision)`), before + 1, "one gesture, one patch");
-    await settled(page);
-  });
-
-  it("keeps a point between its neighbours, and takes it out on a double-click", async () => {
-    // The point at 0.5 dragged far left stops just past the one at 0.25.
-    await page.eval(drag("#inspector .curve-pt", [0.5, 0.5], [-100, 0.5], 2));
-    await page.until(`${GRADE}.then(e => e.curve[1][0] < 0.5)`);
-    assert.equal((await page.eval(`${GRADE}.then(e => e.curve)`))[1][0], 0.26);
-    await settled(page);
-    await page.eval(`document.querySelectorAll("#inspector .curve-pt")[1].dispatchEvent(new MouseEvent("dblclick", { bubbles: true })), true`);
-    await page.until(`${GRADE}.then(e => e.curve.length === 1)`);
-    await settled(page);
-  });
-
-  it("keeps the grade's other curves a tab away, and a hue curve wraps with no ends", async () => {
-    const tab = (key) => `document.querySelector('#inspector .curve-tabs [data-curve="${key}"]')`;
-    assert.equal(await page.eval(`${tab("curve")}.classList.contains("on")`), true, "the tone curve first");
-    await page.eval(`${tab("hue_sat")}.click(), true`);
-    assert.equal(await page.eval(`!!document.querySelector("#inspector .curve-plot.curve-hue")`), true);
-    assert.equal(await page.eval(`document.querySelectorAll("#inspector .curve-pt").length`), 0, "no corners round a circle");
-    // Pressed at hue 0.3, a quarter of the way down: an amount of 0.5.
-    await page.eval(drag("#inspector .curve-plot", [0.3, 0.25], [0.3, 0.25]));
-    await page.until(`${GRADE}.then(e => e.hue_sat?.length === 1)`);
-    assert.deepEqual(await page.eval(`${GRADE}.then(e => e.hue_sat)`), [[0.3, 0.5]]);
-    await settled(page);
-    // The edit rebuilt the inspector, and the tab it was made in is still the one open; the
-    // tone curve's tab says it bends something.
-    await page.until(`${tab("hue_sat")}?.classList.contains("on")`);
-    assert.equal(await page.eval(`${tab("curve")}.classList.contains("set")`), true);
-    // Flat takes the curve out of the document, rather than leaving an empty list.
-    await page.eval(`[...document.querySelectorAll("#inspector .curve-reset")].find(b => b.offsetParent).click(), true`);
-    await page.until(`${GRADE}.then(e => !("hue_sat" in e))`);
-    await settled(page);
-    await page.eval(`${tab("curve")}.click(), true`);
-  });
-
-  it("names the camera log from a list, and none leaves the field out", async () => {
-    const pick = (v) => `(() => { const s = document.querySelector('#inspector [data-prop="log"] select'); s.value = ${JSON.stringify(v)}; s.dispatchEvent(new Event("change")); return true; })()`;
-    assert.equal(await page.eval(`document.querySelector('#inspector [data-prop="log"] select').value`), "");
-    await page.eval(pick("v-log"));
-    await page.until(`${GRADE}.then(e => e.log === "v-log")`);
-    await settled(page);
-    await page.until(`!!document.querySelector('#inspector [data-prop="log"] select')`);
-    await page.eval(pick(""));
-    await page.until(`${GRADE}.then(e => !("log" in e))`);
-    await settled(page);
-    // A log is a file: one put in the project's `logs/` is offered once the list is opened.
-    fs.mkdirSync(path.join(tmp, "logs"), { recursive: true });
-    fs.writeFileSync(path.join(tmp, "logs", "my-camera.json"), JSON.stringify({ name: "My camera", lut: "mine.cube" }));
-    await page.eval(`document.querySelector('#inspector [data-prop="log"] select').dispatchEvent(new FocusEvent("focus")), true`);
-    await page.until(`[...document.querySelectorAll('#inspector [data-prop="log"] option')].some(o => o.value === "my-camera" && o.textContent === "My camera")`);
-  });
-
-  it("turns a wheel's colour without moving its brightness, and a double-click takes the colour out", async () => {
-    // The lift wheel, dragged from its centre to the right: towards red.
-    await page.eval(drag("#inspector .wheel-disc", [0.5, 0.5], [0.8, 0.5], 0));
-    await page.until(`${GRADE}.then(e => (e.lift?.r ?? 0) > 0)`);
-    const { r, g, b } = await page.eval(`${GRADE}.then(e => e.lift)`);
-    assert.ok(r > 0 && g < 0 && b < 0 && Math.abs(g - b) < 1e-9, JSON.stringify({ r, g, b }));
-    assert.ok(Math.abs(r + g + b) < 0.003, "the shared part — brightness — stays where it was");
-    await settled(page);
-    await page.eval(`document.querySelectorAll("#inspector .wheel-disc")[0].dispatchEvent(new MouseEvent("dblclick", { bubbles: true })), true`);
-    await page.until(`${GRADE}.then(e => !e.lift || (e.lift.r === e.lift.g && e.lift.g === e.lift.b))`);
-    await settled(page);
   });
 
   it("picks a colour with alpha, and stays open while it is used", async () => {
@@ -227,32 +149,12 @@ describe("a mask: where an effect acts", { skip: why ? `skipping: ${why}` : fals
     if (tmp) fs.rmSync(tmp, { recursive: true, force: true });
   });
 
-  it("puts a shape in the middle of the frame, and previews the grade inside it alone", async () => {
+  it("puts a shape in the middle of the frame", async () => {
     await page.eval(`(() => { const s = document.querySelector('#inspector [data-prop="where"] select'); s.value = "rectangle"; s.dispatchEvent(new Event("change")); return true; })()`);
     await page.until(`${EFFECTS}.then(e => !!e[0].mask)`);
     assert.deepEqual(await page.eval(`${EFFECTS}.then(e => e[0].mask)`), { shape: "rectangle", x: 80, y: 45, w: 160, h: 90, feather: 9 });
     await settled(page);
     await page.until(`!!document.querySelector('#inspector [data-prop="where"] .vec')`);
-    // An exposure dragged: brighter inside the rectangle, the corner as it was.
-    await page.eval(`(() => { const r = document.querySelector('#inspector [data-prop="exposure"] input[type=range]'); r.value = "2"; r.dispatchEvent(new Event("input", { bubbles: true })); return true; })()`);
-    await page.until(`(() => { const c = document.querySelector("#preview .grade-live"); return c ? !c.hidden : false; })()`, 30000);
-    const at = (x, y) => `(() => { const c = document.querySelector("#preview .grade-live"); const k = document.createElement("canvas"); k.width = c.width; k.height = c.height;
-      const g = k.getContext("2d"); g.drawImage(c, 0, 0); return [...g.getImageData(Math.round(c.width * ${x}), Math.round(c.height * ${y}), 1, 1).data.slice(0, 3)]; })()`;
-    const [inside, corner] = [await page.eval(at(0.5, 0.5)), await page.eval(at(0.05, 0.05))];
-    assert.ok(inside[0] > 170 && Math.abs(corner[0] - 128) < 6, `inside ${inside}, corner ${corner}`);
-    await page.eval(`window.dispatchEvent(new PointerEvent("pointerup", { bubbles: true })), true`);
-  });
-
-  it("keeps a drag's preview when the frame for the edit before it arrives", async () => {
-    // One drag let go and the next begun, and then the frame that answers the first.
-    await page.eval(`(() => { const r = document.querySelector('#inspector [data-prop="exposure"] input[type=range]');
-      const to = (v, type) => { r.value = v; r.dispatchEvent(new Event(type, { bubbles: true })); };
-      to("1", "input"); to("1", "change"); to("1.5", "input");
-      const c = document.querySelector("#preview .grade-live"); if (c) c.hidden = true;
-      document.querySelector("#preview .stage").dispatchEvent(new Event("frame", { bubbles: true })); return true; })()`);
-    await page.until(`document.querySelector("#preview .grade-live")?.hidden === false`);
-    await page.until(`${EFFECTS}.then(e => e[0].exposure === 1)`);
-    await settled(page);
   });
 
   it("keys the shape at the playhead, writes into the key, and holds where it was when the last key goes", async () => {
@@ -321,7 +223,7 @@ describe("a grade on the source: every placement's", { skip: why ? `skipping: ${
     if (tmp) fs.rmSync(tmp, { recursive: true, force: true });
   });
 
-  it("adds a grade to an image entry, with no shape or match of its own", async () => {
+  it("adds a grade to an image entry, with no shape of its own", async () => {
     await page.eval(`document.querySelector('.bin-row[data-sel="bin:still"]').click(), true`);
     await page.until(`[...document.querySelectorAll("#inspector h3")].some(h => h.textContent === "On the source")`);
     await page.eval(`(() => { const s = [...document.querySelectorAll("#inspector select")].find(s => s.options[0]?.textContent === "+ add effect…"); s.value = "grade"; s.dispatchEvent(new Event("change", { bubbles: true })); return true; })()`);
@@ -329,7 +231,6 @@ describe("a grade on the source: every placement's", { skip: why ? `skipping: ${
     await settled(page);
     await page.until(`!!document.querySelector('#inspector [data-prop="where"]')`);
     assert.match(await page.eval(`document.querySelector('#inspector [data-prop="where"]').textContent`), /a shape goes on a clip's own grade/);
-    assert.match(await page.eval(`document.querySelector('#inspector [data-prop="match"]').textContent`), /match there/);
     assert.equal(await page.eval(`!!document.querySelector('#inspector .kf-toggle')`), false, "an entry's grade holds still");
   });
 });

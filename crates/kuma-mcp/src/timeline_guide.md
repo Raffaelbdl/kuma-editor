@@ -48,11 +48,7 @@ masked, so each window is an effect of its own; `before: {"without": {"clips": [
 rotation?}]` (`t` from the clip's start, straight lines between keys, no `ease`): read the
 subject's region off frames sampled at the moments it turns, a key each.
 `grade` is a colour grade, every field neutral when left out, applied in this order:
-`log` (the camera log the footage was shot in, converted to Rec. 709 by kuma: the id of a
-`logs/<id>.json` in a library or the project — the starter set has `s-log3-cine`, `s-log3`,
-`v-log`, `c-log2`, `c-log3`, `logc3`, `logc4`, `apple-log`, `d-log`, `f-log`, `f-log2`,
-`f-log2c`; a camera it lacks is a file the project's `logs/` gains, see the skill) or instead
-`input_lut` (a `.cube` under the project, the maker's), `temperature`
+`input_lut` (a `.cube` under the project, say the maker's conversion of its log), `temperature`
 (-2..2, warmer/cooler; tungsten against daylight is about 1.5) and `tint` (-1..1, magenta/green), `exposure` (stops, -5..5), `lift`, `gamma` and
 `gain` (`{r, g, b}`, each -1..1: shadows, midtones, highlights; equal channels move brightness,
 unequal ones colour), `contrast` (0..3, 1 neutral), `blacks`, `shadows`, `highlights` and
@@ -67,16 +63,10 @@ there is little), then `look` (a `.cube`) mixed by `look_amount` (0..1). It is o
 whole clip, except its light: `keyframes` may set `temperature`, `tint` and `exposure` (a walk
 from shade into sun, a drifting auto-exposure), and the rest holds; for more than the light,
 split the clip. A video or image **bin entry** takes `effects: [{"type": "grade", …}]` too —
-still, over the whole picture — applied before every clip that places it: the camera `log`
+still, over the whole picture — applied before every clip that places it: a log conversion
 belongs there, and so does the grade that matches one camera to the rest; a clip's own grade
-then acts on that. Grade by measuring, then look: `measure_color`
-reads a region's `exposure` (stops from mid grey) and `balance` (its cast as `temperature` and
-`tint`) so two shots compare as numbers, and with `match: {clip, reference}` solves the clip's
-white balance and exposure to make its region neutral (`{"neutral": true}` on something white or
-grey in life) or like a region elsewhere (`{"t", "region"?}`), answering a `patch` for
-`apply_edits`. Pick what should match in life — a face, a wall — not the whole frame, whose
-content differs; then look at what it did. **Before and after**: `sample_frames` and
-`measure_color` take `before` — `{"revision": N}` (the document before an edit: the revision
+then acts on that. **Before and after**: `sample_frames`
+takes `before` — `{"revision": N}` (the document before an edit: the revision
 `apply_edits` answered, less one) or `{"without": {"kinds": ["grade"], "clips"?: [...]}}` (one
 clip and `"effects": [i]` takes out just those of its effects) — and
 return each moment as a pair; with `tile` one sheet, a row per moment, before on the left. Check
@@ -256,11 +246,6 @@ What the sections above do not say.
   a kind change that breaks a placement (an `in` on what is now a still) is refused whole.
 - `transcribe` and `sync_audio` take no `base_revision`: they measure for minutes, and their patch
   is composed against the project as it is when it lands.
-- `measure_color`'s `stats`: mean R'G'B' (0..1), luma min/p5/median/p95/max (×100 reads as IRE),
-  `saturation`, and the share of pixels `clipped` (a channel at full scale) and `crushed` (black).
-  `balance` is warm above 0 and magenta above 0, so a grade of minus it neutralises the cast. `match`
-  measures the clip without its grade and answers `before`, the predicted `after` and `reached`
-  (false when the grade's ranges or clipping hold it back).
 - `sync_audio`: `confidence` is typically 2.5 or more; each pair answers `offset` (seconds into the
   audio at the camera's 0); a pair synced before is moved, not placed twice; `dry_run` only measures.
 - `normalize_audio` measures again until within 0.05 LU; a placement's own `volume` and fades still

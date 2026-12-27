@@ -85,9 +85,6 @@ pub struct CompileOptions {
     /// exactly what the full graph plays of its stream, which `tests/render.rs` checks
     /// frame by frame and sample by sample.
     pub streams: Streams,
-    /// Where camera logs are found, lowest precedence first (`camera::find`): the libraries'
-    /// `logs/`, then the project's own, which is all `new` knows of.
-    pub logs: Vec<PathBuf>,
     /// Decode proxies rather than the media: the preview at ½. An entry's own `proxy` comes
     /// first, then these, the daemon's generated ones by bin id; any other file is decoded
     /// as it is. Only the picture's graph reads them — the sound always comes from the
@@ -100,7 +97,6 @@ impl CompileOptions {
         let root = root.into();
         CompileOptions {
             cache_dir: root.join(".kuma").join("cache"),
-            logs: vec![root.join("logs")],
             root,
             bakes: HashMap::new(),
             unbaked: UnbakedPolicy::Skip,
@@ -296,7 +292,7 @@ fn grade_luts(project: &Project, order: &[BinId], opts: &CompileOptions) -> Resu
     for g in clips.flat_map(|c| project.effects_on(c)).filter_map(Effect::as_grade) {
         for g in luts::parts(g) {
             if let std::collections::hash_map::Entry::Vacant(slot) = luts.entry(grade_key(&g)) {
-                slot.insert(luts::resolve(&g, &opts.root, &opts.logs, &opts.cache_dir).map_err(|e| CompileError::Internal(format!("grade: {e}")))?);
+                slot.insert(luts::resolve(&g, &opts.root, &opts.cache_dir).map_err(|e| CompileError::Internal(format!("grade: {e}")))?);
             }
         }
     }
@@ -1337,7 +1333,7 @@ mod tests {
     fn an_entrys_grade_comes_first_on_every_placement() {
         let dir = tempfile::tempdir().unwrap();
         let p = project(json!({
-            "fps": 30, "bin": { "x": { "source": { "path": "x.mp4" }, "effects": [{ "type": "grade", "log": "s-log3-cine" }] } },
+            "fps": 30, "bin": { "x": { "source": { "path": "x.mp4" }, "effects": [{ "type": "grade", "exposure": 0.5 }] } },
             "tracks": [{ "id": "v1", "clips": [
                 { "id": "a", "start": 0, "end": 2, "bin": "x", "effects": [{ "type": "blur", "radius": 2 }] },
                 { "id": "b", "start": 2, "end": 4, "bin": "x" }
@@ -1345,7 +1341,6 @@ mod tests {
         }));
         let mut opts = CompileOptions::new(dir.path());
         opts.cache_dir = dir.path().join("cache");
-        opts.logs = vec![PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/../../library/logs"))];
         let xml = compile(&p, &opts).unwrap();
         assert_eq!(xml.matches("lut3d").count(), 2, "{xml}");
         assert!(xml.find("clip_a_entry_grade").unwrap() < xml.find("clip_a_blur").unwrap(), "{xml}");
@@ -1357,16 +1352,16 @@ mod tests {
     #[test]
     fn a_keyed_grade_moves_its_light_between_its_luts() {
         let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("in.cube"), "LUT_1D_SIZE 2\n0 0 0\n0.9 0.9 0.9\n").unwrap();
         let p = project(json!({
             "fps": 30, "bin": { "x": { "source": { "path": "x.mp4" } } },
             "tracks": [{ "id": "v1", "clips": [
                 { "id": "a", "start": 0, "end": 4, "bin": "x", "effects": [
-                    { "type": "grade", "log": "v-log", "contrast": 1.1, "exposure": 1, "keyframes": [{ "t": 0 }, { "t": 2, "exposure": 0, "temperature": 1 }] }
+                    { "type": "grade", "input_lut": "in.cube", "contrast": 1.1, "exposure": 1, "keyframes": [{ "t": 0 }, { "t": 2, "exposure": 0, "temperature": 1 }] }
                 ] }
             ]}]
         }));
         let mut opts = CompileOptions::new(dir.path());
-        opts.logs = vec![PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/../../library/logs"))];
         opts.cache_dir = dir.path().join("cache");
         let xml = compile(&p, &opts).unwrap();
         let (input, light, rest) = (xml.find("lut3d").unwrap(), xml.find("colorchannelmixer").unwrap(), xml.rfind("lut3d").unwrap());

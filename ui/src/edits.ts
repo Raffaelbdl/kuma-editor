@@ -10,8 +10,8 @@ import { desktop } from "./desktop";
 import { startJob, store, toast } from "./store";
 import type { ClipboardEntry, Found } from "./store";
 import type { MenuItem } from "./menu";
-import type { BinItem, BinSource, Clip, ColorReference, Effect, Grade, Marker, OverlayManifest, OverlaySource, PatchOp, Project, Region, Track, TrackKind, Transition } from "./types";
-import { LUMAS, actsOn, binItem, sounds, onePerClip, binPath, seqPath, sequenceOf, childrenOf, clipPathOf, clipStreams, covers, hasAudio, isFileSource, isOverlaySource, isTimedMedia, itemKind, orientation, parentOf, seqDuration, shiftEffect, trackFor, trackPathOf, trimEffect, wouldNest, wouldRecurse } from "./types";
+import type { BinItem, BinSource, Clip, Effect, Marker, OverlayManifest, OverlaySource, PatchOp, Project, Track, TrackKind, Transition } from "./types";
+import { LUMAS, actsOn, binItem, sounds, onePerClip, binPath, seqPath, sequenceOf, childrenOf, clipPathOf, clipStreams, hasAudio, isFileSource, isOverlaySource, isTimedMedia, itemKind, orientation, parentOf, seqDuration, shiftEffect, trackFor, trackPathOf, trimEffect, wouldNest, wouldRecurse } from "./types";
 
 /** Clip ids are minted by kind: `o1` for an overlay, `c1` for anything else. */
 const clipPrefix = (kind: TrackKind) => (kind === "overlay" ? "o" : "c");
@@ -606,42 +606,6 @@ export async function pasteEffects(): Promise<void> {
   }
   if (!ops.length) return void toast("None of the selected clips can take these effects", "err");
   await store.patch(ops, `paste ${effects.map((e) => e.type).join(", ")} onto ${plural(targets.length, "clip")}`);
-}
-
-/** What a match answers (`measure_color` with `match`): the clip's grade solved, whether it
- *  reached the reference, and the patch that writes it. */
-export interface Matched { grade: Grade; reached: boolean; patch: PatchOp[] }
-
-/** Match `clip`, measured at `t` over `region`, to `reference`; null when the job did not
- *  finish. One job at a time: each renders with melt, and a selection may be long. */
-export async function measureMatch(clip: string, t: number, region: Region | undefined, reference: ColorReference): Promise<Matched | null> {
-  const { job } = await api.measureColor({ times: [t], region, match: { clip, reference } });
-  const done = await store.awaitJob(job);
-  return done.state === "done" ? (done.result as { match: Matched }).match : null;
-}
-
-/** Match every selected clip to the colour reference: each measured at the reference's
- *  region, in its middle (or where the playhead is, when it is on the clip), and every grade
- *  written as one edit. For shots framed alike — the same interview, the same setup — since
- *  the region is the reference's. */
-export async function matchSelectedToReference(): Promise<void> {
-  const ref = store.state.colorReference;
-  if (!ref) return void toast("Set a reference first: Set reference… in a clip's grade", "");
-  const targets = store.selectedFound.filter((f) => store.findClip(f.clip.id));
-  if (!targets.length) return void toast("Select the clips to match", "");
-  const reference: ColorReference = { t: ref.t, region: ref.region, sequence: ref.sequence };
-  const ops: PatchOp[] = [];
-  let short = 0;
-  for (const [i, { clip }] of targets.entries()) {
-    toast(`Matching ${i + 1} of ${targets.length}: ${clip.label || clip.id}`, "", 4000);
-    const t = covers(clip, store.state.playhead) ? store.state.playhead : (clip.start + clip.end) / 2;
-    const m = await measureMatch(clip.id, t, ref.region, reference);
-    if (!m) return;
-    ops.push(...m.patch);
-    if (!m.reached) short++;
-  }
-  await store.patch(ops, `match ${plural(targets.length, "clip")} to the reference`);
-  toast(short ? `Matched ${targets.length - short} of ${targets.length}; ${short} as near as the grade reaches` : `Matched ${plural(targets.length, "clip")}`, short ? "err" : "ok");
 }
 
 /** Copy the selection, deeply: the clipboard has to outlive the project object it came

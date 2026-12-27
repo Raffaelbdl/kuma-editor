@@ -13,19 +13,16 @@ import { keysFor } from "../shortcuts";
 import { desktop } from "../desktop";
 import { askForm } from "../modal";
 import { panels } from "../panelhost";
-import { binName, fmtTime, isEntryTab, store, toast } from "../store";
-import type { BinItem, Clip, ColorReference, Cue, Ease, Effect, FontFamily, Grade, Keyframe, Mask, PatchOp, Project, Streams, Transition, VarSpec } from "../types";
+import { isEntryTab, store, toast } from "../store";
+import type { BinItem, Clip, Cue, Ease, Effect, FontFamily, Keyframe, Mask, PatchOp, Project, Streams, Transition, VarSpec } from "../types";
 import { pickRegion } from "../regionpick";
-import { previewGrade, settle, showBefore } from "../gradepreview";
-import { blueprintActions, copyEffects, makeOverlayUnique, matchSelectedToReference, measureMatch, removeTransition, setTransitionDuration, setTransitionKind, updateTransition, manifestOf, moveBinItem, normalizeAudio, overlayError, placeBinItem, previewImg, renderPreview, saveAsBlueprint, sharersOf } from "../edits";
+import { blueprintActions, copyEffects, makeOverlayUnique, removeTransition, setTransitionDuration, setTransitionKind, updateTransition, manifestOf, moveBinItem, normalizeAudio, overlayError, placeBinItem, previewImg, renderPreview, saveAsBlueprint, sharersOf } from "../edits";
 import { Animation, animationOf } from "../keyframes";
 import { historyFor } from "./history";
 import { icon, svgEl } from "../icons";
 import type { Axis, NumberOpts } from "../props";
 import { keyStrip, numberField, showNumber, sliderField, vectorField } from "../props";
-import { colorField, wheelField } from "../colorfield";
-import { curveField } from "../curvefield";
-import type { CurveKind, CurvePoint } from "../curve";
+import { colorField } from "../colorfield";
 import { LUMAS, MASK_KEYED, maskAt, SEQUENCE_EFFECTS, entryTakes, sounds, sourceAfter, actsOn, ANIMATABLE, binItem, binPath, canPlace, canTimeWarp, childrenOf, clipStreams, covers, expandPreset, hasAudio, isColorSource, isFileSource, isFolderSource, isOverlaySource, isSequenceSource, isTimedMedia, itemKind, mediaFacts, placementsOf, seqDuration, seqPath, sequenceOf, sequenceStreams, streamsOf, wouldNest } from "../types";
 
 const presetsPromise = api.effectPresets().catch(() => []);
@@ -39,14 +36,8 @@ type PropSpec =
   | { kind: "vec"; label: string; parts: ({ key: string } & NumberOpts)[] }
   | { kind: "enum"; key: string; label?: string; /** The values, or what reads them when the panel is built. */ options: string[] | (() => { value: string; label?: string }[]); /** Offer none, which leaves the field out. */ optional?: string; title?: string; /** Read the options again, as the list is opened: they are files, which nothing announces. */ refresh?: () => void }
   | { kind: "text"; key: string; label?: string; /** Empty means the field is left out, not an empty string. */ optional?: boolean }
-  | { kind: "json"; key: string; label?: string }
-  /** Several curves sharing one plot, a tab each: the one picked is edited. */
-  | { kind: "curves"; label: string; curves: CurveTab[] }
-  /** Per-channel offsets as colour wheels side by side (`colorfield.ts`), one per key. */
-  | { kind: "wheels"; label: string; keys: { key: string; title: string }[] }
-  /** A grade's white balance and exposure, measured into place from the picture: a clip's
-   *  only, since it measures the clip (a grade never sits on a sequence). */
-  | { kind: "match"; label: string }
+  /** `optional`: shown only once it is set, and emptied to take it out. */
+  | { kind: "json"; key: string; label?: string; optional?: boolean }
   /** Where the effect acts: the whole picture, or inside a shape (`Mask`). */
   | { kind: "mask"; label: string };
 
@@ -59,8 +50,6 @@ type PropSpec =
 interface EffectSpec {
   add: Effect;
   props?: PropSpec[];
-  /** Shown on the frame while a control is dragged, before the edit (`gradepreview.ts`). */
-  live?: boolean;
 }
 const EASES: Ease[] = ["linear", "hold", "smooth"];
 /** A fade's two lengths, whichever stream it fades. */
@@ -69,30 +58,11 @@ const fadeProps = (into: string, outOf: string): PropSpec[] => [{ kind: "vec", l
   { key: "out", tag: "Out", step: 0.1, min: 0, suffix: "s", title: `Seconds to ${outOf}` },
 ] }];
 /** One row of a grade's per-channel numbers — R, G and B, neutral at 0, addressed as
- *  `lift.r` — under its wheel. */
+ *  `lift.r`. */
 const CHANNELS = [["r", "x", "red"], ["g", "y", "green"], ["b", "z", "blue"]] as const;
 const channels = (key: string, what: string): PropSpec => ({ kind: "vec", label: capitalize(key), parts: CHANNELS.map(([ch, axis, name]) => (
   { key: `${key}.${ch}`, tag: ch.toUpperCase(), axis, step: 0.01, min: -1, max: 1, title: `${what}, on ${name}` }
 )) });
-/** One tab of a `curves` row. */
-interface CurveTab { key: string; tab: string; kind: CurveKind; channel?: "r" | "g" | "b"; axes?: [string, string]; title: string }
-const ADD_POINTS = "press to add a point, drag to move it, double-click to take it out";
-/** The grade's curves, in the order they apply: the tone curves, then step 7's. */
-const GRADE_CURVES: CurveTab[] = [
-  { key: "curve", tab: "Luma", kind: "tone", title: `The tone curve, on every channel: ${ADD_POINTS}` },
-  { key: "curve_r", tab: "R", kind: "tone", channel: "r", title: `Red's own tone curve, after the first: ${ADD_POINTS}` },
-  { key: "curve_g", tab: "G", kind: "tone", channel: "g", title: `Green's own tone curve, after the first: ${ADD_POINTS}` },
-  { key: "curve_b", tab: "B", kind: "tone", channel: "b", title: `Blue's own tone curve, after the first: ${ADD_POINTS}` },
-  { key: "hue_sat", tab: "Hue·Sat", kind: "hue", axes: ["hue", "sat"], title: `Saturation by hue: up for more of that hue, down to grey it. It wraps round: ${ADD_POINTS}` },
-  { key: "hue_hue", tab: "Hue·Hue", kind: "hue", axes: ["hue", "turn"], title: `Hue by hue: up or down turns that hue towards its neighbours, half way round at the edge. It wraps round: ${ADD_POINTS}` },
-  { key: "hue_luma", tab: "Hue·Luma", kind: "hue", axes: ["hue", "luma"], title: `Luma by hue: brighter or darker for that hue, the more the more saturated, so greys stay. It wraps round: ${ADD_POINTS}` },
-  { key: "luma_sat", tab: "Luma·Sat", kind: "amount", axes: ["luma", "sat"], title: `Saturation by luma, black on the left: up for more, down to grey (say, the shadows). ${capitalize(ADD_POINTS)}` },
-  { key: "sat_sat", tab: "Sat·Sat", kind: "amount", axes: ["sat", "sat"], title: `Saturation by saturation, grey on the left: lift the dull colours, calm the loud ones. ${capitalize(ADD_POINTS)}` },
-];
-/** The camera logs a grade can name: files the daemon lists (`/api/logs`). */
-const cameraLogs = () => store.state.logs.map((l) => ({ value: l.id, label: l.name }));
-/** Which curve tab is open: view state, kept across the rebuild every edit causes. */
-let curveTab = GRADE_CURVES[0].key;
 const tone = (key: string, what: string): PropSpec => ({ kind: "slider", key, min: -1, max: 1, step: 0.01, title: `${what}: up raises it, by a quarter of white at 1, on every channel alike` });
 const BLEND_MODES = ["normal", "multiply", "screen", "overlay", "darken", "lighten", "color_dodge", "color_burn", "hard_light", "soft_light", "difference", "exclusion"];
 const EFFECTS: Partial<Record<Effect["type"], EffectSpec>> = {
@@ -139,21 +109,12 @@ const EFFECTS: Partial<Record<Effect["type"], EffectSpec>> = {
   // the way a colour goes through it. Nothing here animates: a grade is the clip's, and
   // grading two halves differently is a split.
   grade: {
-    live: true,
     add: { type: "grade", temperature: 0, tint: 0, exposure: 0, contrast: 1, curve: [], saturation: 1, look_amount: 1 },
     props: [
-      { kind: "enum", key: "log", label: "Camera log", options: cameraLogs, optional: "none (not log footage)", refresh: () => void store.reloadLogs(),
-        title: "The log the footage was shot in, converted to Rec. 709 first: what the maker's LUT does, without the file. Use this or an input LUT" },
       { kind: "text", key: "input_lut", label: "Input LUT", optional: true },
       { kind: "slider", key: "temperature", min: -2, max: 2, step: 0.01, title: "Warmer above 0, cooler below: red and blue a stop apart at ±1, and tungsten against daylight is about 1.5" },
       { kind: "slider", key: "tint", min: -1, max: 1, step: 0.01, title: "Towards magenta above 0, green below" },
       { kind: "slider", key: "exposure", min: -5, max: 5, step: 0.05, suffix: "EV", title: "Stops of light: 1 doubles it" },
-      // The wheels first, for the colour, and the channel rows under them for exact numbers.
-      { kind: "wheels", label: "Wheels", keys: [
-        { key: "lift", title: "Lift: drag towards a colour to tint the shadows; white stays" },
-        { key: "gamma", title: "Gamma: drag towards a colour to tint the midtones; black and white stay" },
-        { key: "gain", title: "Gain: drag towards a colour to tint the highlights; black stays" },
-      ] },
       channels("lift", "Raises the shadows, white stays"),
       channels("gamma", "Bends the midtones, black and white stay"),
       channels("gain", "Scales the highlights, black stays"),
@@ -162,13 +123,13 @@ const EFFECTS: Partial<Record<Effect["type"], EffectSpec>> = {
       tone("shadows", "The shadows, a third of the way up"),
       tone("highlights", "The highlights, two thirds of the way up"),
       tone("whites", "The brightest tones"),
-      { kind: "curves", label: "Curves", curves: GRADE_CURVES },
+      // Written by whoever grades (an agent, mostly), as points; a curve shows once it is set.
+      ...["curve", "curve_r", "curve_g", "curve_b", "hue_sat", "hue_hue", "hue_luma", "luma_sat", "sat_sat"].map((key): PropSpec => ({ kind: "json", key, optional: true })),
       { kind: "slider", key: "saturation", min: 0, max: 3, step: 0.01, title: "1 leaves it, 0 is black and white" },
       { kind: "slider", key: "vibrance", min: -1, max: 1, step: 0.01, title: "Saturation where there is little, leaving vivid colours (and faces) alone: 1 doubles a dull colour's, -1 greys it" },
       { kind: "text", key: "look", label: "Look LUT", optional: true },
       { kind: "slider", key: "look_amount", label: "Look amount", min: 0, max: 1, step: 0.01 },
       { kind: "mask", label: "Where" },
-      { kind: "match", label: "Match" },
     ],
   },
   // The picture's fade and the sound's are two kinds, so each clip is offered the one it
@@ -367,12 +328,6 @@ interface PropCtx {
   timed: (key: string) => Pick<NumberOpts, "readOnly" | "live">;
   /** The clip the effect is on, when it is on one: what a match measures. */
   clip?: string;
-  /** Which of the owner's effects this is. */
-  effect: number;
-  /** Write several fields of the effect as one edit. */
-  merge: (fields: Record<string, unknown>) => void;
-  /** Show what a value would do while it is dragged, for a kind that can (`live`). */
-  preview?: (key: string, v: unknown) => void;
   /** Add another effect of this kind to the owner, with `fields` over what one starts as. */
   another: (fields: Record<string, unknown>) => void;
   /** The effect's timing on its clip — the playhead in its time — for a kind that animates. */
@@ -385,20 +340,19 @@ interface PropCtx {
  *  by it, and a test can name a property rather than counting divs. */
 function propRow(p: PropSpec, ctx: PropCtx): HTMLElement {
   const { read, write, timed } = ctx;
-  const input = (key: string) => (ctx.preview ? { input: (v: unknown) => ctx.preview!(key, v) } : {});
   const num = (key: string) => Number(read(key) ?? 0);
   // A kind that edits one key is named by it; one that edits several, by its label.
   const label = "key" in p ? p.label ?? title(p.key) : p.label;
   let control: HTMLElement;
   switch (p.kind) {
     case "vec":
-      control = vectorField(p.parts.map((part) => ({ ...part, ...timed(part.key), ...input(part.key), value: num(part.key), commit: (v: number) => write(part.key, v) })));
+      control = vectorField(p.parts.map((part) => ({ ...part, ...timed(part.key), value: num(part.key), commit: (v: number) => write(part.key, v) })));
       break;
     case "num":
-      control = numberField(num(p.key), (v) => write(p.key, v), { ...p, ...timed(p.key), ...input(p.key) });
+      control = numberField(num(p.key), (v) => write(p.key, v), { ...p, ...timed(p.key) });
       break;
     case "slider":
-      control = sliderField(num(p.key), (v) => write(p.key, v), { ...p, ...timed(p.key), ...input(p.key) });
+      control = sliderField(num(p.key), (v) => write(p.key, v), { ...p, ...timed(p.key) });
       break;
     case "enum":
       {
@@ -416,42 +370,13 @@ function propRow(p: PropSpec, ctx: PropCtx): HTMLElement {
       control = textInput(String(read(p.key) ?? ""), (v) => write(p.key, v === "" && p.optional ? undefined : v));
       break;
     case "json":
-      control = jsonInput(read(p.key) ?? null, (v) => write(p.key, v));
+      control = jsonInput(read(p.key) ?? null, (v) => write(p.key, p.optional && Array.isArray(v) && !v.length ? undefined : v));
       break;
-    case "curves": {
-      const tabs = el("div", "curve-tabs");
-      const host = el("div");
-      const points = (key: string) => (read(key) as CurvePoint[] | undefined) ?? [];
-      const show = () => {
-        const c = p.curves.find((c) => c.key === curveTab) ?? p.curves[0];
-        for (const b of tabs.children) b.classList.toggle("on", (b as HTMLElement).dataset.curve === c.key);
-        host.replaceChildren(curveField(points(c.key), (v) => write(c.key, v.length ? v : undefined), { title: c.title, kind: c.kind, channel: c.channel, axes: c.axes, ...input(c.key) }));
-      };
-      for (const c of p.curves) {
-        const b = button(c.tab, () => { curveTab = c.key; show(); }, c.title.split(":")[0]);
-        b.dataset.curve = c.key;
-        // A tab whose curve bends something says so while another is open.
-        b.classList.toggle("set", points(c.key).length > 0);
-        tabs.appendChild(b);
-      }
-      show();
-      control = el("div", "curves wide");
-      control.append(tabs, host);
-      break;
-    }
     case "mask":
       // Where and when are a placement's: an entry's effects are over its whole picture.
       control = ctx.clip ? maskControls(ctx) : el("span", "muted tiny", "The whole picture: a shape goes on a clip's own grade");
       break;
-    case "match":
-      // A grade is a clip's: the model offers it to nothing else.
-      control = ctx.clip ? matchControls(ctx.clip, ctx.effect, ctx.merge) : el("span", "muted tiny", "Measured from a clip that places it: match there");
       break;
-    case "wheels":
-      control = row("wheels wide", ...p.keys.map(({ key, title: what }) => {
-        const o = (read(key) ?? {}) as { r?: number; g?: number; b?: number };
-        return wheelField(title(key), { r: o.r ?? 0, g: o.g ?? 0, b: o.b ?? 0 }, (v) => write(key, v), { title: what, ...input(key) });
-      }));
       break;
   }
   const line = field(label, control);
@@ -593,7 +518,7 @@ export class Inspector {
     // write to from outside it — and that flips rarely. The values themselves follow the
     // playhead without a re-render; see `renderEffects`.
     // Rebuilt while it is on screen; in den, unsummoned, it waits to be.
-    store.select((s) => [s.project, s.selection, s.manifests, s.fonts, s.logs, s.blueprints, s.sequence, playheadInClip(), s.previewStamp, s.colorReference], panels.lazily("inspector", () => this.render()).run);
+    store.select((s) => [s.project, s.selection, s.manifests, s.fonts, s.blueprints, s.sequence, playheadInClip(), s.previewStamp], panels.lazily("inspector", () => this.render()).run);
   }
 
   /** The panel rebuilt from the document — which every edit changes, so it runs as a field
@@ -1005,8 +930,6 @@ export class Inspector {
         return part === undefined ? v : (v as Record<string, unknown> | undefined)?.[part];
       };
       const replace = (value: unknown, note: string) => {
-        // A live kind's preview stays up until the engine shows what was written.
-        if (spec.live) settle();
         void store.patch([{ op: "replace", path: `${owner.path}/${ei}`, value }], `${e.type} ${note}`);
       };
       /** The effect with one field (or one part of one) changed. */
@@ -1034,24 +957,15 @@ export class Inspector {
         // `store.select` exists to prevent.
         timed: (key) => (timed(key) ? { readOnly: !anim!.inside, live: (set) => mine.push(() => set(anim!.at(key))) } : {}),
         clip: owner.clip,
-        effect: ei,
-        merge: (fields) => replace({ ...e, ...fields }, Object.keys(fields).join(", ")),
         anim,
         follow: (fn) => mine.push(fn),
         another: (fields) => void store.patch([{ op: "add", path: `${owner.path}/-`, value: { ...spec.add, ...fields } }], `add ${e.type}`),
-        preview: spec.live && owner.clip ? (key, v) => {
-          const { type: _, keyframes: __, ...grade } = withValue(key, v) as Effect & Grade;
-          // A keyed light previews as it is at the playhead, the field dragged as dragged;
-          // a moving mask where it is at the playhead.
-          if (anim?.animated) for (const p of anim.fields) if (p !== key) (grade as Record<string, unknown>)[p] = anim.at(p);
-          if (grade.mask?.keyframes?.length && anim) grade.mask = maskAt(grade.mask, anim.local);
-          previewGrade(owner.clip!, ei, grade);
-        } : undefined,
       };
       // The toggle is in the head, so a keyframed effect says so while folded too.
       if (anim) head.append(keyToggle(anim));
       head.append(copy, remove);
-      for (const p of spec.props ?? []) body.appendChild(propRow(p, ctx));
+      const unset = (p: PropSpec) => p.kind === "json" && !!p.optional && !(cur(p.key) as unknown[] | undefined)?.length;
+      for (const p of spec.props ?? []) if (!unset(p)) body.appendChild(propRow(p, ctx));
       if (anim?.animated) body.appendChild(keyRow(anim, id, (fn) => mine.push(fn)));
       if (mine.length) followers.push(() => { if (!closedEffects.has(id)) for (const f of mine) f(); });
       this.host.appendChild(box);
@@ -1159,8 +1073,6 @@ function maskControls(ctx: PropCtx): HTMLElement {
   const live = (f: (typeof MASK_KEYED)[number]) => ({
     readOnly: keyed && !a!.inside,
     live: keyed ? (set: (v: number) => void) => ctx.follow(() => set(now()[f] ?? 0)) : undefined,
-    // Dragged, the shape previews where it would be: at the playhead, with this field moved.
-    input: ctx.preview ? (v: unknown) => ctx.preview!("mask", { ...now(), keyframes: undefined, [f]: Number(v) }) : undefined,
   });
   const part = (f: "x" | "y" | "w" | "h", tag: string, axis: Axis, title: string) => (
     { key: `mask.${f}`, tag, axis, step: 1, suffix: "px", title, value: now()[f], commit: (v: number) => setShape({ [f]: v }), ...live(f) });
@@ -1198,75 +1110,6 @@ function maskControls(ctx: PropCtx): HTMLElement {
     wrap.appendChild(row("mask-keys", add, del, said));
   }
   return wrap;
-}
-
-/** What a match writes: the grade's white balance and exposure, the rest of it kept. */
-type Light = Pick<Grade, "temperature" | "tint" | "exposure">;
-
-/** A grade's match controls: make a region of this clip neutral, pick the reference, or
- *  match a region of this clip to it. Each is measured where the playhead is. */
-function matchControls(clip: string, effect: number, write: (light: Light) => void): HTMLElement {
-  const ref = store.state.colorReference;
-  const neutral = button("Neutral…", () => void matchColour(clip, { neutral: true }, "Something white or grey in life", write),
-    "Drag over something in this clip that is white or grey in life: its white balance is set to make it so");
-  const pick = button("Set reference…", () => void setReference(), "Drag over what the other shots should look like — a face, a wall — at the playhead. Kept until you set another");
-  const match = button("Match…", () => ref && void matchColour(clip, ref, "The same thing in this clip", write),
-    "Drag over the same thing in this clip: its white balance and exposure are set to look like the reference");
-  match.disabled = !ref;
-  // Held, not toggled: comparing is looking back and forth, and letting go is the way back.
-  const before = button("Before", () => {}, "Hold to see this clip without its grade, at the playhead", "grade-before");
-  let held = false;
-  const hold = (on: boolean) => () => {
-    if (on === held) return;
-    const found = store.findClip(clip);
-    if (on && !(found && covers(found.clip, store.state.playhead))) return toast("Put the playhead on this clip to compare it", "err");
-    held = on;
-    before.classList.toggle("on", on);
-    showBefore(clip, effect, on);
-  };
-  before.addEventListener("pointerdown", hold(true));
-  for (const end of ["pointerup", "pointerleave", "pointercancel"]) before.addEventListener(end, hold(false));
-  const said = ref ? `Reference: ${ref.region.w}×${ref.region.h} px at ${fmtTime(ref.t, store.fps)} in ${binName(ref.sequence)}` : "No reference yet";
-  const wrap = el("div", "match-controls");
-  wrap.append(row("match-row", before, neutral, pick, match));
-  // Several clips selected, and a reference: match them all at once, at its region.
-  const n = store.selectedClips.length;
-  if (ref && n > 1) wrap.append(row("match-row", button(`Match ${n} selected`, () => void matchSelectedToReference(),
-    "Match every selected clip to the reference, each measured at the reference's region: for shots framed alike")));
-  wrap.append(el("div", "match-note muted tiny", said));
-  return wrap;
-}
-
-/** Pick the reference region at the playhead of the open sequence. */
-async function setReference() {
-  const region = await pickRegion("The reference: what the other shots should look like");
-  if (!region) return;
-  store.set({ colorReference: { sequence: store.state.sequence, t: store.state.playhead, region } });
-  toast("Reference set: match other clips to it from their grade", "ok");
-}
-
-/** Measure `clip` at the playhead over a region the user picks, solve its grade's light to
- *  look like `reference`, and write it. A job that fails says so itself (the store toasts
- *  every job's end). */
-async function matchColour(clip: string, reference: ColorReference, what: string, write: (light: Light) => void) {
-  const found = store.findClip(clip);
-  if (!found || !covers(found.clip, store.state.playhead)) {
-    toast("Put the playhead on this clip: the match measures it there", "err");
-    return;
-  }
-  const t = store.state.playhead;
-  const region = await pickRegion(what);
-  if (!region) return;
-  try {
-    const m = await measureMatch(clip, t, region, reference);
-    if (!m) return;
-    const light: Light = { temperature: m.grade.temperature ?? 0, tint: m.grade.tint ?? 0, exposure: m.grade.exposure ?? 0 };
-    write(light);
-    const said = `temperature ${light.temperature}, tint ${light.tint}, exposure ${light.exposure}`;
-    toast(m.reached ? `Matched: ${said}` : `As near as the grade reaches: ${said}`, m.reached ? "ok" : "err");
-  } catch (e) {
-    toast((e as Error).message, "err");
-  }
 }
 
 function field(label: string, input: HTMLElement): HTMLDivElement {

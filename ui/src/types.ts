@@ -189,7 +189,7 @@ export const onePerClip = (e: Effect): boolean => e.type !== "mlt" && !maskOf(e)
 /** A colour grade's settings, every one neutral when absent. Mirrors `Grade` in `model.rs`,
  *  which says what each does; the compiler bakes them into one LUT. */
 export interface Grade {
-  log?: string; input_lut?: string; mask?: Mask; temperature?: number; tint?: number; exposure?: number;
+  input_lut?: string; mask?: Mask; temperature?: number; tint?: number; exposure?: number;
   lift?: Rgb; gamma?: Rgb; gain?: Rgb; contrast?: number;
   curve?: [number, number][]; saturation?: number; look?: string; look_amount?: number;
   blacks?: number; shadows?: number; highlights?: number; whites?: number; vibrance?: number;
@@ -198,13 +198,9 @@ export interface Grade {
   luma_sat?: [number, number][]; sat_sat?: [number, number][]; keyframes?: Keyframe[];
 }
 
-/** A rectangle of the picture in composition pixels, as `sample_frames` and
- *  `measure_color` take one. */
+/** A rectangle of the picture in composition pixels, as `sample_frames`
+ *  takes one. */
 export interface Region { x: number; y: number; w: number; h: number }
-
-/** What `measure_color` matches a clip's region to: neutral, a colour, or a region at a
- *  moment of the video as it shows now. */
-export type ColorReference = { neutral: true } | { color: string } | { t: number; region?: Region; sequence?: string };
 
 /** One number per channel, each 0 when absent. */
 export interface Rgb { r?: number; g?: number; b?: number }
@@ -260,9 +256,6 @@ export interface OverlayManifest {
   /** Offered in the bin's New menu under this label. */
   create?: string;
 }
-/** A font family a `font` var can name, from the project's `fonts/` or a library's. */
-/** A camera log a grade can name (`logs/<id>.json`, `/api/logs`). */
-export interface CameraLog { id: string; name: string }
 
 export interface FontFamily {
   name: string;

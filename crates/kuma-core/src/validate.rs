@@ -41,12 +41,10 @@ pub struct ValidationContext {
     /// If false, nothing on disk is read: media files, overlay folders and overlay vars go
     /// unchecked (the compiler). The daemon passes true.
     pub check_files: bool,
-    /// Where camera logs are found, the project's own `logs/` last (`camera::find`).
-    pub log_dirs: Vec<PathBuf>,
 }
 
 /// What a library holds, by folder: a folder with none of them is not one.
-pub const LIBRARY_KINDS: [&str; 5] = ["blueprints", "presets", "fonts", "design-systems", "logs"];
+pub const LIBRARY_KINDS: [&str; 4] = ["blueprints", "presets", "fonts", "design-systems"];
 
 /// Whether `dir` holds any of [`LIBRARY_KINDS`].
 pub fn is_library(dir: &std::path::Path) -> bool {
@@ -628,9 +626,6 @@ fn check_effect(issues: &mut Vec<Issue>, fps: Fps, ep: &str, e: &Effect, kind: &
 /// A grade's numbers: within the ranges its fields document, and a curve the compiler can
 /// draw. Its LUT files are checked where the project's root is known, with the clip.
 fn check_grade(issues: &mut Vec<Issue>, ep: &str, g: &Grade) {
-    if g.log.is_some() && g.input_lut.is_some() {
-        issues.push(Issue::error(format!("{ep}/log"), "a grade takes one input: a camera `log` or an `input_lut`, not both"));
-    }
     let scalars = [
         ("temperature", g.temperature, Grade::TEMPERATURE),
         ("tint", g.tint, Grade::TINT),
@@ -703,17 +698,6 @@ fn check_grade_luts(issues: &mut Vec<Issue>, ep: &str, g: &Grade, ctx: &Validati
         } else if ctx.check_files {
             if let Err(e) = crate::grade::Lut::cached(&ctx.root.join(path)) {
                 issues.push(Issue::error(fp, format!("LUT `{path}`: {e}")));
-            }
-        }
-    }
-    if let Some(id) = &g.log {
-        let fp = format!("{ep}/log");
-        if id.is_empty() || !id.chars().all(|c| c.is_ascii_alphanumeric() || "-_.".contains(c)) || id.starts_with('.') {
-            issues.push(Issue::error(fp, "a camera log is named by its file's id: letters, digits, `-`, `_` and `.`"));
-        } else if ctx.check_files {
-            // Its LUT, when it is one, read too: what the grade would apply.
-            if let Err(e) = crate::grade::Inputs::load(&Grade { input_lut: None, look: None, ..g.clone() }, &ctx.root, &ctx.log_dirs) {
-                issues.push(Issue::error(fp, e));
             }
         }
     }
@@ -1084,15 +1068,14 @@ mod tests {
             { "type": "grade", "curve": [[0.5, 0.5], [0.4, 0.6], [0.9, 1.2]] },
             { "type": "grade", "input_lut": "../elsewhere.cube", "look": "look.png" },
             { "type": "grade", "input_lut": "missing.cube", "look": "short.cube" },
-            { "type": "grade", "log": "s-log3-cine", "input_lut": "good.cube", "shadows": 0.5, "keyframes": [{ "t": 0, "exposure": 9 }, { "t": 0.5, "saturation": 1 }], "vibrance": -2, "curve_g": [[0.5, 1.5]],
+            { "type": "grade", "input_lut": "good.cube", "shadows": 0.5, "keyframes": [{ "t": 0, "exposure": 9 }, { "t": 0.5, "saturation": 1 }], "vibrance": -2, "curve_g": [[0.5, 1.5]],
               "hue_sat": [[0.2, 0.5], [1.0, 0.2]], "hue_hue": [[0.0, 1.0], [0.6, -0.4]], "sat_sat": [[0.0, 0.5], [1.0, -1.5]] }
         ]);
         let tracks: Vec<_> = (0..6).map(|i| json!({ "id": format!("v{i}"), "clips": [
             { "id": format!("c{i}"), "start": 0, "end": 1, "bin": "x", "effects": [grades[i].clone()] }
         ] })).collect();
         let p = project(json!({ "bin": { "x": { "source": { "path": "x.mp4" } } }, "tracks": tracks }));
-        let starter = PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/../../library/logs"));
-        let ctx = ValidationContext { root: dir.path().to_path_buf(), check_files: true, log_dirs: vec![starter] };
+        let ctx = ValidationContext { root: dir.path().to_path_buf(), check_files: true };
         let issues = validate(&p, &ctx);
         let on = |ti: usize| -> Vec<String> {
             let prefix = format!("{}/effects/0/", clip_path("main", ti, 0));
@@ -1105,7 +1088,7 @@ mod tests {
         assert!(on(3).iter().any(|m| m.starts_with("input_lut") && m.contains("inside the project")) && on(3).iter().any(|m| m.starts_with("look") && m.contains(".cube")), "{:?}", on(3));
         assert!(on(4).iter().any(|m| m.starts_with("input_lut") && m.contains("missing.cube")) && on(4).iter().any(|m| m.starts_with("look") && m.contains("needs 8 rows")), "{:?}", on(4));
         // The later steps: a hue curve wraps, so 1 is 0 again; the others reach 1.
-        assert_eq!(paths(5), ["keyframes/1/saturation", "log", "vibrance", "keyframes/0/exposure", "curve_g/0", "hue_sat/1", "sat_sat/1"], "{:?}", on(5));
+        assert_eq!(paths(5), ["keyframes/1/saturation", "vibrance", "keyframes/0/exposure", "curve_g/0", "hue_sat/1", "sat_sat/1"], "{:?}", on(5));
         // The compiler's check reads no files, so what is on disk cannot fail it.
         let unread = validate(&p, &ValidationContext { check_files: false, ..ctx });
         assert!(!unread.iter().any(|i| i.path.contains("/tracks/4/")), "{unread:?}");
@@ -1146,33 +1129,13 @@ mod tests {
         assert!(m.iter().any(|m| m.contains("duplicate `grade`")), "two over the whole picture still clash: {m:?}");
     }
 
-    /// A camera log is a file found by its id: one that is not there, or not an id, is said.
-    #[test]
-    fn a_camera_log_must_be_found() {
-        let dir = tempfile::tempdir().unwrap();
-        let starter = PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/../../library/logs"));
-        let p = project(json!({
-            "bin": { "x": { "source": { "color": "#000" } } },
-            "tracks": [{ "id": "v1", "clips": [
-                { "id": "a", "start": 0, "end": 1, "bin": "x", "effects": [{ "type": "grade", "log": "s-log3" }] },
-                { "id": "b", "start": 1, "end": 2, "bin": "x", "effects": [{ "type": "grade", "log": "d-log-m" }] },
-                { "id": "c", "start": 2, "end": 3, "bin": "x", "effects": [{ "type": "grade", "log": "../s-log3" }] }
-            ] }]
-        }));
-        let ctx = ValidationContext { root: dir.path().to_path_buf(), check_files: true, log_dirs: vec![starter, dir.path().join("logs")] };
-        let m: Vec<String> = validate(&p, &ctx).into_iter().filter(|i| i.severity == Severity::Error).map(|i| format!("{} {}", i.path, i.message)).collect();
-        assert_eq!(m.len(), 2, "{m:?}");
-        assert!(m[0].contains("/clips/1/effects/0/log") && m[0].contains("no camera log `d-log-m`"), "{m:?}");
-        assert!(m[1].contains("/clips/2/effects/0/log") && m[1].contains("named by its file's id"), "{m:?}");
-    }
-
     /// A picture file's entry takes a grade of its own — once, still, over the whole frame —
     /// and nothing else does.
     #[test]
     fn an_entry_takes_a_still_grade_of_its_own() {
         let p = project(json!({
             "bin": {
-                "x": { "source": { "path": "x.mp4" }, "effects": [{ "type": "grade", "log": "s-log3-cine" }] },
+                "x": { "source": { "path": "x.mp4" }, "effects": [{ "type": "grade", "exposure": 0.5 }] },
                 "y": { "source": { "path": "y.png", "kind": "image" }, "effects": [{ "type": "grade", "exposure": 9 }, { "type": "grade" }] },
                 "z": { "source": { "path": "z.wav", "kind": "audio" }, "effects": [{ "type": "grade" }] },
                 "w": { "source": { "path": "w.mp4" }, "effects": [{ "type": "blur", "radius": 2 }, { "type": "grade", "mask": { "x": 0, "y": 0, "w": 4, "h": 4 } }] },

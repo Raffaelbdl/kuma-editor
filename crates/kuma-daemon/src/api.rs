@@ -63,7 +63,6 @@ pub fn router(state: Arc<AppState>) -> Router {
         .route("/api/bin/{id}/source", get(media_source))
         .route("/api/bin/{id}/{file}", get(bin_asset))
         .route("/api/bin/reprobe", post(reprobe_media))
-        .route("/api/bin/unused", get(unused_entries))
         .route("/api/presets", get(presets))
         .route("/api/render", post(render))
         .route("/api/render/target", get(render_target))
@@ -922,12 +921,6 @@ struct Reprobe {
 async fn reprobe_media(State(st): S, Json(req): Json<Reprobe>) -> ApiResult {
     let v = blocking(move || crate::media::reprobe(&st, req.bins.as_deref(), req.base_revision, &req.origin)).await?.map_err(edit_or_bad_request)?;
     Ok(Json(json!(v)))
-}
-
-/// Entries no clip places, and entries placed only in sequences the master never reaches.
-/// Reads only.
-async fn unused_entries(State(st): S) -> Json<Value> {
-    Json(crate::media::unused(&read(&st.project)))
 }
 
 /// Speech to text on a media entry, as a job: whisper takes seconds to minutes, and runs one at

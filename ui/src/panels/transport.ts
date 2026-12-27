@@ -9,12 +9,12 @@ import { keysFor } from "../shortcuts";
 import { fmtTime, store } from "../store";
 import { orientation } from "../types";
 
-/** Play/pause, its icon following the store (swapped only when playing flips: the playhead
- *  ticks 25 times a second). The transport's, and den's rail's. Between the press and the
- *  first frame it pulses and its tooltip says what the preview is waiting on. */
-export function playButton(cls: string): HTMLButtonElement {
+export function mountTransport(host: HTMLElement): void {
+  // Its icon follows the store, swapped only when playing flips: the playhead ticks 25 times
+  // a second. Between the press and the first frame it pulses, and its tooltip says what the
+  // preview is waiting on.
   const title = `Play/pause (${keysFor(Cmd.togglePlay)})`;
-  const play = button(icon("play"), () => run(Cmd.togglePlay), title, cls);
+  const play = button(icon("play"), () => run(Cmd.togglePlay), title, "icon");
   store.select((s) => [s.playing], (s) => {
     play.dataset.playing = String(s.playing);
     play.replaceChildren(icon(s.playing ? "pause" : "play"));
@@ -23,11 +23,6 @@ export function playButton(cls: string): HTMLButtonElement {
     play.dataset.starting = String(!!s.starting);
     play.title = s.starting ? `Starting: ${s.starting} — ${title}` : title;
   });
-  return play;
-}
-
-export function mountTransport(host: HTMLElement): void {
-  const play = playButton("icon");
   const time = el("span", "time");
   const now = el("span", "now");
   const dur = el("span", "dur");

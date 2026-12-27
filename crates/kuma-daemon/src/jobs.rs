@@ -78,11 +78,6 @@ impl AskedBy {
         let (tool, client) = call.map(|c| (c.tool, c.client)).unzip();
         Some(AskedBy { author: crate::history::author(&origin).to_string(), origin, tool, client })
     }
-
-    pub fn is_agent(&self) -> bool {
-        self.author == "agent"
-    }
-
 }
 
 /// The tool call that asked for a job, as `kuma mcp` stamps a job's request (`call`).

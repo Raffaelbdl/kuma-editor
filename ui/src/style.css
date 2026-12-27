@@ -42,7 +42,7 @@ textarea { font-family: var(--mono); font-size: 12px; min-height: 80px; resize: 
 /* A section label: the pixel face, small and lower case, as every label in the design is. */
 h3 { margin: 14px 0 6px; font: 400 10px/1.3 var(--label); text-transform: lowercase; color: var(--fg-2); }
 
-/* ---- the window, in power mode ----------------------------------------------------
+/* ---- the window --------------------------------------------------------------------
    Top to bottom: the top bar, the rail beside the dock (the panels round the frame), the
    status line. */
 /* The heights are `chrome.css`'s; the title bar is the desktop shell's (below). */

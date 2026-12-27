@@ -18,9 +18,6 @@ The daemon serves `ui/dist`, not `ui/src`: a test of a source change without a r
 tests the old code. The UI suite takes the `kuma` built last, release or debug, and fails
 rather than run one older than its sources; `KUMA_BIN` (an absolute path) names another.
 
-The grade preview draws with WebGL2, which a headless Chrome has only with
-`--use-angle=swiftshader --enable-unsafe-swiftshader` and without `--disable-gpu`.
-
 ## 2. A daemon on a throwaway project
 
 Copy a project into a scratch directory — never point a test at a project you care

@@ -89,7 +89,7 @@ export class Timeline {
     host.appendChild(this.root);
     // Only the project, the open sequence and the zoom rebuild the DOM; selection and
     // playhead are cheap updates.
-    // Not while it is out of sight (den, another tab): it is thousands of elements.
+    // Not while it is out of sight (behind another tab): it is thousands of elements.
     const render = panels.lazily("timeline", () => this.render());
     store.select((s) => [s.project, s.sequence, s.zoom], render.run);
     store.select((s) => [s.selection], () => {

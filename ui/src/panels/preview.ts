@@ -389,8 +389,7 @@ export class Preview {
     const p = store.state.project;
     if (!p) return;
     this.fitted = `${p.width}x${p.height}`;
-    // Den shows the frame full-bleed; power leaves it a margin inside the viewer.
-    const pad = document.getElementById("app")?.classList.contains("den") ? 0 : 56;
+    const pad = 56; // the frame's margin inside the viewer
     const hw = this.hostSize.w - pad, hh = this.hostSize.h - pad;
     // Hidden behind another tab: there is nothing to fit into, and sizing the stage to
     // zero would only have to be undone. The observer fires again when it comes back.

@@ -3135,8 +3135,7 @@ with it.
     document in that form. A "generated" marker on entries was **rejected**: a person's edits
     land on generated entries, so provenance cannot say what to keep; the merge a script
     needs is three-way against its own last output, which needs no model change.
-29. **Nothing listed unused entries** — **built**: `unused_entries` (MCP), `GET
-    /api/bin/unused`, `kuma unused`: entries no clip places, and entries placed only in
+29. **Nothing listed unused entries** — **built**: `kuma unused`: entries no clip places, and entries placed only in
     sequences the master never reaches. Folders, the master and parents are never listed.
 30. **Samples were full size by default** — **changed** in the MCP tool: several untiled
     frames are 480 px each, like a sheet's; one frame stays 960. Tiling by default was turned
@@ -3701,15 +3700,15 @@ Neither cause was in the test, and neither was threads meeting in a filter.
 
 ## The December 2026 trim
 
-The editor had grown to about 57 000 tracked lines of source and tests. The question was what
+The editor had grown to about 55 700 tracked lines of source and tests. The question was what
 a person and an agent use, and what an agent can do from its own shell. The evidence was every
-session's tool calls (about 1 500 outside work on kuma itself), the 27 project files on disk, the
+session's tool calls (about 1 400 outside work on kuma itself), the 27 project files on disk, the
 editor's stored view state, and what the user asked for in words.
 
 **Removed**, each with nothing on record that used it:
 
 - **The colour lab**: `measure_color`, its match, the scopes, the live WebGL preview of a grade, and
-  the drawn curve and wheels. No call, and no scope was ever opened. An agent crops a sampled frame
+  the drawn curve and wheels. No call, though two sessions loaded the tool, and no scope was ever opened. An agent crops a sampled frame
   and averages it, then changes `temperature`, `tint` and `exposure`. Grades themselves stay: 236 are
   in real projects.
 - **Camera logs** (`grade.log`, `logs/<id>.json`). None of the 27 projects sets one. `input_lut` takes

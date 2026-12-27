@@ -1,4 +1,4 @@
-// Power's dock, in a real browser with real pointer input: panels dragged by their tabs
+// The dock, in a real browser with real pointer input: panels dragged by their tabs
 // into another group, beside one, beside the frame; a seam dragged; a panel closed and
 // called back by its letter; and the arrangement kept across a reload.
 //

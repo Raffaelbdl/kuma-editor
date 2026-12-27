@@ -25,7 +25,7 @@ export type Target = { node: string; zone: Zone } | { root: Exclude<Zone, "cente
 /** The panels that live in each place, as their specs say (`PanelSpec.dock`). */
 export type Homes = Record<"side" | "right" | "bottom", string[]>;
 
-/** Power's layout as it was when the dock had fixed slots: the side panels as one group of
+/** The layout the dock starts from: the side panels as one group of
  *  tabs, the frame, the right's panels, and the bottom's across the bottom. */
 export function defaultTree(homes: Homes): Node {
   const group = (id: string, tabs: string[], size: number): Group => ({ id, kind: "group", tabs, active: tabs[0] ?? "", size });

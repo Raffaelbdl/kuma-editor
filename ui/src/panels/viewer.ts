@@ -74,7 +74,7 @@ export class Viewer {
     this.foot.append(this.play, this.clock, this.scrub);
 
     this.waveBox.append(this.wave, this.cursor);
-    // Pressing on the sound is scrubbing it, as on den's bar.
+    // Pressing on the sound is scrubbing it.
     this.waveBox.addEventListener("pointerdown", (e) => {
       if (e.button !== 0) return;
       const box = this.waveBox.getBoundingClientRect();

@@ -517,7 +517,7 @@ export class Inspector {
     // selected clip decides what the panel can edit at all — a keyed value has no "now" to
     // write to from outside it — and that flips rarely. The values themselves follow the
     // playhead without a re-render; see `renderEffects`.
-    // Rebuilt while it is on screen; in den, unsummoned, it waits to be.
+    // Rebuilt while it is on screen; closed or behind a tab, it waits to be.
     store.select((s) => [s.project, s.selection, s.manifests, s.fonts, s.blueprints, s.sequence, playheadInClip(), s.previewStamp], panels.lazily("inspector", () => this.render()).run);
   }
 
@@ -726,8 +726,8 @@ export class Inspector {
 
     this.host.appendChild(field("Name", textInput(item.name, (v) => store.patch([{ op: "replace", path: `${bp}/name`, value: v }], `name ${id}`))));
     this.renderSource(p, id, item, bp);
-    // What the source is, set once for every clip that places it: the footage's camera log
-    // and the grade that makes it match the rest; the recording's chain, where the entry's
+    // What the source is, set once for every clip that places it: the grade
+    // that makes the footage match the rest; the recording's chain, where the entry's
     // Volume acts at its `volume` effect, else first, and Normalize sets it.
     const picture = entryTakes(item, "grade");
     const audible = sounds(item);

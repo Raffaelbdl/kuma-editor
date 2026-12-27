@@ -1,4 +1,4 @@
-// The job queue's cache line: its size, and a button that prunes it and says what it freed.
+// The queue panel's cache line: its size, and a button that prunes it and says what it freed.
 
 import { strict as assert } from "node:assert";
 import { after, before, describe, it } from "node:test";
@@ -39,13 +39,11 @@ describe("pruning the cache from the editor", { skip: why ? `skipping: ${why}` :
 
   it("shows the cache's size in the job queue and prunes it", async () => {
     await page.eval(`document.querySelector("#topbar .queue-btn").click()`);
-    await page.until(`!!document.querySelector('.q-cache')`);
-    await page.eval(`document.querySelector('.q-cache').click()`);
     const note = await page.until(`document.querySelector(".cache-size")?.textContent || ""`);
     assert.match(note, /^Cache 2\.5 MB · 1 bake, 0 frames$/);
 
-    await page.eval(`[...document.querySelectorAll(".queue-pane button")].find(b => b.textContent === "Prune cache").click()`);
-    await page.until(`[...document.querySelectorAll(".job .job-title")].some(t => t.textContent.endsWith("· prune"))`);
+    await page.eval(`[...document.querySelectorAll(".queue-panel button")].find(b => b.textContent === "prune cache").click()`);
+    await page.until(`[...document.querySelectorAll(".q-job .q-title")].some(t => t.textContent.endsWith("· prune"))`);
     await page.until(`document.querySelector(".cache-size").textContent.startsWith("Cache 0 B")`);
     assert.ok(await page.eval(`[...document.querySelectorAll(".toast")].some(t => t.textContent === "Freed 2.5 MB")`));
     assert.equal(fs.readdirSync(path.join(tmp, ".kuma/bakes")).length, 0);

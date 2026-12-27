@@ -1,5 +1,4 @@
-// Render and Queue are two buttons onto one dialog's two tabs, and the queue says what each job
-// works on, whoever started it.
+// Render opens the dialog and Queue the panel, which says what each job works on, whoever started it.
 
 import { strict as assert } from "node:assert";
 import { after, before, describe, it } from "node:test";
@@ -42,15 +41,13 @@ describe("the render and queue buttons", { skip: why ? `skipping: ${why}` : fals
     await page.until(`document.querySelector('.dock-group .panel[data-panel="queue"]:not([hidden])') && document.querySelector('#rail .rail-key.on')?.dataset.panel === "queue"`);
     await page.eval(`${button("render")}.click(); true`);
     await page.until(`${HEADING} === "Render"`);
-    await page.eval(`[...document.querySelectorAll("dialog.modal.render button.tab")].find(b => b.textContent === "Job queue").click()`);
-    await page.until(`${HEADING} === "Job queue"`);
-    await page.eval(`document.querySelector("dialog.modal.render .queue-pane .modal-actions button:last-child").click()`);
+    await page.eval(`document.querySelector("dialog.modal.render .modal-actions button").click()`);
     await page.until(`!document.querySelector("dialog.modal.render")`);
   });
 
   it("lists a job started outside the editor, saying what it works on", async () => {
     await page.eval(`${button("queue")}.click(); true`);
     const { job } = await page.eval(`fetch("/api/sample/job", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ t0: 0, times: [0.5] }) }).then(r => r.json())`);
-    await page.until(`[...document.querySelectorAll('.q-job[data-id="${job}"] .q-title')].some(t => t.textContent === "sample · Main")`);
+    await page.until(`[...document.querySelectorAll('.q-job[data-id="${job}"] .q-title')].some(t => t.textContent === "#${job} · sample · Main")`);
   });
 });

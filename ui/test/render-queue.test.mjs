@@ -25,10 +25,16 @@ const why = missing() ?? (spawnSync("melt", ["-version"]).status === 0 ? null : 
 describe("the render queue", { skip: why ? `skipping: ${why}` : false }, () => {
   let tmp, daemon, page;
   const dialog = `document.querySelector("dialog.modal.render")`;
-  const row = (id) => `${dialog}.querySelector('.job[data-id="${id}"]')`;
-  const status = (id) => `(${row(id)}?.className ?? "").replace("job ", "")`;
-  const cancel = (id) => `[...${row(id)}.querySelectorAll("button")].find(b => b.textContent === "Cancel").click()`;
-  const JOB_IDS = `[...${dialog}.querySelectorAll(".job")].map(j => Number(j.dataset.id))`;
+  const panel = `document.querySelector('.panel[data-panel="queue"]:not([hidden]) .queue-panel')`;
+  const row = (id) => `${panel}.querySelector('.q-job[data-id="${id}"]')`;
+  const status = (id) => `(${row(id)}?.className ?? "").replace("q-job ", "")`;
+  const cancel = (id) => `[...${row(id)}.querySelectorAll("button")].find(b => b.textContent === "cancel").click()`;
+  const JOB_IDS = `[...${panel}?.querySelectorAll(".q-job") ?? []].map(j => Number(j.dataset.id))`;
+  const openDialog = async (preset) => {
+    await page.eval(`document.querySelector("#topbar button.primary").click()`);
+    await page.until(`${dialog}?.querySelector(".render-pane select:not([title]) option[value=draft]")`);
+    if (preset) await page.eval(`(() => { const p = ${dialog}.querySelector(".render-pane select:not([title])"); p.value = "${preset}"; p.dispatchEvent(new Event("change")); })()`);
+  };
 
   before(async () => {
     tmp = fs.mkdtempSync(path.join(os.tmpdir(), "kuma-queue-"));
@@ -47,15 +53,14 @@ describe("the render queue", { skip: why ? `skipping: ${why}` : false }, () => {
   });
 
   it("runs one render at a time, and cancels the running one and the queued one", async () => {
-    await page.eval(`document.querySelector("#topbar button.primary").click()`);
-    await page.until(`${dialog}?.querySelector(".render-pane select:not([title]) option[value=draft]")`);
-    await page.eval(`(() => { const p = ${dialog}.querySelector(".render-pane select:not([title])"); p.value = "draft"; p.dispatchEvent(new Event("change")); })()`);
+    await openDialog("draft");
     const go = `${dialog}.querySelector(".render-pane button.primary").click()`;
-    const toRender = `[...${dialog}.querySelectorAll("button.tab")].find(b => b.textContent === "Render").click()`;
 
     await page.eval(go);
     await page.until(`${JOB_IDS}.length === 1`);
-    await page.eval(`${toRender}; ${dialog}.querySelector(".render-pane input").value = "renders/second.mp4"`);
+    assert.equal(await page.eval(`!!${dialog}`), false, "asked for, the render is followed in the queue");
+    await openDialog();
+    await page.eval(`${dialog}.querySelector(".render-pane input").value = "renders/second.mp4"`);
     await page.eval(go);
     await page.until(`${JOB_IDS}.length === 2`);
     const [second, first] = await page.eval(JOB_IDS);
@@ -74,17 +79,13 @@ describe("the render queue", { skip: why ? `skipping: ${why}` : false }, () => {
     assert.deepEqual(fs.readdirSync(path.join(tmp, "renders")).filter((f) => f.endsWith(".mp4")), []);
     const jobs = await page.eval(`fetch("/api/jobs?kind=render").then(r => r.json()).then(j => j.jobs.map(x => [x.id, x.state]))`);
     assert.deepEqual(jobs, [[first, "cancelled"], [second, "cancelled"]]);
-    assert.equal(await page.eval(`${row(second)}.querySelector(".job-path").textContent`), "renders/second.mp4");
-    await page.eval(`${dialog}.querySelector(".queue-pane .modal-actions button:last-child").click()`);
-    await page.until(`!${dialog}`);
+    assert.equal(await page.eval(`${row(second)}.querySelector(".q-state").textContent`), "cancelled · renders/second.mp4");
   });
 
   it("warns before rendering over a file that is already there", async () => {
     fs.writeFileSync(path.join(tmp, "renders/queue-draft.mp4"), "");
     const before = (await page.eval(`fetch("/api/jobs?kind=render").then(r => r.json()).then(j => j.jobs.length)`));
-    await page.eval(`document.querySelector("#topbar button.primary").click()`);
-    await page.until(`${dialog}?.querySelector(".render-pane select:not([title]) option[value=draft]")`);
-    await page.eval(`(() => { const p = ${dialog}.querySelector(".render-pane select:not([title])"); p.value = "draft"; p.dispatchEvent(new Event("change")); })()`);
+    await openDialog("draft");
     const warning = `${dialog}.querySelector(".render-warning")`;
     await page.until(`!${warning}.hidden`);
     assert.equal(await page.eval(`${warning}.textContent`), "queue-draft.mp4 already exists. Rendering replaces it.");
@@ -108,24 +109,21 @@ describe("the render queue", { skip: why ? `skipping: ${why}` : false }, () => {
     await page.eval(`location.reload()`);
     await page.until(`document.querySelector("#topbar .status").textContent !== ""`);
     await page.eval(`document.querySelector("#topbar .queue-btn").click()`);
-    await page.until(`!!document.querySelector('.q-cache')`);
-    await page.eval(`document.querySelector('.q-cache').click()`);
-    await page.until(`${dialog} && ${JOB_IDS}.length === 2 && ${dialog}.querySelector(".queue-pane").hidden === false`);
+    await page.until(`${panel} && ${JOB_IDS}.length === 2`);
   });
 
   it("clears finished jobs, from the daemon as well as the list", async () => {
-    const clear = `[...${dialog}.querySelectorAll(".queue-pane button")].find(b => b.textContent === "Clear finished")`;
+    const clear = `${panel}.querySelector(".q-done")`;
     assert.equal(await page.eval(`${clear}.disabled`), false);
     await page.eval(`${clear}.click()`);
-    await page.until(`${dialog}.querySelector(".job-list").textContent === "No jobs yet."`);
+    await page.until(`${panel}.querySelector(".q-list").textContent.startsWith("No jobs yet.")`);
     assert.equal(await page.eval(`${clear}.disabled`), true);
     assert.equal(await page.eval(`document.querySelector("#topbar .status").textContent`), "");
     assert.deepEqual(await page.eval(`fetch("/api/jobs").then(r => r.json()).then(j => j.jobs)`), []);
   });
 
   it("asks for the threads, quality and speed chosen under Advanced, and only what the preset has", async () => {
-    await page.eval(`document.querySelector("#topbar button.primary").click()`);
-    await page.until(`${dialog}?.querySelector(".render-pane select:not([title]) option[value=draft]") && !${dialog}.querySelector(".render-pane").hidden`);
+    await openDialog();
     const adv = `${dialog}.querySelector(".render-advanced")`;
     const field = (label) => `[...${adv}.querySelectorAll(".field")].find(f => f.querySelector("label").textContent === "${label}")`;
     const pick = (preset) => `(() => { const p = ${dialog}.querySelector(".render-pane select:not([title])"); p.value = "${preset}"; p.dispatchEvent(new Event("change")); })()`;
@@ -157,7 +155,7 @@ describe("the render queue", { skip: why ? `skipping: ${why}` : false }, () => {
 
     const params = await page.eval(`fetch("/api/jobs?kind=render").then(r => r.json()).then(j => j.jobs[0].params)`);
     assert.deepEqual([params.threads, params.quality, params.speed], [2, 30, "veryfast"]);
-    assert.match(await page.eval(`${row(id)}.querySelector(".job-title").textContent`), /draft \(CRF 30 · veryfast · 2 threads\)$/);
+    assert.match(await page.eval(`${row(id)}.querySelector(".q-title").textContent`), /draft \(CRF 30 · veryfast · 2 threads\)$/);
     await page.until(`${status(id)} === "running" || ${status(id)} === "done"`, 60_000);
     if (await page.eval(`${status(id)} === "running"`)) {
       await page.eval(cancel(id));

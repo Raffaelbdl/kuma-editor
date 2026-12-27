@@ -103,15 +103,15 @@ describe("the open sequence", { skip: why ? `skipping: ${why}` : false }, () => 
 
     await page.eval(`${go}.click()`);
     assert.deepEqual(await page.until(`window.__rendered`), { preset: "youtube-1080p", sequence: "main", origin: "ui: render" }, "the master, named: the person picked it");
-    await page.until(`${dialog}.querySelector(".queue-pane").hidden === false`);
+    await page.until(`!${dialog} && document.querySelector('.panel[data-panel="queue"]:not([hidden])')`);
 
-    await page.eval(`[...${dialog}.querySelectorAll("button.tab")].find(b => b.textContent === "Render").click()`);
+    await page.eval(`${renderBtn}.click()`);
+    await page.until(`${dialog}?.querySelector(".render-pane select:not([title]) option")`);
     await page.eval(pick("intro"));
     await page.until(`${dialog}.querySelector(".render-pane input").placeholder === "renders/tabs-intro-youtube-1080p.mp4"`);
     await page.eval(`window.__rendered = null; ${go}.click()`);
     assert.deepEqual(await page.until(`window.__rendered`), { preset: "youtube-1080p", sequence: "intro", origin: "ui: render" });
 
-    await page.eval(`${dialog}.querySelector(".queue-pane .modal-actions button:last-child").click()`);
     await page.until(`!${dialog}`);
     await page.eval(`window.fetch = window.__realFetch`);
     await page.eval(clickTab("Main"));

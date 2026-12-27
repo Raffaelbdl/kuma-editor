@@ -17,7 +17,9 @@ pub fn new_overlay(dir: &Path, id: &str, name: &str, description: &str) -> Resul
         std::fs::write(out.join(file), body).map_err(|e| format!("{file}: {e}"))
     };
     write(kuma_core::manifest::MANIFEST, manifest(name, description))?;
-    write("index.html", INDEX.replace("{{NAME}}", &escape(name)))?;
+    // `<` escaped too, so no name can close the script it sits in.
+    let literal = serde_json::json!(name).to_string().replace('<', "\\u003c");
+    write("index.html", INDEX.replace("{{NAME}}", &escape(name)).replace("{{NAME_JS}}", &literal))?;
     Ok(out)
 }
 
@@ -82,7 +84,7 @@ const INDEX: &str = r##"<!doctype html>
       // The defaults are repeated from overlay.json so the page also works opened on its
       // own; kuma overrides them with the entry's vars.
       const { vars, duration, text, timeline } = kumaTemplate({
-        label: "{{NAME}}", accent: "#ff4f00", at: { x: 0.5, y: 0.8 }, size: 1,
+        label: {{NAME_JS}}, accent: "#ff4f00", at: { x: 0.5, y: 0.8 }, size: 1,
       });
       text("card", vars.label);
 

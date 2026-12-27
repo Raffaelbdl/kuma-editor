@@ -5,45 +5,41 @@ import { strict as assert } from "node:assert";
 import { spawnSync } from "node:child_process";
 import { after, before, describe, it } from "node:test";
 import fs from "node:fs";
-import os from "node:os";
 import path from "node:path";
 
-import { driver, missing, startDaemon } from "./harness.mjs";
+import { missing, openProject } from "./harness.mjs";
 
 const why = missing() ?? (spawnSync("ffmpeg", ["-version"]).status === 0 ? null : "no ffmpeg");
 
 describe("the transcribe dialog", { skip: why ? `skipping: ${why}` : false }, () => {
-  let tmp, daemon, page;
+  let page, close;
   const LABELS = `[...document.querySelectorAll("dialog.modal label")].map(l => l.textContent)`;
   const field = (label) => `[...document.querySelectorAll("dialog.modal label")].find(l => l.textContent === ${JSON.stringify(label)}).parentElement.querySelector("input, select")`;
 
   before(async () => {
-    tmp = fs.mkdtempSync(path.join(os.tmpdir(), "kuma-transcribe-"));
-    const r = spawnSync("ffmpeg", ["-v", "error", "-y", "-f", "lavfi", "-i", "sine=duration=1", path.join(tmp, "talk.wav")]);
-    assert.equal(r.status, 0, String(r.stderr));
-    const models = path.join(tmp, "data/kuma/models");
-    fs.mkdirSync(models, { recursive: true });
-    for (const m of ["ggml-base.bin", "ggml-large-v3.bin"]) fs.writeFileSync(path.join(models, m), "");
-    const projectFile = path.join(tmp, "t.kuma.json");
-    fs.writeFileSync(projectFile, JSON.stringify({
+    ({ page, close } = await openProject({
       version: 8, name: "t", master: "main", fps: { num: 30, den: 1 }, width: 1920, height: 1080, sample_rate: 48000,
       bin: {
         talk: { name: "Talk", source: { path: "talk.wav", kind: "audio" }, meta: { duration: 1, has_audio: true } },
         main: { name: "Main", source: { markers: [], tracks: [] } },
       },
+    }, {
+      files: (dir) => {
+        const r = spawnSync("ffmpeg", ["-v", "error", "-y", "-f", "lavfi", "-i", "sine=duration=1", path.join(dir, "talk.wav")]);
+        assert.equal(r.status, 0, String(r.stderr));
+        const models = path.join(dir, "data/kuma/models");
+        fs.mkdirSync(models, { recursive: true });
+        for (const m of ["ggml-base.bin", "ggml-large-v3.bin"]) fs.writeFileSync(path.join(models, m), "");
+        process.env.XDG_DATA_HOME = path.join(dir, "data");
+      },
     }));
-    process.env.XDG_DATA_HOME = path.join(tmp, "data");
-    daemon = await startDaemon(projectFile);
-    page = await driver(daemon.url);
     await page.eval(`(() => { const f = window.fetch; window.sent = []; window.fetch = (u, init) => { if (String(u).includes("/api/transcribe")) window.sent.push(JSON.parse(init.body)); return f(u, init); }; return true; })()`);
     await page.until(`!!document.querySelector('.bin-row[title="Talk"]')`);
   });
 
   after(() => {
-    page?.close();
-    daemon?.proc.kill("SIGTERM");
+    close?.();
     delete process.env.XDG_DATA_HOME;
-    if (tmp) fs.rmSync(tmp, { recursive: true, force: true });
   });
 
   it("asks for the model, snapping and the split, and sends them", async () => {

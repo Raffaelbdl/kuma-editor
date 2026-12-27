@@ -241,7 +241,7 @@ export class Viewer {
     this.wave.style.width = `${w}px`;
     this.wave.style.height = `${h}px`;
     // The whole file across the box: a placement from its start, at the zoom that fits it.
-    drawWave(this.wave, e.id, e.source.path, { in: 0, speed: 1 }, w / len, w, h, color);
+    drawWave(this.wave, e.id, e.source.path, { from: 0, rate: 1 }, w / len, w, h, color);
   }
 
   togglePlay() {

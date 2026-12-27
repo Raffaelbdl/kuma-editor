@@ -2,50 +2,36 @@
 
 import { strict as assert } from "node:assert";
 import { after, before, describe, it } from "node:test";
-import fs from "node:fs";
-import os from "node:os";
-import path from "node:path";
 
-import { driver, FAKE_ENGINE, missing, startDaemon } from "./harness.mjs";
+import { FAKE_ENGINE, clip, missing, openProject, track } from "./harness.mjs";
 
-const track = (id, clips = []) => ({ id, kind: "video", name: id, muted: false, hidden: false, transitions: [], clips });
-const clip = (id, start, end) => ({ id, start, end, bin: "red", in: 0, speed: 1, volume: 1, muted: false, effects: [], label: "" });
-const PROJECT = JSON.stringify({
+const PROJECT = {
   version: 1, name: "playback", master: "main",
   fps: { num: 30, den: 1 }, width: 320, height: 180, sample_rate: 48000,
   bin: {
     red: { name: "Red", source: { color: "#ff0000" } },
-    main: { name: "Main", source: { markers: [], tracks: [track("v1", [clip("a", 0, 20)])] } },
-    intro: { name: "Intro", source: { markers: [], tracks: [track("v2", [clip("b", 0, 5)])] } },
+    main: { name: "Main", source: { markers: [], tracks: [track("v1", "video", "v1", [clip("a", "red", 0, 20)])] } },
+    intro: { name: "Intro", source: { markers: [], tracks: [track("v2", "video", "v2", [clip("b", "red", 0, 5)])] } },
   },
-});
-
+};
 
 const why = missing();
 
 describe("playback", { skip: why ? `skipping: ${why}` : false }, () => {
-  let tmp, daemon, page;
+  let page, close;
   const SENT = `window.__engine.filter(m => m === "play" || m === "pause").join(" ")`;
   const PLAYING = `document.querySelector("#transport button.icon[data-playing]")?.dataset.playing`;
   const key = (k, code) => page.eval(`(window.dispatchEvent(new KeyboardEvent("keydown", { key: ${JSON.stringify(k)}, code: ${JSON.stringify(code ?? k)}, bubbles: true })), true)`);
 
   before(async () => {
-    tmp = fs.mkdtempSync(path.join(os.tmpdir(), "kuma-playback-"));
-    const projectFile = path.join(tmp, "playback.kuma.json");
-    fs.writeFileSync(projectFile, PROJECT);
-    daemon = await startDaemon(projectFile);
-    page = await driver(daemon.url);
+    ({ page, close } = await openProject(PROJECT));
     await page.onNewDocument(FAKE_ENGINE);
     await page.eval(`(location.reload(), true)`);
     await page.until(`!!window.__engine && document.querySelectorAll("#library .bin-row").length === 3`);
     await page.until(`document.querySelector(".stage .badge").textContent.startsWith("engine")`);
   });
 
-  after(() => {
-    page?.close();
-    daemon?.proc.kill("SIGTERM");
-    if (tmp) fs.rmSync(tmp, { recursive: true, force: true });
-  });
+  after(() => close?.());
 
   it("plays and pauses on Space", async () => {
     await key(" ", "Space");

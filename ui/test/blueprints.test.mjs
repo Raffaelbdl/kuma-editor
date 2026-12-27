@@ -4,14 +4,11 @@
 import { strict as assert } from "node:assert";
 import { after, before, describe, it } from "node:test";
 import fs from "node:fs";
-import os from "node:os";
 import path from "node:path";
 
-import { driver, missing, startDaemon } from "./harness.mjs";
+import { missing, openProject, track } from "./harness.mjs";
 
-const track = (id, kind, clips = []) => ({ id, kind, name: kind, muted: false, hidden: false, transitions: [], clips });
-
-const PROJECT = JSON.stringify({
+const PROJECT = {
   version: 7, name: "blueprints", master: "main",
   fps: { num: 30, den: 1 }, width: 1920, height: 1080, sample_rate: 48000,
   bin: {
@@ -19,7 +16,7 @@ const PROJECT = JSON.stringify({
     twin: { name: "Twin", source: { overlay: "overlays/probe", vars: {} } },
     main: { name: "Main", source: { markers: [], tracks: [track("mo1", "overlay")] } },
   },
-}, null, 2);
+};
 
 const MARKUP = `<!doctype html><html><head></head><body>
   <div id="root" data-composition-id="main" data-duration="4" data-width="1920" data-height="1080" data-no-timeline></div>
@@ -28,7 +25,7 @@ const MARKUP = `<!doctype html><html><head></head><body>
 const why = missing();
 
 describe("blueprints and overlays", { skip: why ? `skipping: ${why}` : false }, () => {
-  let tmp, daemon, page;
+  let tmp, page, close;
 
   const PROJECT_NOW = `fetch("/api/project").then(r => r.json())`;
   const buttonNamed = (scope, text) => `[...document.querySelectorAll(${JSON.stringify(scope)} + " button")].find(b => b.textContent === ${JSON.stringify(text)})`;
@@ -40,22 +37,17 @@ describe("blueprints and overlays", { skip: why ? `skipping: ${why}` : false }, 
   };
 
   before(async () => {
-    tmp = fs.mkdtempSync(path.join(os.tmpdir(), "kuma-blueprints-"));
-    folder(path.join(tmp, "overlays/probe"), "Probe");
-    folder(path.join(tmp, "library/blueprints/card"), "Card");
-    const projectFile = path.join(tmp, "blueprints.kuma.json");
-    fs.writeFileSync(projectFile, PROJECT);
-
-    daemon = await startDaemon(projectFile, path.join(tmp, "library"));
-    page = await driver(daemon.url);
+    ({ tmp, page, close } = await openProject(PROJECT, {
+      files: (dir) => {
+        folder(path.join(dir, "overlays/probe"), "Probe");
+        folder(path.join(dir, "library/blueprints/card"), "Card");
+      },
+      library: "library",
+    }));
     await page.until(`document.querySelectorAll("#timeline .tl-track").length === 1`);
   });
 
-  after(() => {
-    page?.close();
-    daemon?.proc.kill("SIGTERM");
-    if (tmp) fs.rmSync(tmp, { recursive: true, force: true });
-  });
+  after(() => close?.());
 
   it("lists the library's blueprints, and none of the project's overlays", async () => {
     await page.eval(`document.querySelector('#rail .rail-key[data-panel="blueprints"]').click()`);

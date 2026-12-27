@@ -3,15 +3,11 @@
 import { strict as assert } from "node:assert";
 import { after, before, describe, it } from "node:test";
 import fs from "node:fs";
-import os from "node:os";
 import path from "node:path";
 
-import { driver, missing, startDaemon } from "./harness.mjs";
+import { clip, missing, openProject, track } from "./harness.mjs";
 
-const track = (id, kind, name, clips = []) => ({ id, kind, name, muted: false, hidden: false, transitions: [], clips });
-const clip = (id, bin, start, end) => ({ id, start, end, bin, in: 0, speed: 1, volume: 1, muted: false, effects: [], label: "" });
-
-const PROJECT = JSON.stringify({
+const PROJECT = {
   version: 1, name: "clipboard", master: "main",
   fps: { num: 30, den: 1 }, width: 1920, height: 1080, sample_rate: 48000,
   bin: {
@@ -27,7 +23,7 @@ const PROJECT = JSON.stringify({
       track("io1", "overlay", "Overlays", [clip("i1", "probe", 0, 4)]),
     ] } },
   },
-}, null, 2);
+};
 
 const TEMPLATE = `<!doctype html><html><head></head><body>
   <div id="root" data-composition-id="probe" data-duration="4" data-width="1920" data-height="1080" data-no-timeline></div>
@@ -36,7 +32,7 @@ const TEMPLATE = `<!doctype html><html><head></head><body>
 const why = missing();
 
 describe("the timeline clipboard", { skip: why ? `skipping: ${why}` : false }, () => {
-  let tmp, daemon, page;
+  let page, close;
 
   const CLIPS = (seq) => `fetch("/api/project").then(r => r.json()).then(p => p.bin[${JSON.stringify(seq)}].source.tracks
     .flatMap(t => t.clips.map(c => t.id + ":" + c.bin + "@" + c.start + "-" + c.end)).join(" "))`;
@@ -81,24 +77,19 @@ describe("the timeline clipboard", { skip: why ? `skipping: ${why}` : false }, (
   const openSequence = (id) => `(() => { document.querySelector('#library .bin-row[data-sel="bin:' + ${JSON.stringify(id)} + '"]').dispatchEvent(new MouseEvent("dblclick", { bubbles: true })); return true; })()`;
 
   before(async () => {
-    tmp = fs.mkdtempSync(path.join(os.tmpdir(), "kuma-clipboard-"));
-    const tpl = path.join(tmp, "overlays/probe");
-    fs.mkdirSync(tpl, { recursive: true });
-    fs.writeFileSync(path.join(tpl, "overlay.json"), JSON.stringify({ name: "Probe", static: true }));
-    fs.writeFileSync(path.join(tpl, "index.html"), TEMPLATE);
-    const projectFile = path.join(tmp, "clipboard.kuma.json");
-    fs.writeFileSync(projectFile, PROJECT);
-
-    daemon = await startDaemon(projectFile, path.join(tmp, "library"));
-    page = await driver(daemon.url);
+    ({ page, close } = await openProject(PROJECT, {
+      files: (dir) => {
+        const tpl = path.join(dir, "overlays/probe");
+        fs.mkdirSync(tpl, { recursive: true });
+        fs.writeFileSync(path.join(tpl, "overlay.json"), JSON.stringify({ name: "Probe", static: true }));
+        fs.writeFileSync(path.join(tpl, "index.html"), TEMPLATE);
+      },
+      library: "library",
+    }));
     await page.until(`document.querySelectorAll("#timeline .tl-track").length === 4`);
   });
 
-  after(() => {
-    page?.close();
-    daemon?.proc.kill("SIGTERM");
-    if (tmp) fs.rmSync(tmp, { recursive: true, force: true });
-  });
+  after(() => close?.());
 
   it("copies onto the track that was clicked, at the playhead", async () => {
     const before = await page.eval(REVISION);

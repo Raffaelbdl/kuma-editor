@@ -11,7 +11,7 @@ import { panels } from "../panelhost";
 import { store } from "../store";
 import type { Clip, Marker, PatchOp, Project, Track, TrackKind, Transition } from "../types";
 import { binItem, clipKind, sounds, isFileSource, isOverlaySource, isSequenceSource, isTimedMedia, seqDuration, sourceAfter } from "../types";
-import { drawStrip, drawWave } from "./clipmedia";
+import { drawStrip, drawWave, spanOf } from "./clipmedia";
 
 const HEAD = 150;
 
@@ -354,17 +354,17 @@ export class Timeline {
     if (!this.folded(t)) {
       const h = Math.round((this.heightOf(t) - CLIP_CHROME) / 2);
       const w = half * zoom;
-      /** `c`'s handle from source second `from`, `width` px of it. */
-      const handle = (c: Clip, from: number, side: "in" | "out", width: number) => {
+      /** `c`'s handle from `at` seconds into the clip, `width` px of it. */
+      const handle = (c: Clip, at: number, side: "in" | "out", width: number) => {
         const item = binItem(p, c);
         if (!item || !isFileSource(item.source) || item.source.kind === "audio" || t.kind === "audio") return;
         const band = el("div", `xf-handle ${side}`);
-        drawStrip(band, c.bin, item.source.path, { ...c, in: from }, zoom, width, h);
+        const { from, rate } = spanOf(p, t, c);
+        drawStrip(band, c.bin, item.source.path, { from: from + at * rate, rate }, zoom, width, h);
         xf.appendChild(band);
       };
-      const speed = (c: Clip) => Math.abs(c.speed || 1);
-      handle(b, (b.in ?? 0) - half * speed(b), "in", w);
-      handle(a, (a.in ?? 0) + (a.end - a.start) * speed(a), "out", short ? Math.max(0, (tail! / speed(a)) * zoom) : w);
+      handle(b, -half, "in", w);
+      handle(a, a.end - a.start, "out", short ? Math.max(0, (tail! / Math.abs(a.speed || 1)) * zoom) : w);
     }
     // A click selects it, for the inspector: its kind, length, pattern and handles.
     xf.addEventListener("pointerdown", (e) => { e.stopPropagation(); if (e.button === 0) store.selectTransition(t.id, x.from, x.to); });
@@ -423,17 +423,18 @@ export class Timeline {
     const frames = kind !== "audio" && t.kind !== "audio";
     const sound = sounds(item) && h >= 24;
     if (!frames && !sound) return null;
+    const span = spanOf(p, t, c);
     const media = el("div", `media${frames && sound ? " both" : ""}`);
     const waveH = frames ? Math.round(h * 0.4) : h;
     if (frames) {
       const band = el("div", "strip");
-      drawStrip(band, c.bin, path, c, store.state.zoom, w, sound ? h - waveH : h);
+      drawStrip(band, c.bin, path, span, store.state.zoom, w, sound ? h - waveH : h);
       media.appendChild(band);
     }
     if (sound) {
       const wave = el("canvas", "wave");
       wave.style.height = `${waveH}px`;
-      drawWave(wave, c.bin, path, c, store.state.zoom, w, waveH, this.waveColor);
+      drawWave(wave, c.bin, path, span, store.state.zoom, w, waveH, this.waveColor);
       media.appendChild(wave);
     }
     return media;

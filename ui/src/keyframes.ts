@@ -1,13 +1,18 @@
 // Keyframes, as something you point at rather than type.
 
 import { store } from "./store";
-import type { Clip, Ease, Effect, Keyframe } from "./types";
+import type { Clip, Ease, Effect, Keyframe, Mask } from "./types";
 import { ANIMATABLE, clipPathOf, covers, keyframesOf, nearest, paramAt, sampleEffect } from "./types";
 
 /** The keyframes of one effect, and everything the panel does to them. */
 export class Animation {
   /** `commit` writes the effect back, whole, as one patch. */
   constructor(private effect: Effect, private clip: Pick<Clip, "start" | "end">, private commit: (next: Effect, note: string) => void) {}
+
+  /** The keys of a mask this effect has, which `write` writes back. */
+  ofMask(m: Mask, write: (m: Mask) => void): Animation {
+    return new Animation({ type: "mask", ...m } as unknown as Effect, this.clip, ({ type: _t, ...next }) => write(next as unknown as Mask));
+  }
 
   get keys(): Keyframe[] {
     return keyframesOf(this.effect);
@@ -82,12 +87,12 @@ export class Animation {
     this.commit({ ...this.effect, keyframes: [...keys].sort((a, b) => a.t - b.t) } as Effect, note);
   }
 
-  /** Write a value at the playhead: into the key there, or into a new one carrying every other
+  /** Write values at the playhead: into the key there, or into a new one carrying every other
    *  field as it already was at that moment. */
-  setAt(field: string, v: number) {
-    const i = this.index;
-    if (i >= 0) this.write(this.keys.map((k, j) => (j === i ? { ...k, [field]: v } : k)), `${field} at ${this.keys[i].t.toFixed(2)}s`);
-    else this.write([...this.keys, { ...this.sample(this.clampT(this.local)), [field]: v }], `${field} key`);
+  setAt(fields: Record<string, number>) {
+    const i = this.index, names = Object.keys(fields).join(", ");
+    if (i >= 0) this.updateKey(i, fields, `${names} at ${this.keys[i].t.toFixed(2)}s`);
+    else this.write([...this.keys, { ...this.sample(this.clampT(this.local)), ...fields }], `${names} key`);
   }
 
   /** Start keyframing: one key here, holding what the effect already does. */

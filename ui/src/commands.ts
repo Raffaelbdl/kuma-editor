@@ -16,14 +16,6 @@ export function command(id: string, label: string, run: (arg?: unknown) => unkno
   registry.set(id, { id, label, run });
 }
 
-export function has(id: string): boolean {
-  return registry.has(id);
-}
-
-export function label(id: string): string {
-  return registry.get(id)?.label ?? id;
-}
-
 /** Every command, in the order registered: what the ⌘K palette offers. */
 export function list(): Command[] {
   return [...registry.values()];

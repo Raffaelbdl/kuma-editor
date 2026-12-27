@@ -1,20 +1,14 @@
-// The render dialog, Kdenlive's two tabs: what to render, and the job queue.
+// The render dialog: what to render, and what it exports for YouTube.
 
 import { api, type RenderOptions, type RenderTarget } from "../api";
 import { desktop } from "../desktop";
-import { button, capitalize, el, options, plural, row } from "../dom";
+import { Cmd, run } from "../commands";
+import { button, el, options, plural, row } from "../dom";
 import { icon } from "../icons";
 import { askForm, openDialog } from "../modal";
-import { binName, sequenceLabel, store, toast } from "../store";
-import { isFinal, sequenceIds, type CacheUsage, type Job, type Preset } from "../types";
+import { sequenceLabel, store, toast } from "../store";
+import { sequenceIds, type Preset } from "../types";
 
-type Tab = "render" | "queue";
-
-/** What the daemon settled when the render was queued; `path` is `output`, project-relative. */
-export interface RenderParams { sequence?: string; preset?: string; output?: string; path?: string; threads?: number | null; quality?: number | null; speed?: string | null }
-
-/** The open dialog's tab switch: asking again switches rather than stacking a second. */
-let showing: ((tab: Tab) => void) | null = null;
 let lastPreset = "";
 /** What a render starts from — the dialog's choice, the queue panel's "render master". */
 export function defaultPreset<P extends { id: string; unavailable?: unknown }>(ps: P[]): P | undefined {
@@ -26,14 +20,10 @@ let advanced = { open: false, threads: "", quality: "", speed: "" };
 
 const fail = (e: unknown) => toast((e as Error).message, "err");
 
-export function openRenderDialog(tab: Tab = "render"): void {
-  if (showing) return showing(tab);
+export function openRenderDialog(): void {
   const project = store.state.project;
-  if (!project) return;
-
-  let unsubscribe = () => {};
-  const { dlg, close } = openDialog("render", () => { unsubscribe(); showing = null; });
-  const tabs = { render: button("Render", () => show("render"), "", "tab"), queue: button("Job queue", () => show("queue"), "", "tab") };
+  if (!project || document.querySelector("dialog.modal.render")) return;
+  const { dlg, close } = openDialog("render");
 
   // ---- what to render
   const sequence = el("select");
@@ -148,7 +138,8 @@ export function openRenderDialog(tab: Tab = "render"): void {
       await api.render(preset.value, sequence.value, output.value.trim() || undefined, tuning);
       lastPreset = preset.value;
       advanced = { ...advanced, threads: threads.value, quality: quality.value, speed: tuning.speed ?? "" };
-      show("queue");
+      close();
+      run(Cmd.queue);
     } catch (e) { fail(e); }
   }, "", "primary");
   // ---- published beside the video: captions to upload and chapters to paste, of the sequence
@@ -195,57 +186,12 @@ export function openRenderDialog(tab: Tab = "render"): void {
     exported, exportWarnings, chaptersText,
   );
 
-  const renderPane = row("render-pane",
+  dlg.append(el("h3", "", "Render"), row("render-pane",
     field("Sequence", sequence), field("Preset", preset), field("Output", output), warning, box, publish,
     el("p", "muted tiny", "Renders run one at a time; one asked for while another is encoding waits in the queue."),
     row("modal-actions", button("Close", close), start),
-  );
-
-  // ---- the queue: every job, newest first. Rows are updated in place and only re-placed when the
-  // set of jobs changes, so a Cancel click is never lost to a redraw.
-  const list = el("div", "job-list");
-  const empty = el("p", "muted", "No jobs yet.");
-  const clear = button("Clear finished", () => void api.clearJobs().catch(fail), "Remove done, failed and cancelled jobs", "push-left");
-  // The cache's size, and a prune: a job like the rest, listed here.
-  const cacheSize = el("span", "muted tiny cache-size");
-  const prune = button("Prune cache", () => {
-    prune.disabled = true;
-    api.pruneCache().catch((e) => { prune.disabled = false; fail(e); });
-  }, "Delete overlay bakes the project no longer uses, sampled frames, and thumbnails of removed entries");
-  const measure = () => void api.cache().then((u) => { cacheSize.textContent = cacheNote(u); }).catch(() => { cacheSize.textContent = ""; });
-  // Prunes seen running, so each result is reported once.
-  const pruning = new Set<number>();
-  const queuePane = row("queue-pane", list, row("modal-actions", clear, cacheSize, prune, button("Close", close)));
-  const rows = jobList(list, jobRow, empty);
-  const draw = (jobs: Record<number, Job>) => {
-    const all = rows(jobs);
-    clear.disabled = !all.some(isFinal);
-    const prunes = all.filter((j) => j.kind === "prune");
-    prune.disabled = prunes.some((j) => !isFinal(j));
-    for (const j of prunes) {
-      if (!isFinal(j)) { pruning.add(j.id); continue; }
-      if (!pruning.delete(j.id)) continue;
-      const done = j.result as { freed: CacheUsage; kept: CacheUsage } | null;
-      if (!done) continue;
-      toast(`Freed ${bytes(done.freed.bytes)}`, "ok");
-      cacheSize.textContent = cacheNote(done.kept);
-    }
-  };
-
-  const heading = el("h3");
-  dlg.append(heading, row("tabs", tabs.render, tabs.queue), row("render-body", renderPane, queuePane));
-  function show(t: Tab) {
-    heading.textContent = t === "render" ? "Render" : "Job queue";
-    renderPane.hidden = t !== "render";
-    queuePane.hidden = t !== "queue";
-    tabs.render.classList.toggle("on", t === "render");
-    tabs.queue.classList.toggle("on", t === "queue");
-    if (t === "render") sequence.focus();
-    else measure();
-  }
-  showing = show;
-  unsubscribe = store.select((s) => [s.jobs], (s) => draw(s.jobs));
-  show(tab);
+  ));
+  sequence.focus();
 }
 
 function numberInput(title: string): HTMLInputElement {
@@ -257,22 +203,11 @@ function numberInput(title: string): HTMLInputElement {
   return i;
 }
 
-/** A render's choices beyond its preset, as the dialog's head and the queue name them. */
-function describe(o: { threads?: number | null; quality?: number | null; speed?: string | null }): string {
+/** A render's choices beyond its preset, as the dialog and the queue name them. */
+export function describe(o: { threads?: number | null; quality?: number | null; speed?: string | null }): string {
   const parts = [o.quality != null && `CRF ${o.quality}`, o.speed, o.threads != null && plural(o.threads, "thread")];
   return parts.filter(Boolean).join(" · ");
 }
-
-/** `1.4 GB`, decimal, as a file manager says it. */
-function bytes(n: number): string {
-  const units = ["B", "kB", "MB", "GB", "TB"];
-  let i = 0;
-  while (n >= 1000 && i < units.length - 1) { n /= 1000; i++; }
-  return i === 0 ? `${n} B` : `${n < 10 ? n.toFixed(1) : Math.round(n)} ${units[i]}`;
-}
-
-const cacheNote = (u: CacheUsage) =>
-  `Cache ${bytes(u.bytes)} · ${plural(u.bakes.entries, "bake")}, ${plural(u.samples.entries, "frame")}`;
 
 const clashes = (t: RenderTarget) => t.exists || t.pending.length > 0;
 
@@ -281,74 +216,4 @@ function overwriteNote(t: RenderTarget): string {
   const jobs = t.pending.map((id) => `#${id}`).join(", ");
   if (!t.exists) return `${jobs} will also write ${name}. The last to finish wins.`;
   return `${name} already exists${jobs ? `, and ${jobs} will also write it` : ""}. Rendering replaces it.`;
-}
-
-export interface JobRow { root: HTMLElement; update: (j: Job) => void }
-
-/** A job's cancel: off while the daemon is asked, back on if it says no. */
-export function cancelButton(id: number, label: string, cls = ""): HTMLButtonElement {
-  const b = button(label, () => {
-    b.disabled = true;
-    api.cancelJob(id).catch((e) => { b.disabled = false; fail(e); });
-  }, "Stop this job; a render keeps nothing it wrote", cls);
-  return b;
-}
-
-/** Jobs in `list`, newest first, one row each kept by id: updated in place, and re-placed only
- *  when the set of jobs changes, so a click on a row's Cancel is never lost to a redraw. */
-export function jobList(list: HTMLElement, make: (id: number) => JobRow, empty: HTMLElement): (jobs: Record<number, Job>) => Job[] {
-  const rows = new Map<number, JobRow & { shown?: Job }>();
-  let order = "";
-  return (jobs) => {
-    const all = Object.values(jobs).sort((a, b) => b.id - a.id);
-    for (const j of all) {
-      if (!rows.has(j.id)) rows.set(j.id, make(j.id));
-      // A job's record is replaced when it changes: the same one has nothing new to show.
-      const row = rows.get(j.id)!;
-      if (row.shown !== j) { row.shown = j; row.update(j); }
-    }
-    const now = all.map((j) => j.id).join();
-    if (now !== order) {
-      order = now;
-      for (const id of rows.keys()) if (!(id in jobs)) rows.delete(id);
-      list.replaceChildren(...(all.length ? all.map((j) => rows.get(j.id)!.root) : [empty]));
-    }
-    return all;
-  };
-}
-
-/** What a job other than a render works on, as its params name it: `· Main`, `· talk`. */
-export function subject(params: unknown): string {
-  const p = (params ?? {}) as { sequence?: string | null; overlay?: string | null; bin?: string | null; clip?: string | null; path?: string | null };
-  const what = p.overlay ?? p.bin ?? (p.sequence ? binName(p.sequence) : null) ?? (p.clip ? `clip ${p.clip}` : null) ?? p.path;
-  return what ? ` · ${what}` : "";
-}
-
-function jobRow(id: number): JobRow {
-  const title = el("div", "job-title");
-  const bar = el("progress");
-  bar.max = 100;
-  const state = el("div", "job-state");
-  const path = el("div", "job-path muted mono tiny");
-  let file = "";
-  const cancel = cancelButton(id, "Cancel");
-  const reveal = button("Show file", () => void desktop()?.reveal(file), "Open the folder it was written to");
-  const root = row("job", row("job-main", title, bar, state, path), row("job-actions", cancel, reveal));
-  root.dataset.id = String(id);
-  return {
-    root,
-    update(j) {
-      const p = (j.params ?? {}) as RenderParams;
-      file = p.output ?? "";
-      root.className = `job ${j.state}`;
-      const asked = describe(p);
-      title.textContent = j.kind === "render" ? `#${j.id} · ${binName(p.sequence)} · ${p.preset ?? ""}${asked ? ` (${asked})` : ""}` : `#${j.id} · ${j.kind}${subject(j.params)}`;
-      bar.value = j.state === "done" ? 100 : j.percent;
-      state.textContent = j.state === "running" ? `${j.percent}% · ${j.message}` : j.state === "failed" ? `Failed: ${j.message}` : capitalize(j.state);
-      path.textContent = p.path ?? file;
-      path.title = file;
-      cancel.hidden = isFinal(j) || !j.cancellable;
-      reveal.hidden = j.state !== "done" || !desktop();
-    },
-  };
 }

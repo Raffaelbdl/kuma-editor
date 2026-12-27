@@ -4,39 +4,34 @@
 import { strict as assert } from "node:assert";
 import { after, before, describe, it } from "node:test";
 import fs from "node:fs";
-import os from "node:os";
 import path from "node:path";
 
-import { REPO, driver, missing, startDaemon } from "./harness.mjs";
+import { REPO, missing, openProject } from "./harness.mjs";
 
-const PROJECT = JSON.stringify({
+const PROJECT = {
   version: 1, name: "drawn", master: "main",
   fps: { num: 30, den: 1 }, width: 1920, height: 1080, sample_rate: 48000,
   bin: {
     wipe: { name: "Wipe", source: { overlay: "overlays/paint-wipe", vars: {} } },
     main: { name: "Main", source: { markers: [], tracks: [] } },
   },
-}, null, 2);
+};
 
 const why = missing();
 
 describe("a drawn overlay in the live preview", { skip: why ? `skipping: ${why}` : false }, () => {
-  let tmp, daemon, page;
+  let page, close;
 
   before(async () => {
-    tmp = fs.mkdtempSync(path.join(os.tmpdir(), "kuma-drawn-"));
-    fs.cpSync(path.join(REPO, "library/blueprints/paint-wipe"), path.join(tmp, "overlays/paint-wipe"), { recursive: true });
-    fs.writeFileSync(path.join(tmp, "drawn.kuma.json"), PROJECT);
-    daemon = await startDaemon(path.join(tmp, "drawn.kuma.json"), path.join(REPO, "library"));
-    page = await driver(`${daemon.url}/overlay-entry/wipe?duration=1.2&width=480&height=270&rev=1`);
+    ({ page, close } = await openProject(PROJECT, {
+      files: (dir) => fs.cpSync(path.join(REPO, "library/blueprints/paint-wipe"), path.join(dir, "overlays/paint-wipe"), { recursive: true }),
+      library: path.join(REPO, "library"),
+      at: "/overlay-entry/wipe?duration=1.2&width=480&height=270&rev=1",
+    }));
     await page.until(`document.readyState === "complete" && !!window.__timelines?.main`);
   });
 
-  after(() => {
-    page?.close();
-    daemon?.proc.kill("SIGTERM");
-    if (tmp) fs.rmSync(tmp, { recursive: true, force: true });
-  });
+  after(() => close?.());
 
   it("redraws on every seek, however it is seeked", async () => {
     const covered = await page.eval(`(() => {

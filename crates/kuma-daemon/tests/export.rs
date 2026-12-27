@@ -85,6 +85,9 @@ async fn subtitles_come_out_in_master_seconds_whatever_is_open() {
     assert_eq!(v["path"], "renders/t.srt");
     assert!(v.get("text").is_none(), "{v}");
     assert!(std::fs::read_to_string(dir.path().join("renders/t.srt")).unwrap().starts_with("1\n00:00:00,500 --> "));
+    let mode = |f: &str| std::fs::metadata(dir.path().join(f)).unwrap().permissions();
+    std::fs::write(dir.path().join("plain.txt"), "").unwrap();
+    assert_eq!(mode("renders/t.srt"), mode("plain.txt"), "readable by whoever a new file is");
 
     let (status, v) = post(&addr, "/api/export/subtitles", json!({ "sequence": "nope" }));
     assert!(status.contains("400"), "{status} {v}");

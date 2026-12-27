@@ -938,9 +938,11 @@ pub fn write_compiled(state: &AppState, xml: &str, name: &str) -> anyhow::Result
 /// Write `bytes` to `path`, whole or not at all: into a `.tmp-…` scratch file beside it
 /// (`is_in_flight`), then renamed, so a reader never sees half a file.
 pub fn write_atomic(path: &Path, bytes: &[u8]) -> anyhow::Result<()> {
+    use std::os::unix::fs::PermissionsExt;
     let dir = path.parent().unwrap_or(Path::new("."));
     std::fs::create_dir_all(dir)?;
-    let tmp = tempfile::Builder::new().prefix(".tmp-").tempfile_in(dir)?;
+    // As any new file is, the umask applied: a scratch file is its owner's alone by default.
+    let tmp = tempfile::Builder::new().prefix(".tmp-").permissions(PermissionsExt::from_mode(0o666)).tempfile_in(dir)?;
     std::fs::write(tmp.path(), bytes)?;
     tmp.persist(path).map_err(|e| anyhow::anyhow!("cannot write {}: {e}", path.display()))?;
     Ok(())

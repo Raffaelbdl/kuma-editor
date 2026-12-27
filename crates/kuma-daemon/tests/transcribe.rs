@@ -1,12 +1,13 @@
 //! The `transcribe` job end to end, with a shell script standing in for whisper.cpp.
 
-use std::path::PathBuf;
 use std::sync::Arc;
 
 use kuma_core::BinSource;
 use kuma_daemon::jobs::{self, TranscribeRequest};
-use kuma_daemon::{AppState, Config, Libraries};
 use serde_json::json;
+
+mod common;
+use common::{lavfi, load_new, script};
 
 const FAKE_WHISPER: &str = r#"#!/bin/sh
 # Stand-in for whisper-cli: answers the `--help` probe, refuses a missing WAV, and writes
@@ -41,19 +42,15 @@ fn a_transcript_becomes_an_editable_subtitles_entry() {
         eprintln!("ffmpeg unavailable; skipping transcribe test");
         return;
     }
-    let repo = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..").canonicalize().unwrap();
     let dir = tempfile::tempdir().unwrap();
     let media = dir.path().join("talk.wav");
-    kuma_overlay::media::ffmpeg(&["-f".into(), "lavfi".into(), "-i".into(), "sine=frequency=440:duration=1".into(), media.to_string_lossy().into_owned()]).unwrap();
+    lavfi("sine=frequency=440:duration=1", &[], &media);
     let fake = dir.path().join("whisper-cli");
-    std::fs::write(&fake, FAKE_WHISPER).unwrap();
-    #[cfg(unix)]
-    std::fs::set_permissions(&fake, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    script(&fake, FAKE_WHISPER);
     std::env::set_var("KUMA_WHISPER_BIN", &fake);
     std::env::set_var("KUMA_WHISPER_MODEL", &fake);
 
-    let config = Config { project_file: dir.path().join("t.kuma.json"), repo_root: repo.clone(), libraries: Libraries::new(repo.join("library")), bind: "127.0.0.1:0".parse().unwrap() };
-    let state = Arc::new(AppState::load(config).unwrap());
+    let state = Arc::new(load_new(dir.path()));
     kuma_daemon::media::add(&state, &[media.clone()], Default::default(), None, "test").unwrap();
 
     let req = TranscribeRequest { bin: Some("talk".into()), clip: None, id: None, replace: false, split: None, options: Default::default(), origin: "test".into() };
@@ -81,7 +78,7 @@ fn a_transcript_becomes_an_editable_subtitles_entry() {
     assert!(jobs::transcribe(&state, &TranscribeRequest { id: Some("talk".into()), replace: true, ..req.clone() }, &|_, _| {}).unwrap_err().to_string().contains("not an overlay"),
         "`replace` overwrites a transcript, never some other entry");
 
-    let edit = |op: serde_json::Value| state.apply_patch(&serde_json::from_value::<Vec<json_patch::PatchOperation>>(json!([op])).unwrap(), None, "test", &[]);
+    let edit = |op: serde_json::Value| common::edit(&state, json!([op]));
     edit(json!({ "op": "replace", "path": "/bin/talk-subs/source/vars/cues/1/text", "value": "World!" })).unwrap();
     assert!(edit(json!({ "op": "replace", "path": "/bin/talk-subs/source/vars/cues/1/end", "value": 1.0 })).is_err(), "a cue ending before it starts is refused");
     let now = serde_json::to_value(&state.project.read().unwrap().bin["talk-subs"].source).unwrap();
@@ -174,13 +171,12 @@ fn a_long_transcript_has_real_gaps_and_is_cut_into_pieces_of_about_a_minute() {
         eprintln!("ffmpeg unavailable; skipping transcribe test");
         return;
     }
-    let repo = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..").canonicalize().unwrap();
     let dir = tempfile::tempdir().unwrap();
     let pauses = [(10.0, 10.3), (30.0, 30.4), (61.0, 61.6), (90.0, 90.3), (121.0, 121.8)];
     let quiet: Vec<String> = pauses.iter().map(|(a, b)| format!("between(t,{a},{b})")).collect();
     let media = dir.path().join("talk.wav");
     let tone = format!("sine=frequency=300:duration=150:sample_rate=16000:samples_per_frame=160,volume='if({},0,1)':eval=frame", quiet.join("+"));
-    kuma_overlay::media::ffmpeg(&["-f".into(), "lavfi".into(), "-i".into(), tone, media.to_string_lossy().into_owned()]).unwrap();
+    lavfi(&tone, &[], &media);
 
     let mut bounds: Vec<f64> = (0..=300).map(|i| i as f64 * 0.5).filter(|t| pauses.iter().all(|(a, b)| *t < a - 0.25 || *t > b + 0.55)).collect();
     bounds.extend(pauses.iter().map(|(_, b)| b + 0.3));
@@ -194,17 +190,14 @@ fn a_long_transcript_has_real_gaps_and_is_cut_into_pieces_of_about_a_minute() {
         .collect();
 
     let fake = dir.path().join("whisper-cli");
-    std::fs::write(&fake, FAKE_WHISPER).unwrap();
-    #[cfg(unix)]
-    std::fs::set_permissions(&fake, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    script(&fake, FAKE_WHISPER);
     std::fs::write(fake.with_extension("json"), json!({ "transcription": words }).to_string()).unwrap();
     let models = dir.path().join("models");
     std::fs::create_dir_all(&models).unwrap();
     for m in ["ggml-base.bin", "ggml-large-v3.bin"] {
         std::fs::write(models.join(m), "").unwrap();
     }
-    let config = Config { project_file: dir.path().join("t.kuma.json"), repo_root: repo.clone(), libraries: Libraries::new(repo.join("library")), bind: "127.0.0.1:0".parse().unwrap() };
-    let mut state = AppState::load(config).unwrap();
+    let mut state = load_new(dir.path());
     state.transcriber = kuma_overlay::Transcriber { cli: fake.clone(), model: Some(models.join("ggml-base.bin")), model_dir: models.clone() };
     let state = Arc::new(state);
     kuma_daemon::media::add(&state, &[media.clone()], Default::default(), None, "test").unwrap();
@@ -244,7 +237,7 @@ fn a_long_transcript_has_real_gaps_and_is_cut_into_pieces_of_about_a_minute() {
     assert!(kuma_core::validate(&p, &state.validation_context()).is_empty());
     state.undo(None).unwrap();
 
-    let edit = |op: serde_json::Value| state.apply_patch(&serde_json::from_value::<Vec<json_patch::PatchOperation>>(json!([op])).unwrap(), None, "test", &[]);
+    let edit = |op: serde_json::Value| common::edit(&state, json!([op]));
     edit(json!({ "op": "add", "path": "/bin/main/source/tracks/2/clips/-", "value": { "id": "c1", "start": 10.0, "end": 60.0, "bin": "talk", "in": 50.0 } })).unwrap();
     let out = jobs::transcribe(&state, &TranscribeRequest { bin: None, clip: Some("c1".into()), ..req.clone() }, &|_, _| {}).unwrap();
     let p = state.project.read().unwrap().clone();

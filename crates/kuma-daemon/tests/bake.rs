@@ -4,7 +4,9 @@ use std::sync::atomic::AtomicBool;
 use std::sync::Mutex;
 
 use kuma_daemon::jobs::{self, OverlayScope};
-use kuma_daemon::{AppState, Config, Libraries};
+use kuma_daemon::AppState;
+
+mod common;
 
 const PROJECT: &str = r##"{
   "version": 7, "name": "t", "master": "main",
@@ -24,33 +26,16 @@ const PROJECT: &str = r##"{
 
 fn fixture(concurrency: usize) -> (AppState, std::path::PathBuf, tempfile::TempDir) {
     let dir = tempfile::tempdir().unwrap();
-    let project_file = dir.path().join("t.kuma.json");
-    std::fs::write(&project_file, PROJECT).unwrap();
-    let probe = dir.path().join("overlays/probe");
-    std::fs::create_dir_all(&probe).unwrap();
-    std::fs::write(probe.join("overlay.json"), r#"{ "name": "Probe", "vars": { "label": { "type": "string", "default": "" } } }"#).unwrap();
-    std::fs::write(probe.join("index.html"), "<html><body data-composition-id=\"root\"></body></html>").unwrap();
+    common::overlay(&dir.path().join("overlays/probe"), r#"{ "name": "Probe", "vars": { "label": { "type": "string", "default": "" } } }"#);
     let log = dir.path().join("runs");
-    let fake = dir.path().join("hyperframes");
-    std::fs::write(
-        &fake,
-        format!(
+    let mut state = common::load(dir.path(), PROJECT);
+    common::bake_with(
+        &mut state,
+        &format!(
             "#!/bin/sh\necho \"start $2\" >> '{0}'\necho '[Browser:PAGEERROR] boom' >&2\nsleep 1\nmkdir -p \"$6\"\nfor i in 1 2 3 4 5 6; do : > \"$6/f$i.png\"; done\necho \"end $2\" >> '{0}'\n",
             log.display()
         ),
-    )
-    .unwrap();
-    std::fs::set_permissions(&fake, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
-
-    let config = Config {
-        project_file,
-        repo_root: std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../.."),
-        libraries: Libraries::new(dir.path().join("library")),
-        bind: "127.0.0.1:0".parse().unwrap(),
-    };
-    let mut state = AppState::load(config).unwrap();
-    state.baker.hyperframes = fake;
-    state.baker.version = Some("stand-in".into());
+    );
     state.baker.concurrency = concurrency;
     (state, log, dir)
 }

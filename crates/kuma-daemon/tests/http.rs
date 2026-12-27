@@ -1,9 +1,13 @@
 //! What the daemon promises over HTTP beyond the body.
 
-use std::io::Write as _;
+use std::collections::HashMap;
 use std::sync::Arc;
 
-use kuma_daemon::{serve, AppState, Config, Libraries};
+use kuma_daemon::AppState;
+use serde_json::{json, Value};
+
+mod common;
+use common::{call, edit, request};
 
 const PROJECT: &str = r##"{
   "version": 7, "name": "t", "master": "main",
@@ -21,14 +25,8 @@ const PROJECT: &str = r##"{
 
 async fn daemon() -> (Arc<AppState>, String, tempfile::TempDir) {
     let dir = tempfile::tempdir().unwrap();
-    let project_file = dir.path().join("t.kuma.json");
-    std::fs::write(&project_file, PROJECT).unwrap();
-
     for folder in ["overlays/probe", "library/blueprints/probe"] {
-        let tpl = dir.path().join(folder);
-        std::fs::create_dir_all(&tpl).unwrap();
-        std::fs::write(tpl.join("overlay.json"), r#"{ "name": "Probe" }"#).unwrap();
-        std::fs::write(tpl.join("index.html"), "<html><body data-composition-id=\"root\"></body></html>").unwrap();
+        common::overlay(&dir.path().join(folder), r#"{ "name": "Probe" }"#);
     }
     let vendor = dir.path().join("library/blueprints/_vendor");
     std::fs::create_dir_all(&vendor).unwrap();
@@ -41,57 +39,17 @@ async fn daemon() -> (Arc<AppState>, String, tempfile::TempDir) {
     std::fs::create_dir_all(&ui).unwrap();
     std::fs::write(ui.join("index.html"), "<!doctype html><title>stand-in</title>").unwrap();
 
-    let config = Config {
-        project_file,
-        repo_root: dir.path().join("repo"),
-        libraries: Libraries::new(dir.path().join("library")),
-        bind: "127.0.0.1:0".parse().unwrap(),
-    };
-    std::env::set_var("KUMA_DAEMONS_DIR", dir.path().join("daemons"));
-    let (state, addr) = serve(config).await.unwrap();
-    (state, addr.to_string(), dir)
+    let (state, addr) = common::daemon(dir.path(), PROJECT).await;
+    (state, addr, dir)
 }
 
-/// One HTTP/1.1 request: the status line, the headers (lowercased) and the body.
-fn request(addr: &str, method: &str, path: &str, body: &str) -> (String, std::collections::HashMap<String, String>, String) {
-    request_with(addr, method, path, body, "")
-}
-
-fn request_with(addr: &str, method: &str, path: &str, body: &str, extra: &str) -> (String, std::collections::HashMap<String, String>, String) {
-    use std::io::Read as _;
-    let mut s = std::net::TcpStream::connect(addr).unwrap();
-    s.set_read_timeout(Some(std::time::Duration::from_secs(10))).unwrap();
-    write!(s, "{method} {path} HTTP/1.1\r\nHost: {addr}\r\nConnection: close\r\nContent-Type: application/json\r\n{extra}Content-Length: {}\r\n\r\n{body}", body.len()).unwrap();
-    let mut raw = Vec::new();
-    let mut byte = [0u8; 1];
-    while !raw.ends_with(b"\r\n\r\n") {
-        match s.read(&mut byte) {
-            Ok(0) => break,
-            Ok(_) => raw.push(byte[0]),
-            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
-            Err(e) => panic!("{path}: reading the response headers: {e}"),
-        }
-    }
-    let head = String::from_utf8_lossy(&raw).trim_end().to_string();
-    let mut lines = head.lines();
-    let status = lines.next().unwrap_or_default().to_string();
-    let headers: std::collections::HashMap<String, String> = lines
-        .filter_map(|l| l.split_once(':'))
-        .map(|(k, v)| (k.trim().to_ascii_lowercase(), v.trim().to_ascii_lowercase()))
-        .collect();
-    let len: usize = headers.get("content-length").and_then(|v| v.parse().ok()).unwrap_or(0);
-    let mut body = vec![0u8; len];
-    s.read_exact(&mut body).unwrap_or_else(|e| panic!("{path}: reading {len} bytes of body: {e}"));
-    (status, headers, String::from_utf8_lossy(&body).into_owned())
-}
-
-fn get(addr: &str, path: &str) -> (String, std::collections::HashMap<String, String>) {
-    let (status, headers, _) = request(addr, "GET", path, "");
+fn get(addr: &str, path: &str) -> (String, HashMap<String, String>) {
+    let (status, headers, _) = request(addr, "GET", path, "", "");
     (status, headers)
 }
 
 fn get_body(addr: &str, path: &str) -> (String, String) {
-    let (status, _, body) = request(addr, "GET", path, "");
+    let (status, _, body) = request(addr, "GET", path, "", "");
     (status, body)
 }
 
@@ -139,9 +97,9 @@ async fn an_overlay_entry_previews_without_a_placement() {
     assert!(status.contains("404"), "{status}");
 }
 
-fn post(addr: &str, path: &str, body: &str) -> (String, serde_json::Value) {
-    let (status, _, body) = request(addr, "POST", path, body);
-    (status, serde_json::from_str(&body).unwrap_or(serde_json::Value::Null))
+fn post(addr: &str, path: &str, body: &str) -> (String, Value) {
+    let (status, _, body) = request(addr, "POST", path, body, "");
+    (status, serde_json::from_str(&body).unwrap_or(Value::Null))
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -149,7 +107,7 @@ async fn an_overlay_is_scaffolded_checked_and_imported_over_http() {
     let (state, addr, _dir) = daemon().await;
     let (status, body) = get_body(&addr, "/api/blueprints/probe/lint");
     assert!(status.contains("200"), "{status}");
-    let report: serde_json::Value = serde_json::from_str(&body).unwrap();
+    let report: Value = serde_json::from_str(&body).unwrap();
     assert_eq!(report["overlay"], "probe");
     assert!(report["findings"].is_array());
     let (status, _) = get(&addr, "/api/blueprints/nope/lint");
@@ -169,7 +127,7 @@ async fn an_overlay_is_scaffolded_checked_and_imported_over_http() {
     assert!(status.contains("400"), "a second scaffold overwrote the first: {status}");
 
     let (_, body) = get_body(&addr, "/api/overlays");
-    let manifests: serde_json::Value = serde_json::from_str(&body).unwrap();
+    let manifests: Value = serde_json::from_str(&body).unwrap();
     assert_eq!(manifests["overlays/probe"]["manifest"]["name"], "Probe", "{manifests}");
     assert!(manifests.get("overlays/fresh").is_none(), "only folders the bin uses: {manifests}");
 
@@ -245,8 +203,7 @@ async fn an_entry_is_made_unique_and_an_overlay_saved_as_a_blueprint() {
     assert!(status.contains("400"), "a sequence has no folder to copy: {status}");
 
     std::fs::write(dir.path().join("overlays/twin/overlay.json"), r#"{ "name": "Twin", "vars": { "label": { "type": "string", "default": "Hello" } } }"#).unwrap();
-    let edit = serde_json::from_value::<Vec<json_patch::PatchOperation>>(serde_json::json!([{ "op": "add", "path": "/bin/twin/source/vars/label", "value": "Paris" }])).unwrap();
-    state.apply_patch(&edit, None, "test", &[]).unwrap();
+    edit(&state, json!([{ "op": "add", "path": "/bin/twin/source/vars/label", "value": "Paris" }])).unwrap();
     let save = |body: &str| post(&addr, "/api/overlays/save-blueprint", body).0;
     assert!(save(r#"{ "bin": "twin", "id": "twin" }"#).contains("200"));
     let saved = kuma_core::OverlayManifest::load(&dir.path().join("library/blueprints/twin")).unwrap();
@@ -269,8 +226,8 @@ async fn media_is_added_into_a_folder_in_one_edit() {
     }
     let (state, addr, dir) = daemon().await;
     let media = dir.path().join("beep.wav");
-    kuma_overlay::media::ffmpeg(&["-f".into(), "lavfi".into(), "-i".into(), "sine=duration=1".into(), media.to_string_lossy().into_owned()]).unwrap();
-    let add = |id: &str, parent: &str| request(&addr, "POST", "/api/bin", &format!(r#"{{ "path": {:?}, "id": "{id}", "parent": "{parent}" }}"#, media.to_string_lossy()));
+    common::lavfi("sine=duration=1", &[], &media);
+    let add = |id: &str, parent: &str| request(&addr, "POST", "/api/bin", &format!(r#"{{ "path": {:?}, "id": "{id}", "parent": "{parent}" }}"#, media.to_string_lossy()), "");
     let before = state.project.read().unwrap().revision;
 
     let (status, _, reply) = add("beep", "clips");
@@ -297,13 +254,13 @@ async fn a_media_entry_has_a_waveform_and_a_filmstrip() {
     let mut args: Vec<String> = args.split(' ').map(String::from).collect();
     args.push(clip.to_string_lossy().into_owned());
     kuma_overlay::media::ffmpeg(&args).unwrap();
-    let (status, _, reply) = request(&addr, "POST", "/api/bin", &format!(r#"{{ "path": {:?}, "id": "clip" }}"#, clip.to_string_lossy()));
+    let (status, _, reply) = request(&addr, "POST", "/api/bin", &format!(r#"{{ "path": {:?}, "id": "clip" }}"#, clip.to_string_lossy()), "");
     assert!(status.contains("200"), "{status}: {reply}");
     let revision = state.project.read().unwrap().revision;
 
     let (status, body) = get_body(&addr, "/api/bin/clip/peaks.json");
     assert!(status.contains("200"), "{status}: {body}");
-    let peaks: serde_json::Value = serde_json::from_str(&body).unwrap();
+    let peaks: Value = serde_json::from_str(&body).unwrap();
     assert_eq!(peaks["rate"], kuma_overlay::PEAK_RATE);
     let n = peaks["peaks"].as_array().unwrap().len() as i64;
     assert!((n - 600).abs() <= 2, "six seconds at 100 a second, not {n}");
@@ -311,7 +268,7 @@ async fn a_media_entry_has_a_waveform_and_a_filmstrip() {
 
     let (status, body) = get_body(&addr, "/api/bin/clip/strip.json");
     assert!(status.contains("200"), "{status}: {body}");
-    let strip: serde_json::Value = serde_json::from_str(&body).unwrap();
+    let strip: Value = serde_json::from_str(&body).unwrap();
     assert_eq!(strip["strip"]["count"], 3);
     assert_eq!(strip["strip"]["step"], 2.0);
     assert_eq!((strip["strip"]["width"].as_u64(), strip["strip"]["height"].as_u64()), (Some(96), Some(54)));
@@ -340,13 +297,13 @@ async fn a_media_entry_is_served_for_the_viewer_in_ranges() {
     assert!(status.contains("200"), "{status}: {reply}");
     let revision = state.project.read().unwrap().revision;
 
-    let (status, headers, body) = request(&addr, "GET", "/api/bin/take/source", "");
+    let (status, headers, body) = request(&addr, "GET", "/api/bin/take/source", "", "");
     assert!(status.contains("200"), "{status}");
     assert_eq!(body, "0123456789");
     assert_eq!(headers.get("accept-ranges").map(String::as_str), Some("bytes"), "a browser seeks only what says it can");
     assert!(headers.get("content-type").is_some_and(|t| t.starts_with("audio/")), "{headers:?}");
 
-    let (status, headers, body) = request_with(&addr, "GET", "/api/bin/take/source", "", "Range: bytes=2-5\r\n");
+    let (status, headers, body) = request(&addr, "GET", "/api/bin/take/source", "", "Range: bytes=2-5\r\n");
     assert!(status.contains("206"), "{status}");
     assert_eq!(body, "2345");
     assert_eq!(headers.get("content-range").map(String::as_str), Some("bytes 2-5/10"));
@@ -378,22 +335,22 @@ async fn jobs_are_listed_and_cancels_are_checked() {
     let (_state, addr, _dir) = daemon().await;
     let (status, body) = get_body(&addr, "/api/jobs?kind=render");
     assert!(status.contains("200"), "{status}");
-    assert_eq!(serde_json::from_str::<serde_json::Value>(&body).unwrap()["jobs"], serde_json::json!([]));
+    assert_eq!(serde_json::from_str::<Value>(&body).unwrap()["jobs"], json!([]));
 
-    let (status, _, _) = request(&addr, "POST", "/api/jobs/42/cancel", "{}");
+    let (status, _, _) = request(&addr, "POST", "/api/jobs/42/cancel", "{}", "");
     assert!(status.contains("404"), "{status}");
 
-    let (status, _, body) = request(&addr, "POST", "/api/render", r#"{"preset":"nope"}"#);
+    let (status, _, body) = request(&addr, "POST", "/api/render", r#"{"preset":"nope"}"#, "");
     assert!(status.contains("400") && body.contains("unknown preset"), "{status} {body}");
 }
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_render_target_says_what_it_would_overwrite() {
     let (_state, addr, dir) = daemon().await;
-    let target = |q: &str| -> serde_json::Value { serde_json::from_str(&get_body(&addr, &format!("/api/render/target?{q}")).1).unwrap() };
+    let target = |q: &str| -> Value { serde_json::from_str(&get_body(&addr, &format!("/api/render/target?{q}")).1).unwrap() };
 
     let t = target("preset=draft");
-    assert_eq!(t["output"], serde_json::json!(dir.path().join("renders/t-draft.mp4")));
+    assert_eq!(t["output"], json!(dir.path().join("renders/t-draft.mp4")));
     assert_eq!((t["exists"].as_bool(), t["pending"].as_array().map(Vec::len)), (Some(false), Some(0)));
 
     std::fs::create_dir_all(dir.path().join("renders")).unwrap();
@@ -432,7 +389,7 @@ async fn a_font_is_added_and_an_overlay_draws_with_it() {
     assert_eq!(body, "[]", "no fonts in the fixture library");
 
     let anton = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../library/fonts/Anton/Anton-Regular.ttf").canonicalize().unwrap();
-    let add = |path: &std::path::Path, shared: bool| post(&addr, "/api/fonts", &serde_json::json!({ "path": path, "shared": shared }).to_string());
+    let add = |path: &std::path::Path, shared: bool| post(&addr, "/api/fonts", &json!({ "path": path, "shared": shared }).to_string());
     let (status, added) = add(&anton, false);
     assert!(status.contains("200"), "{status}: {added}");
     assert_eq!(added["family"], "Anton");
@@ -453,7 +410,7 @@ async fn a_font_is_added_and_an_overlay_draws_with_it() {
     let (_, shared) = add(&anton, true);
     assert!(dir.path().join("library/fonts/Anton/Anton-Regular.ttf").is_file(), "{shared}");
     let (_, body) = get_body(&addr, "/api/fonts");
-    let list: serde_json::Value = serde_json::from_str(&body).unwrap();
+    let list: Value = serde_json::from_str(&body).unwrap();
     assert_eq!(list[0]["name"], "Anton");
     assert_eq!(list[0]["origin"], "project", "{list}");
 
@@ -496,7 +453,7 @@ async fn a_patch_is_applied_from_a_file_in_the_project() {
     let (state, addr, _dir) = daemon().await;
     let root = state.config.project_root();
     std::fs::create_dir_all(root.join("patches")).unwrap();
-    let ops: Vec<serde_json::Value> = (0..200).map(|i| serde_json::json!({ "op": "add", "path": format!("/bin/c{i}"), "value": { "name": format!("Colour {i}"), "source": { "color": "#102030" } } })).collect();
+    let ops: Vec<Value> = (0..200).map(|i| json!({ "op": "add", "path": format!("/bin/c{i}"), "value": { "name": format!("Colour {i}"), "source": { "color": "#102030" } } })).collect();
     std::fs::write(root.join("patches/diff.json"), serde_json::to_string(&ops).unwrap()).unwrap();
     let rev = state.project.read().unwrap().revision;
 
@@ -512,12 +469,12 @@ async fn a_patch_is_applied_from_a_file_in_the_project() {
     std::os::unix::fs::symlink(elsewhere.path().join("outside.json"), root.join("patches/link.json")).unwrap();
     std::fs::write(root.join("patches/notes.json"), r#"{ "patch": [] }"#).unwrap();
     for (body, says) in [
-        (serde_json::json!({ "patch_path": "patches/link.json" }), "not inside the project"),
-        (serde_json::json!({ "patch_path": elsewhere.path().join("outside.json") }), "not inside the project"),
-        (serde_json::json!({ "patch_path": "patches/notes.json" }), "not a JSON Patch"),
-        (serde_json::json!({ "patch_path": "patches/missing.json" }), "cannot read"),
-        (serde_json::json!({ "patch_path": "patches/diff.json", "patch": [] }), "one of the two"),
-        (serde_json::json!({}), "one of the two"),
+        (json!({ "patch_path": "patches/link.json" }), "not inside the project"),
+        (json!({ "patch_path": elsewhere.path().join("outside.json") }), "not inside the project"),
+        (json!({ "patch_path": "patches/notes.json" }), "not a JSON Patch"),
+        (json!({ "patch_path": "patches/missing.json" }), "cannot read"),
+        (json!({ "patch_path": "patches/diff.json", "patch": [] }), "one of the two"),
+        (json!({}), "one of the two"),
     ] {
         let (status, answer) = post(&addr, "/api/project/patch", &body.to_string());
         assert!(status.contains("400") && answer["error"].as_str().unwrap().contains(says), "{body}: {status} {answer}");
@@ -530,7 +487,7 @@ async fn a_document_is_canonicalised_as_the_daemon_stores_it() {
     let (state, addr, _dir) = daemon().await;
     let script = PROJECT.replace(r#""version": 7"#, r#""version": 1"#).replace(r#""label": """#, r#""label": "", "group": """#);
     let rev = state.project.read().unwrap().revision;
-    let (status, _, body) = request(&addr, "POST", "/api/project/canonical", &script);
+    let (status, _, body) = request(&addr, "POST", "/api/project/canonical", &script, "");
     assert!(status.contains("200"), "{status}: {body}");
     assert_eq!(body, kuma_core::canonical(&script).unwrap());
     assert!(!body.contains("\"group\""), "an empty group is not stored: {body}");
@@ -561,7 +518,7 @@ async fn validation_names_text_the_fonts_will_not_draw() {
     }
     let (status, body) = get_body(&addr, "/api/project/validate");
     assert!(status.contains("200"), "{status}");
-    let issues = serde_json::from_str::<serde_json::Value>(&body).unwrap()["issues"].clone();
+    let issues = serde_json::from_str::<Value>(&body).unwrap()["issues"].clone();
     let at = |path: &str| issues.as_array().unwrap().iter().filter(|i| i["path"] == path).map(|i| i["message"].as_str().unwrap().to_string()).collect::<Vec<_>>();
     let kanji = at("/bin/kanji/source/vars/label");
     assert!(kanji.iter().any(|m| m.contains("ける承") && m.contains("Anton")), "{issues}");
@@ -589,7 +546,7 @@ async fn an_entry_sets_its_page_language_with_a_lang_var() {
     assert!(doc.starts_with("<!doctype html><html lang=\"en\">"), "{doc}");
 
     let (_, body) = get_body(&addr, "/api/project/validate");
-    let issues = serde_json::from_str::<serde_json::Value>(&body).unwrap()["issues"].clone();
+    let issues = serde_json::from_str::<Value>(&body).unwrap()["issues"].clone();
     let cjk: Vec<&str> = issues.as_array().unwrap().iter().filter(|i| i["message"].as_str().unwrap().contains("CJK")).map(|i| i["path"].as_str().unwrap()).collect();
     assert_eq!(cjk, ["/bin/en/source/vars/label"], "{issues}");
 }
@@ -599,9 +556,9 @@ async fn the_cache_is_measured_and_pruned_over_http() {
     let (state, addr, dir) = daemon().await;
     std::fs::create_dir_all(dir.path().join(".kuma/bakes/stale")).unwrap();
     let (_, body) = get_body(&addr, "/api/cache");
-    assert_eq!(serde_json::from_str::<serde_json::Value>(&body).unwrap()["bakes"]["entries"], 1, "{body}");
-    let (_, _, body) = request(&addr, "POST", "/api/cache/prune", "{}");
-    let id = serde_json::from_str::<serde_json::Value>(&body).unwrap()["job"].as_u64().unwrap();
+    assert_eq!(serde_json::from_str::<Value>(&body).unwrap()["bakes"]["entries"], 1, "{body}");
+    let (_, _, body) = request(&addr, "POST", "/api/cache/prune", "{}", "");
+    let id = serde_json::from_str::<Value>(&body).unwrap()["job"].as_u64().unwrap();
     let start = std::time::Instant::now();
     while !state.jobs.get(id).unwrap().state.is_final() {
         assert!(start.elapsed() < std::time::Duration::from_secs(10));
@@ -613,12 +570,12 @@ async fn the_cache_is_measured_and_pruned_over_http() {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_sample_job_ends_with_the_frames_or_the_reason() {
     let (_state, addr, _dir) = daemon().await;
-    let finished = |body: &str| -> serde_json::Value {
-        let (status, _, body) = request(&addr, "POST", "/api/sample/job", body);
+    let finished = |body: &str| -> Value {
+        let (status, _, body) = request(&addr, "POST", "/api/sample/job", body, "");
         assert!(status.contains("200"), "{status} {body}");
-        let id = serde_json::from_str::<serde_json::Value>(&body).unwrap()["job"].as_u64().expect("a job id");
+        let id = serde_json::from_str::<Value>(&body).unwrap()["job"].as_u64().expect("a job id");
         for _ in 0..600 {
-            let job: serde_json::Value = serde_json::from_str(&get_body(&addr, &format!("/api/jobs/{id}")).1).unwrap();
+            let job: Value = serde_json::from_str(&get_body(&addr, &format!("/api/jobs/{id}")).1).unwrap();
             if matches!(job["state"].as_str(), Some("done" | "failed" | "cancelled")) {
                 assert_eq!(job["kind"], "sample");
                 return job;
@@ -653,28 +610,23 @@ async fn a_library_is_the_projects_and_an_edit() {
     let (state, addr, dir) = daemon().await;
     let house = dir.path().join("house");
     let blueprint = house.join("blueprints/house-tag");
-    std::fs::create_dir_all(&blueprint).unwrap();
-    std::fs::write(blueprint.join("overlay.json"), r#"{ "name": "House tag" }"#).unwrap();
-    std::fs::write(blueprint.join("index.html"), "<html><body data-composition-id=\"root\"></body></html>").unwrap();
+    common::overlay(&blueprint, r#"{ "name": "House tag" }"#);
     std::fs::create_dir_all(house.join("blueprints/_vendor")).unwrap();
     std::fs::write(house.join("blueprints/_vendor/house.js"), "// house").unwrap();
     std::fs::create_dir_all(dir.path().join("not-one")).unwrap();
     let user_library = || std::fs::read_dir(dir.path().join("library")).unwrap().map(|e| e.unwrap().file_name()).collect::<std::collections::BTreeSet<_>>();
     let before = user_library();
 
-    let post = |path: &str, body: serde_json::Value| {
-        let (status, _, body) = request(&addr, "POST", path, &body.to_string());
-        (status, serde_json::from_str::<serde_json::Value>(&body).unwrap_or_default())
-    };
-    let listed = || serde_json::from_str::<serde_json::Value>(&get_body(&addr, "/api/libraries").1).unwrap();
-    let tagged = |out: &serde_json::Value| out["blueprints"].as_array().unwrap().iter().any(|b| b["id"] == "house-tag");
-    let (status, _) = post("/api/libraries", serde_json::json!({ "path": dir.path().join("not-one") }));
+    let post = |path: &str, body: Value| call(&addr, "POST", path, body);
+    let listed = || serde_json::from_str::<Value>(&get_body(&addr, "/api/libraries").1).unwrap();
+    let tagged = |out: &Value| out["blueprints"].as_array().unwrap().iter().any(|b| b["id"] == "house-tag");
+    let (status, _) = post("/api/libraries", json!({ "path": dir.path().join("not-one") }));
     assert!(status.contains("400"), "a folder with no library in it is refused: {status}");
 
-    let (status, out) = post("/api/libraries", serde_json::json!({ "path": house.join("blueprints"), "origin": "ui: add library" }));
+    let (status, out) = post("/api/libraries", json!({ "path": house.join("blueprints"), "origin": "ui: add library" }));
     assert!(status.contains("200"), "{status} {out}");
-    assert_eq!((&out["library"]["name"], &out["library"]["source"]), (&serde_json::json!("house"), &serde_json::json!("project")));
-    assert_eq!(out["library"]["contents"]["blueprints"], serde_json::json!(["house-tag"]));
+    assert_eq!((&out["library"]["name"], &out["library"]["source"]), (&json!("house"), &json!("project")));
+    assert_eq!(out["library"]["contents"]["blueprints"], json!(["house-tag"]));
     assert_eq!(state.project.read().unwrap().libraries, ["house"], "in the document, named from the project's folder");
     let all = listed();
     let names: Vec<(&str, &str)> = all["libraries"].as_array().unwrap().iter().map(|l| (l["name"].as_str().unwrap(), l["source"].as_str().unwrap())).collect();
@@ -683,26 +635,26 @@ async fn a_library_is_the_projects_and_an_edit() {
     for file in ["house.js", "kuma.js"] {
         assert!(get(&addr, &format!("/vendor/{file}")).0.contains("200"), "{file}");
     }
-    let (_, again) = post("/api/libraries", serde_json::json!({ "path": house }));
+    let (_, again) = post("/api/libraries", json!({ "path": house }));
     assert!(again["revision"].is_null(), "named once: {again}");
     assert_eq!(user_library(), before, "nothing written outside the project");
 
-    assert!(post("/api/project/undo", serde_json::json!({})).0.contains("200"));
+    assert!(post("/api/project/undo", json!({})).0.contains("200"));
     assert!(state.project.read().unwrap().libraries.is_empty());
     assert!(!tagged(&listed()));
     assert!(get(&addr, "/vendor/house.js").0.contains("404"));
 
-    assert!(post("/api/project/redo", serde_json::json!({})).0.contains("200"));
-    let (status, out) = post("/api/libraries/remove", serde_json::json!({ "path": "house" }));
+    assert!(post("/api/project/redo", json!({})).0.contains("200"));
+    let (status, out) = post("/api/libraries/remove", json!({ "path": "house" }));
     assert!(status.contains("200"), "{status} {out}");
     assert!(!tagged(&listed()));
     assert!(blueprint.join("overlay.json").is_file(), "its folder is left as it was");
-    let (status, _) = post("/api/libraries/remove", serde_json::json!({ "path": dir.path().join("library") }));
+    let (status, _) = post("/api/libraries/remove", json!({ "path": dir.path().join("library") }));
     assert!(status.contains("400"), "the user library is not the project's to remove: {status}");
 
     // An edit the validator refuses says why, as any other does.
     std::fs::remove_dir_all(dir.path().join("overlays/probe")).unwrap();
-    let (status, refused) = post("/api/libraries", serde_json::json!({ "path": house }));
+    let (status, refused) = post("/api/libraries", json!({ "path": house }));
     assert!(status.contains("422") && refused["issues"][0]["message"].is_string(), "{status} {refused}");
 }
 
@@ -719,33 +671,30 @@ async fn a_library_says_what_it_holds() {
         std::fs::create_dir_all(house.join(file).parent().unwrap()).unwrap();
         std::fs::write(house.join(file), text).unwrap();
     }
-    let post = |path: &str, body: serde_json::Value| {
-        let (status, _, body) = request(&addr, "POST", path, &body.to_string());
-        (status, serde_json::from_str::<serde_json::Value>(&body).unwrap_or_default())
-    };
-    assert!(post("/api/libraries", serde_json::json!({ "path": house })).0.contains("200"));
+    let post = |path: &str, body: Value| call(&addr, "POST", path, body);
+    assert!(post("/api/libraries", json!({ "path": house })).0.contains("200"));
 
     let (_, body) = get_body(&addr, "/api/libraries?detail=true");
-    let listed: serde_json::Value = serde_json::from_str(&body).unwrap();
+    let listed: Value = serde_json::from_str(&body).unwrap();
     let contents = &listed["libraries"].as_array().unwrap().iter().find(|l| l["source"] == "project").unwrap()["contents"];
-    assert_eq!(contents["presets"], serde_json::json!(["house-dim"]));
-    assert_eq!(contents["design_systems"], serde_json::json!(["house"]));
+    assert_eq!(contents["presets"], json!(["house-dim"]));
+    assert_eq!(contents["design_systems"], json!(["house"]));
     assert_eq!(contents["docs"][0].as_str().map(|d| d.ends_with("house/README.md")), Some(true), "{contents}");
 
     let (_, body) = get_body(&addr, "/api/presets/effects");
-    let presets: serde_json::Value = serde_json::from_str(&body).unwrap();
+    let presets: Value = serde_json::from_str(&body).unwrap();
     let dim = presets.as_array().unwrap().iter().find(|p| p["id"] == "house-dim").unwrap();
     assert!(dim["library"].as_str().is_some_and(|l| l.ends_with("house")), "{dim}");
 
     let (_, body) = get_body(&addr, "/api/design-systems");
-    let systems: serde_json::Value = serde_json::from_str(&body).unwrap();
+    let systems: Value = serde_json::from_str(&body).unwrap();
     assert_eq!(systems["design_systems"][0]["id"], "house");
     assert_eq!(systems["design_systems"][0]["this_project"], false);
-    let (status, out) = post("/api/design-systems/house", serde_json::json!({}));
+    let (status, out) = post("/api/design-systems/house", json!({}));
     assert!(status.contains("200"), "{status} {out}");
     assert_eq!(std::fs::read_to_string(dir.path().join("design-system/tokens.css")).unwrap(), ":root { --paper: #f4ecd8; }");
-    assert!(post("/api/design-systems/house", serde_json::json!({})).0.contains("400"), "not replaced unasked");
-    assert!(post("/api/design-systems/house", serde_json::json!({ "force": true })).0.contains("200"));
+    assert!(post("/api/design-systems/house", json!({})).0.contains("400"), "not replaced unasked");
+    assert!(post("/api/design-systems/house", json!({ "force": true })).0.contains("200"));
     let (_, body) = get_body(&addr, "/api/design-systems");
-    assert_eq!(serde_json::from_str::<serde_json::Value>(&body).unwrap()["design_systems"][0]["this_project"], true);
+    assert_eq!(serde_json::from_str::<Value>(&body).unwrap()["design_systems"][0]["this_project"], true);
 }

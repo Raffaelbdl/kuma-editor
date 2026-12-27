@@ -2,31 +2,17 @@
 //! replaced.
 
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 
 use kuma_core::{BinSource, MediaKind};
 use kuma_daemon::media::{self, AddHow};
-use kuma_daemon::{AppState, Config, Libraries};
 use serde_json::json;
 
-fn state(dir: &Path) -> Arc<AppState> {
-    let repo = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..").canonicalize().unwrap();
-    let config = Config { project_file: dir.join("t.kuma.json"), repo_root: repo.clone(), libraries: Libraries::new(repo.join("library")), bind: "127.0.0.1:0".parse().unwrap() };
-    Arc::new(AppState::load(config).unwrap())
-}
+mod common;
+use common::{edit, lavfi, load_new, revision};
 
 fn beep(path: &Path, seconds: u32) {
     std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-    kuma_overlay::media::ffmpeg(&["-f".into(), "lavfi".into(), "-i".into(), format!("sine=duration={seconds}"), path.to_string_lossy().into_owned()]).unwrap();
-}
-
-fn patch(state: &AppState, ops: serde_json::Value) {
-    let ops: Vec<json_patch::PatchOperation> = serde_json::from_value(ops).unwrap();
-    state.apply_patch(&ops, None, "test", &[]).unwrap();
-}
-
-fn revision(state: &AppState) -> u64 {
-    state.project.read().unwrap().revision
+    lavfi(&format!("sine=duration={seconds}"), &[], path);
 }
 
 fn skipped(added: &media::Added) -> Vec<(String, String)> {
@@ -40,7 +26,7 @@ fn a_folder_of_media_is_added_in_one_edit_and_says_what_it_passed_over() {
         return;
     }
     let dir = tempfile::tempdir().unwrap();
-    let state = state(dir.path());
+    let state = load_new(dir.path());
     let media = dir.path().join("media");
     for name in ["01 intro.wav", "take-b.wav", "take_b.wav", ".hidden.wav", "more/deep.wav"] {
         beep(&media.join(name), 1);
@@ -49,7 +35,7 @@ fn a_folder_of_media_is_added_in_one_edit_and_says_what_it_passed_over() {
     std::fs::write(media.join("logo.svg"), "<svg xmlns='http://www.w3.org/2000/svg'/>").unwrap();
     std::fs::create_dir_all(media.join("card")).unwrap();
     std::fs::write(media.join("card/overlay.json"), "{}").unwrap();
-    patch(&state, json!([{ "op": "add", "path": "/bin/clips", "value": { "source": { "folder": true } } }]));
+    edit(&state, json!([{ "op": "add", "path": "/bin/clips", "value": { "source": { "folder": true } } }])).unwrap();
     let before = revision(&state);
 
     let how = AddHow { parent: Some("clips".into()), ..Default::default() };
@@ -92,7 +78,7 @@ fn a_list_of_files_is_one_edit_and_one_bad_file_refuses_it_whole() {
         return;
     }
     let dir = tempfile::tempdir().unwrap();
-    let state = state(dir.path());
+    let state = load_new(dir.path());
     for name in ["a.wav", "b.wav", "c.wav"] {
         beep(&dir.path().join(name), 1);
     }
@@ -121,7 +107,7 @@ fn a_replaced_file_is_probed_again_on_asking_and_only_what_changed_is_written() 
         return;
     }
     let dir = tempfile::tempdir().unwrap();
-    let state = state(dir.path());
+    let state = load_new(dir.path());
     beep(&dir.path().join("a.wav"), 1);
     beep(&dir.path().join("b.wav"), 1);
     media::add(&state, &["a.wav".into(), "b.wav".into()], AddHow::default(), None, "test").unwrap();
@@ -143,18 +129,18 @@ fn a_replaced_file_is_probed_again_on_asking_and_only_what_changed_is_written() 
     assert!(media::reprobe(&state, Some(&["main".into()]), None, "test").is_err(), "a sequence has no file");
 
     let clip = dir.path().join("v.mp4");
-    kuma_overlay::media::ffmpeg(&["-f".into(), "lavfi".into(), "-i".into(), "testsrc=duration=2:size=64x48".into(), "-pix_fmt".into(), "yuv420p".into(), clip.to_string_lossy().into_owned()]).unwrap();
+    lavfi("testsrc=duration=2:size=64x48", &["-pix_fmt", "yuv420p"], &clip);
     media::add(&state, &[clip.clone()], AddHow::default(), None, "test").unwrap();
     let place = json!([{ "op": "add", "path": "/bin/main/source/tracks/0/clips/-", "value": { "id": "c1", "start": 0, "end": 1, "bin": "v", "in": 0.5 } }]);
-    patch(&state, place);
-    kuma_overlay::media::ffmpeg(&["-f".into(), "lavfi".into(), "-i".into(), "color=size=64x48".into(), "-frames:v".into(), "1".into(), "-c:v".into(), "png".into(), "-f".into(), "image2".into(), clip.to_string_lossy().into_owned()]).unwrap();
+    edit(&state, place).unwrap();
+    lavfi("color=size=64x48", &["-frames:v", "1", "-c:v", "png", "-f", "image2"], &clip);
     let before = revision(&state);
     let e = media::reprobe(&state, Some(&["v".into()]), None, "test").unwrap_err();
     let Some(kuma_core::EditError::Invalid(issues)) = e.downcast_ref() else { panic!("{e:#}") };
     assert!(issues.iter().any(|i| i.path.ends_with("/clips/0/in")), "{issues:?}");
     assert_eq!(revision(&state), before);
     let unplace = json!([{ "op": "replace", "path": "/bin/main/source/tracks/0/clips/0/in", "value": 0 }]);
-    patch(&state, unplace);
+    edit(&state, unplace).unwrap();
     let out = reprobe(Some(&["v".into()]), None);
     assert_eq!(out["changed"][0]["changes"]["kind"], json!({ "from": "video", "to": "image" }), "{out}");
     assert!(matches!(state.project.read().unwrap().bin["v"].source, BinSource::File { kind: MediaKind::Image, .. }));

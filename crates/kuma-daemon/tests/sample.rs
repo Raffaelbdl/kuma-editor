@@ -3,7 +3,9 @@
 use std::sync::Arc;
 
 use kuma_daemon::jobs::{overlay_project, sample_frames, SampleRequest};
-use kuma_daemon::{AppState, Config, Libraries};
+use kuma_daemon::AppState;
+
+mod common;
 
 const PROJECT: &str = r##"{
   "version": 7, "name": "t", "master": "main",
@@ -22,21 +24,8 @@ const PROJECT: &str = r##"{
 
 fn fixture() -> (Arc<AppState>, tempfile::TempDir) {
     let dir = tempfile::tempdir().unwrap();
-    let project_file = dir.path().join("t.kuma.json");
-    std::fs::write(&project_file, PROJECT).unwrap();
-
-    let tpl = dir.path().join("overlays/probe");
-    std::fs::create_dir_all(&tpl).unwrap();
-    std::fs::write(tpl.join("overlay.json"), r#"{ "name": "Probe", "duration_default": 3 }"#).unwrap();
-    std::fs::write(tpl.join("index.html"), "<html><body data-composition-id=\"root\"></body></html>").unwrap();
-
-    let config = Config {
-        project_file,
-        repo_root: std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../.."),
-        libraries: Libraries::new(dir.path().join("library")),
-        bind: "127.0.0.1:0".parse().unwrap(),
-    };
-    (Arc::new(AppState::load(config).unwrap()), dir)
+    common::overlay(&dir.path().join("overlays/probe"), r#"{ "name": "Probe", "duration_default": 3 }"#);
+    (Arc::new(common::load(dir.path(), PROJECT)), dir)
 }
 
 fn req(overlay: Option<&str>, sequence: Option<&str>) -> SampleRequest {

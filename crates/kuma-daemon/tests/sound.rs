@@ -3,7 +3,11 @@
 use std::sync::Arc;
 
 use kuma_daemon::sound::{normalize, sync, NormalizeRequest, SyncPair, SyncRequest};
-use kuma_daemon::{AppState, Config, Libraries};
+use kuma_daemon::AppState;
+use serde_json::json;
+
+mod common;
+use common::edit;
 
 const PROJECT: &str = r##"{
   "version": 12, "name": "t", "master": "main",
@@ -35,27 +39,18 @@ fn fixture() -> (Arc<AppState>, tempfile::TempDir) {
     };
     camera("3.3", "cam.mp4");
     camera("0", "cam2.mp4");
-    let project_file = dir.path().join("t.kuma.json");
-    std::fs::write(&project_file, PROJECT).unwrap();
-    let config = Config {
-        project_file,
-        repo_root: std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../.."),
-        libraries: Libraries::new(dir.path().join("library")),
-        bind: "127.0.0.1:0".parse().unwrap(),
-    };
-    let state = Arc::new(AppState::load(config).unwrap());
+    let state = Arc::new(common::load(dir.path(), PROJECT));
     let files: Vec<std::path::PathBuf> = ["cam.mp4", "cam2.mp4", "mic.wav", "mic2.wav", "other.wav"].map(std::path::PathBuf::from).to_vec();
     kuma_daemon::media::add(&state, &files, Default::default(), None, "test").unwrap();
     (state, dir)
 }
 
 fn place_cameras(state: &AppState) {
-    let clips = serde_json::json!([
+    let clips = json!([
         { "id": "cam", "start": 2, "end": 12, "bin": "cam", "in": 1 },
         { "id": "cam2", "start": 14, "end": 24, "bin": "cam2" }
     ]);
-    let ops: Vec<json_patch::PatchOperation> = serde_json::from_value(serde_json::json!([{ "op": "add", "path": "/bin/main/source/tracks/0/clips", "value": clips }])).unwrap();
-    state.apply_patch(&ops, None, "test", &[]).unwrap();
+    edit(state, json!([{ "op": "add", "path": "/bin/main/source/tracks/0/clips", "value": clips }])).unwrap();
 }
 
 fn tools(melt: bool) -> bool {
@@ -136,24 +131,23 @@ fn an_entry_is_brought_to_a_loudness_through_its_own_chain() {
     }
     let (state, _dir) = fixture();
     let set_chain = |chain: serde_json::Value| {
-        let ops: Vec<json_patch::PatchOperation> = serde_json::from_value(serde_json::json!([
+        edit(&state, json!([
             { "op": "add", "path": "/bin/mic/effects", "value": chain }, { "op": "add", "path": "/bin/mic/volume", "value": 1.0 }
         ])).unwrap();
-        state.apply_patch(&ops, None, "test", &[]).unwrap();
     };
 
-    set_chain(serde_json::json!([{ "type": "high_pass", "freq": 80 }, { "type": "limiter", "ceiling": -2, "attack": 1, "release": 20 }]));
+    set_chain(json!([{ "type": "high_pass", "freq": 80 }, { "type": "limiter", "ceiling": -2, "attack": 1, "release": 20 }]));
     let out = level(&state, "mic", -20.0).unwrap();
     assert!((num(&out["after"]) + 20.0).abs() <= 0.1 && out["passes"].as_u64() <= Some(3), "{out:#}");
     assert!(num(&out["true_peak"]) < -0.5, "the limiter after the gain holds the peaks: {out:#}");
     let volume = state.project.read().unwrap().bin["mic"].volume;
     assert!((volume - num(&out["volume"])).abs() < 1e-9 && volume != 1.0, "the entry's volume is the edit: {volume}");
 
-    set_chain(serde_json::json!([{ "type": "compressor", "threshold": -30, "ratio": 3 }, { "type": "volume" }, { "type": "limiter", "ceiling": -2 }]));
+    set_chain(json!([{ "type": "compressor", "threshold": -30, "ratio": 3 }, { "type": "volume" }, { "type": "limiter", "ceiling": -2 }]));
     let out = level(&state, "mic", -18.0).unwrap();
     assert!((num(&out["after"]) + 18.0).abs() <= 0.15 && out["passes"].as_u64() <= Some(3), "{out:#}");
 
-    set_chain(serde_json::json!([{ "type": "compressor", "threshold": -30, "ratio": 3 }, { "type": "limiter", "ceiling": -2 }]));
+    set_chain(json!([{ "type": "compressor", "threshold": -30, "ratio": 3 }, { "type": "limiter", "ceiling": -2 }]));
     let out = level(&state, "mic", -22.0).unwrap();
     assert!((num(&out["after"]) + 22.0).abs() <= 0.15, "{out:#}");
     let rev = state.project.read().unwrap().revision;

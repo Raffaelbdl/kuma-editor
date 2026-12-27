@@ -1,18 +1,14 @@
 //! `plans::apply`: a document a script wrote becomes the project in one edit.
 
-use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::path::Path;
 
 use kuma_core::EditError;
 use kuma_daemon::plans::{self, PlanRequest};
-use kuma_daemon::{AppState, Config, Libraries};
+use kuma_daemon::AppState;
 use serde_json::{json, Value};
 
-fn state(dir: &Path) -> Arc<AppState> {
-    let repo = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..").canonicalize().unwrap();
-    let config = Config { project_file: dir.join("t.kuma.json"), repo_root: repo.clone(), libraries: Libraries::new(repo.join("library")), bind: "127.0.0.1:0".parse().unwrap() };
-    Arc::new(AppState::load(config).unwrap())
-}
+mod common;
+use common::{load_new, revision};
 
 fn plan(clips: &[(&str, f64, f64)], markers: Value) -> String {
     let clips: Vec<Value> = clips.iter().map(|(id, s, e)| json!({ "id": id, "start": s, "end": e, "bin": "black" })).collect();
@@ -34,14 +30,10 @@ fn clips(state: &AppState) -> Vec<(String, f64)> {
     p.seq("main").unwrap().tracks[0].clips.iter().map(|c| (c.id.clone(), c.end)).collect()
 }
 
-fn revision(state: &AppState) -> u64 {
-    state.project.read().unwrap().revision
-}
-
 #[test]
 fn a_plan_is_applied_and_the_next_keeps_the_editors_changes() {
     let dir = tempfile::tempdir().unwrap();
-    let st = state(dir.path());
+    let st = load_new(dir.path());
     let req = write(dir.path(), &plan(&[("c1", 0.0, 2.0), ("c2", 2.0, 4.0)], json!([])));
 
     let first = plans::apply(&st, &req).unwrap();
@@ -85,7 +77,7 @@ fn a_plan_is_applied_and_the_next_keeps_the_editors_changes() {
 #[test]
 fn a_plan_can_change_the_markers_it_left() {
     let dir = tempfile::tempdir().unwrap();
-    let st = state(dir.path());
+    let st = load_new(dir.path());
     let markers = || -> Vec<(f64, String, Option<String>)> {
         st.project.read().unwrap().seq("main").unwrap().markers.iter().map(|m| (m.t, m.label.clone(), m.origin.clone())).collect()
     };
@@ -115,7 +107,7 @@ fn a_plan_can_change_the_markers_it_left() {
 #[test]
 fn a_dry_run_and_a_refused_plan_change_nothing() {
     let dir = tempfile::tempdir().unwrap();
-    let st = state(dir.path());
+    let st = load_new(dir.path());
     let req = write(dir.path(), &plan(&[("c1", 0.0, 2.0)], json!([])));
 
     let dry = plans::apply(&st, &PlanRequest { dry_run: true, ..req.clone() }).unwrap();

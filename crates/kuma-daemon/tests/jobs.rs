@@ -5,8 +5,11 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{mpsc, Arc};
 use std::time::{Duration, Instant};
 
-use kuma_daemon::jobs::{self, CancelError, Job, JobState, RenderRequest};
-use kuma_daemon::{AppState, Config, Libraries};
+use kuma_daemon::jobs::{self, CancelError, JobState, RenderRequest};
+use kuma_daemon::AppState;
+
+mod common;
+use common::{ended, wait_for};
 
 const PROJECT: &str = r##"{
   "version": 1, "name": "t", "master": "main",
@@ -23,27 +26,7 @@ const PROJECT: &str = r##"{
 
 fn fixture() -> (Arc<AppState>, tempfile::TempDir) {
     let dir = tempfile::tempdir().unwrap();
-    let project_file = dir.path().join("t.kuma.json");
-    std::fs::write(&project_file, PROJECT).unwrap();
-    let config = Config {
-        project_file,
-        repo_root: std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../.."),
-        libraries: Libraries::new(dir.path().join("library")),
-        bind: "127.0.0.1:0".parse().unwrap(),
-    };
-    (Arc::new(AppState::load(config).unwrap()), dir)
-}
-
-fn wait_for(state: &AppState, id: u64, what: &str, done: impl Fn(&Job) -> bool) -> Job {
-    let start = Instant::now();
-    loop {
-        let job = state.jobs.get(id).unwrap();
-        if done(&job) {
-            return job;
-        }
-        assert!(start.elapsed() < Duration::from_secs(60), "job {id} never {what}: {job:?}");
-        std::thread::sleep(Duration::from_millis(20));
-    }
+    (Arc::new(common::load(dir.path(), PROJECT)), dir)
 }
 
 fn lane_job(state: &Arc<AppState>, release: mpsc::Receiver<()>, ran: Arc<AtomicBool>) -> u64 {
@@ -75,7 +58,7 @@ async fn renders_queue_and_a_queued_one_cancels_without_starting() {
     assert_eq!(state.jobs.get(c).unwrap().state, JobState::Queued);
 
     jobs::cancel(&state, b).unwrap();
-    let job = wait_for(&state, b, "finished", |j| j.state.is_final());
+    let job = ended(&state, b);
     assert_eq!(job.state, JobState::Cancelled);
     assert!(!ran_b.load(Ordering::SeqCst), "a render cancelled in the queue must never start");
 
@@ -104,7 +87,7 @@ async fn only_a_running_cancellable_job_can_be_cancelled() {
     tx.send(()).unwrap();
 
     let quick = jobs::spawn_cancellable(state.clone(), "render", serde_json::Value::Null, None, |_, _| Ok(serde_json::Value::Null));
-    wait_for(&state, quick, "finished", |j| j.state.is_final());
+    ended(&state, quick);
     assert!(matches!(jobs::cancel(&state, quick), Err(CancelError::Finished(_))));
 }
 
@@ -112,7 +95,7 @@ async fn only_a_running_cancellable_job_can_be_cancelled() {
 async fn clearing_forgets_finished_jobs_and_keeps_live_ones() {
     let (state, _dir) = fixture();
     let finished = jobs::spawn(state.clone(), "bake", |_| Ok(serde_json::Value::Null));
-    wait_for(&state, finished, "finished", |j| j.state.is_final());
+    ended(&state, finished);
     let (tx, rx) = mpsc::channel::<()>();
     let live = jobs::spawn(state.clone(), "bake", move |_| {
         let _ = rx.recv();
@@ -140,7 +123,7 @@ async fn a_cancelled_render_stops_melt_and_leaves_nothing() {
     assert!(!job.state.is_final(), "finished before it could be cancelled: {job:?}");
     jobs::cancel(&state, id).unwrap();
     let start = Instant::now();
-    let job = wait_for(&state, id, "finished", |j| j.state.is_final());
+    let job = ended(&state, id);
     assert_eq!(job.state, JobState::Cancelled);
     assert!(start.elapsed() < Duration::from_secs(20), "melt outlived its cancel");
     assert!(!output.exists(), "a cancelled render left {}", output.display());

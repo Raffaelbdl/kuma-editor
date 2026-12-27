@@ -1,25 +1,4 @@
 // The overlay workbench: one overlay entry, on its own, in its own time.
-//
-// Kdenlive opens a title in its own editor rather than making you scrub the timeline to
-// see it, and an overlay wants the same: the bin entry is *what is shown*, and it is a
-// whole thing before any clip says *when*. So nothing here touches the sequence — the
-// playhead does not move, no clip is created, and the length below the stage is what this
-// panel is looking at, not a document value.
-//
-// What it is for is iterating. Three loops meet here:
-//
-//   - **vars**: edited in the inspector, which is where a bin entry is edited. Selecting
-//     the entry is how this panel offers them, rather than growing a second copy that
-//     would have to be kept in step with the first.
-//   - **markup**: `Reload` re-reads the entry's folder and rebuilds the document, so an
-//     overlay being written in an editor is one click from being on screen.
-//   - **variants**: `Duplicate` adds a second entry on the same folder, so a variant
-//     wording costs nothing.
-//
-// The backdrop and the frame picker are the same idea as a design tool's device frames:
-// an overlay is transparent and must survive both orientations (the overlay contract
-// requires it), so you need to see it over something, and in a frame the project is not
-// necessarily in.
 
 import { api } from "../api";
 import { Cmd, command, type Step, stepSeconds } from "../commands";
@@ -31,8 +10,7 @@ import { fmtTime, isOverlayEntry, store, toast } from "../store";
 import type { Project } from "../types";
 import { isOverlaySource } from "../types";
 
-/** What sits behind the overlay. Alpha is the default because the first question about an
- *  overlay is what it does *not* cover. */
+/** What sits behind the overlay. */
 const BACKDROPS = [
   { value: "alpha", label: "alpha" },
   { value: "dark", label: "dark" },
@@ -40,8 +18,7 @@ const BACKDROPS = [
   { value: "frame", label: "frame at playhead" },
 ];
 
-/** Frames to check an overlay in. `project` is the real one; the rest are the sizes an
- *  overlay is required to survive, and picking one changes nothing about the project. */
+/** Frames to check an overlay in. */
 const FRAMES: Record<string, [number, number] | null> = {
   project: null,
   "16:9": [1920, 1080],
@@ -71,8 +48,7 @@ export class Workbench {
 
   /** Where each entry was left, so flipping between tabs keeps your place. */
   private times = new Map<string, number>();
-  /** The length each entry is being looked at, seconds. Not a document value: an entry
-   *  has no length until a clip gives it one. */
+  /** The length each entry is being looked at, seconds. */
   private lengths = new Map<string, number>();
   private frame = "project";
   private backdropKind = "alpha";
@@ -86,8 +62,8 @@ export class Workbench {
   constructor(private host: HTMLElement) {
     this.build();
     store.select((s) => [s.project, s.tab, s.manifests, s.entries], () => this.update());
-    // The backdrop is a frame of the sequence, so it follows the playhead — but only when
-    // it is the one being shown, and never while something is being dragged over it.
+    // The backdrop is a frame of the sequence, so it follows the playhead — but only when it is the
+    // one being shown, and never while something is being dragged over it.
     store.select((s) => [s.playhead], () => { if (this.backdropKind === "frame" && this.active()) this.loadShot(); });
     new ResizeObserver(() => this.layout()).observe(this.stageHost);
     command(Cmd.overlayTogglePlay, "Play/Pause Overlay", () => this.togglePlay());
@@ -152,9 +128,7 @@ export class Workbench {
     return this.lengths.get(id) ?? overlayDuration(store.state.project?.bin[id]);
   }
 
-  /** Where the entry was left; the first time, the middle of its length — past any
-   *  entrance and before the exit, so a title just made from the bin is on screen to be
-   *  styled rather than a blank frame at 0 waiting to fade in. */
+  /** Where the entry was left; the first time, the middle of its length. */
   private time(): number {
     return Math.min(this.times.get(store.state.tab) ?? this.length() / 2, this.length());
   }
@@ -193,8 +167,8 @@ export class Workbench {
     this.shot.style.display = this.backdropKind === "frame" ? "" : "none";
     if (this.backdropKind === "frame") this.loadShot();
 
-    // The document carries the vars, the length and the frame, so any of them changing is
-    // a new document — the same rule the preview stage applies to its clip overlays.
+    // The document carries the vars, the length and the frame, so any of them changing is a new
+    // document.
     const key = JSON.stringify([id, source, len, w, h, p!.fps]);
     if (key !== this.key) {
       this.key = key;
@@ -204,8 +178,7 @@ export class Workbench {
     this.setTime(this.time());
   }
 
-  /** (Re)create the iframe. A fresh document is the only honest reload: the overlay's
-   *  scripts read `window.kuma` once, at load. */
+  /** (Re)create the iframe. */
   private mount(id: string, len: number, w: number, h: number, revision: number) {
     this.ready = false;
     // Only reached when the document changed, and the last check was about the old one.
@@ -238,9 +211,9 @@ export class Workbench {
 
   private shotTimer = 0;
 
-  /** The engine's own picture is not reachable from here; this is the daemon's melt
-   *  snapshot, the same one the preview falls back to — and melt renders it, so a scrub
-   *  must ask once when the pointer settles rather than once per pointer move. */
+  /** The engine's own picture is not reachable from here; this is the daemon's melt snapshot,
+   *  the same one the preview falls back to — and melt renders it, so a scrub must ask once
+   *  when the pointer settles rather than once per pointer move. */
   private loadShot() {
     this.shot.style.display = "";
     clearTimeout(this.shotTimer);
@@ -249,11 +222,7 @@ export class Workbench {
     }, 250);
   }
 
-  /**
-   * Check the overlay's folder against the contract. What it reports is what would otherwise
-   * surface as a bake that times out after 45 seconds, or a frame that is quietly wrong —
-   * so it belongs next to Reload, at the point where markup has just been edited.
-   */
+  /** Check the overlay's folder against the contract. */
   private async check() {
     const id = store.state.tab;
     const item = store.state.project?.bin[id];
@@ -280,8 +249,7 @@ export class Workbench {
     } catch (e) {
       toast((e as Error).message, "err");
     }
-    // Markup can change with nothing in the document changing, so the key would not:
-    // reload unconditionally, which is what the button is for.
+    // Markup can change with nothing in the document changing, so the key would not.
     this.key = "";
     this.update();
   }
@@ -290,9 +258,7 @@ export class Workbench {
     const id = store.state.tab;
     if (!isOverlayEntry(store.state.project, id)) return;
     await placeBinItem(id, store.state.playhead, -1, this.length());
-    // Placing does not change what you are working on. `placeBinItem` selects the new
-    // clip, which is right from the timeline and wrong from here: the vars have to stay
-    // under your hands, or every placement costs you the panel you are iterating in.
+    // Placing does not change what you are working on.
     if (isOverlayEntry(store.state.project, id)) store.selectItem("bin", id);
   }
 
@@ -317,12 +283,8 @@ export class Workbench {
     else this.startPlaying();
   }
 
-  /**
-   * Play it here, on this panel's own clock. Nothing in MLT is involved: an overlay is a
-   * pure function of time and the document is already loaded, so playing it is asking for
-   * a frame per animation frame. It loops, because watching an animation once is never
-   * how you decide whether it is right.
-   */
+  /** Play it here, on this panel's own clock. It loops, because watching an animation once is
+   *  never how you decide whether it is right. */
   private startPlaying() {
     if (!this.iframe) return;
     this.playing = true;

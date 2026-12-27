@@ -1,13 +1,4 @@
 // Property editors: the small reusable controls the inspector is built from.
-//
-// One control per *shape* — a number, a vector, a bounded amount — so an effect field, a
-// overlay var and a clip field all get the same one, and `x` is dragged the same way
-// wherever you meet it. A number is a slider you can type in: drag sideways to change it,
-// click without moving to put a caret in it, `Shift` for fine and `Alt` for coarse. A
-// vector is one row wearing its axis colours, X red through W amber.
-//
-// A drag **commits once, on release**: every value here is a revision-checked patch, so
-// committing per pointermove would be a round trip per pixel and an undo history of them.
 
 import { DEAD_ZONE, dragPointer, el } from "./dom";
 
@@ -25,16 +16,11 @@ export interface NumberOpts {
   /** What colour that chip is. Spatial axes only — a label with no axis stays grey. */
   axis?: Axis;
   title?: string;
-  /** Shown but not editable — a keyed value with the playhead outside its clip, where
-   *  "the value now" is not a thing the panel can write to. */
+  /** Shown but not editable — a keyed value with the playhead outside its clip, where "the
+   *  value now" is not a thing the panel can write to. */
   readOnly?: boolean;
-  /** Hand back a setter, for a value that follows something the panel does not rebuild
-   *  for: a keyframed field follows the playhead 25 times a second, and re-rendering the
-   *  inspector at that rate is exactly what `store.select` exists to avoid. */
+  /** Hand back a setter, for a value that follows something the panel does not rebuild for. */
   live?: (set: (v: number) => void) => void;
-  /** Called with the value as it is dragged, before it is committed: for a preview of
-   *  what it would do, never an edit. */
-  input?: (v: number) => void;
 }
 
 /** A value with its own field: `{ value, commit }` plus how to show and step it. */
@@ -43,18 +29,15 @@ export type NumberPart = NumberOpts & { value: number; commit: (v: number) => vo
 /** Fine with Shift, coarse with Alt — the same on the drag and on the arrow keys. */
 const scaleOf = (e: { shiftKey: boolean; altKey: boolean }) => (e.shiftKey ? 0.1 : e.altKey ? 10 : 1);
 
-/** Snap to a multiple of the step *being dragged* — so a fine drag lands on fine values
- *  and a coarse one on round ones — and lose the float noise that makes a field read
+/** Snap to a multiple of the step *being dragged* — so a fine drag lands on fine values and a
+ *  coarse one on round ones — and lose the float noise that makes a field read
  *  `0.30000000000000004`. */
 const quantise = (v: number, q: number) => Number((Math.round(v / q) * q).toFixed(6));
 
 /** What a number looks like in a field: four decimals at most, no trailing zeros. */
 export const showNumber = (v: number) => (Number.isFinite(v) ? String(Number(v.toFixed(4))) : "");
 
-/**
- * One number: drag it sideways, or click and type. `commit` is called with the new value
- * when a drag ends or an edit is accepted, and never while dragging — see the note above.
- */
+/** One number: drag it sideways, or click and type. */
 export function numberField(initial: number, commit: (v: number) => void, opts: NumberOpts = {}): HTMLElement {
   const { step = 1, min, max, suffix = "", tag, axis, title, readOnly, live } = opts;
   const wrap = el("div", `num${axis ? ` axis-${axis}` : ""}${readOnly ? " off" : ""}`);
@@ -69,8 +52,7 @@ export function numberField(initial: number, commit: (v: number) => void, opts: 
   if (suffix) wrap.appendChild(el("span", "suffix", suffix));
 
   const clamp = (v: number) => Math.min(max ?? Infinity, Math.max(min ?? -Infinity, v));
-  /** What the document says. A live source moves it under us; an edit is measured against
-   *  it, so a field that has not changed sends nothing. */
+  /** What the document says. */
   let value = clamp(initial);
   /** What the field currently reads, which during a drag is ahead of the document. */
   let shown = value;
@@ -78,8 +60,7 @@ export function numberField(initial: number, commit: (v: number) => void, opts: 
   show(shown);
   let dragging = false;
 
-  /** Accept whatever the field reads now. Nothing is sent when it has not moved: a click
-   *  that only put a caret in a field is not an edit, and would still cost a revision. */
+  /** Accept whatever the field reads now. */
   const accept = () => {
     const v = clamp(Number(input.value));
     if (!Number.isFinite(v)) { show(value); return; }
@@ -105,24 +86,22 @@ export function numberField(initial: number, commit: (v: number) => void, opts: 
   wrap.addEventListener("pointerdown", (e) => {
     // Already typing in it: the press is a caret, not a drag.
     if (e.button !== 0 || document.activeElement === input) return;
-    // The press is taken outright — no focus, no text selection — and given back on
-    // release if it turned out to be a click.
+    // The press is taken outright — no focus, no text selection — and given back on release if it
+    // turned out to be a click.
     const base = shown;
     dragging = true;
     dragPointer(e, {
       move: (dx, _dy, ev) => {
         if (!wrap.classList.contains("dragging")) {
           wrap.classList.add("dragging");
-          // The cursor belongs to the whole window while a drag is on: the pointer leaves
-          // the field almost immediately and must not look like it has let go.
+          // The cursor belongs to the whole window while a drag is on: the pointer leaves the field
+          // almost immediately and must not look like it has let go.
           document.body.classList.add("scrubbing");
         }
-        // The dead zone is taken off the travel rather than added to it: without that the
-        // value jumps three steps the moment a drag is recognised, which with Alt is thirty.
+        // The dead zone is taken off the travel rather than added to it.
         const travel = dx - Math.sign(dx) * DEAD_ZONE;
         const q = step * scaleOf(ev);
         show(clamp(quantise(base + travel * q, q)));
-        opts.input?.(shown);
       },
       end: (moved) => {
         wrap.classList.remove("dragging");
@@ -154,26 +133,14 @@ export function numberField(initial: number, commit: (v: number) => void, opts: 
   return wrap;
 }
 
-/** Several numbers on one line, each in its own field — a position, a size, four edges.
- *
- *  Past two fields the row takes the width under its label instead of sharing it: four
- *  boxes beside a label in a 300px panel leaves about twenty pixels of number each, which
- *  is how `0.05` comes to read as `0`. */
+/** Several numbers on one line, each in its own field — a position, a size, four edges. */
 export function vectorField(parts: NumberPart[]): HTMLElement {
   const wrap = el("div", `vec${parts.length > 2 ? " wide" : ""}`);
   for (const p of parts) wrap.appendChild(numberField(p.value, p.commit, p));
   return wrap;
 }
 
-/**
- * A bounded amount: the slider for reaching for it, the field for saying it exactly. The
- * slider commits on release for the same reason the drag does.
- *
- * `soft` means the range is what the eye uses rather than what the value may be — the
- * slider still covers min..max, but the field will take a number past either end, because
- * some of these (a contrast, a gamma) have a useful range and a legal one and they are not
- * the same range.
- */
+/** A bounded amount: the slider for reaching for it, the field for saying it exactly. */
 export function sliderField(value: number, commit: (v: number) => void, opts: NumberOpts & { min: number; max: number; soft?: boolean }): HTMLElement {
   const { min, max, step = 0.01 } = opts;
   const wrap = el("div", "row");
@@ -192,17 +159,13 @@ export function sliderField(value: number, commit: (v: number) => void, opts: Nu
   const num = numberField(value, commit, { ...opts, live, ...(opts.soft ? { min: undefined, max: undefined } : {}) });
   const input = num.querySelector("input")!;
   if (opts.readOnly) range.disabled = true;
-  range.oninput = () => { input.value = showNumber(Number(range.value)); opts.input?.(Number(range.value)); };
+  range.oninput = () => { input.value = showNumber(Number(range.value)); };
   range.onchange = () => commit(Number(range.value));
   wrap.append(range, num);
   return wrap;
 }
 
-/**
- * The keyframe strip: where a clip's keys are in its own time, as diamonds you can click
- * and drag. Dumb on purpose — it is handed times and hands back times, so the panel and
- * the timeline can both draw one without either of them owning what a keyframe means.
- */
+/** The keyframe strip: where a clip's keys are in its own time. */
 export interface KeyStripOpts {
   /** The span the strip covers, seconds: a clip's length. */
   duration: number;
@@ -226,8 +189,8 @@ export function keyStrip(o: KeyStripOpts): HTMLElement {
   const snap = o.snap ?? ((t: number) => t);
   const wrap = el("div", "kfs");
   const lane = el("div", "kfs-lane");
-  // The keys sit on a track inset from the lane's ends, or one at 0s would be half outside
-  // the box it belongs to.
+  // The keys sit on a track inset from the lane's ends, or one at 0s would be half outside the box
+  // it belongs to.
   const track = el("div", "kfs-track");
   const head = el("div", "kfs-head");
   const pct = (t: number) => `${Math.min(100, Math.max(0, (t / Math.max(o.duration, 1e-6)) * 100))}%`;

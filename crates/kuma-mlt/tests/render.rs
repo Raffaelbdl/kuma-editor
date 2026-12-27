@@ -1,5 +1,5 @@
-//! End-to-end: generate synthetic media with ffmpeg, compile the reference project, render
-//! with melt, and check the output. Skips (with a message) when ffmpeg/melt are missing.
+//! End-to-end: generate synthetic media with ffmpeg, compile the reference project, render with
+//! melt.
 
 use std::path::Path;
 use std::process::Command;
@@ -16,7 +16,6 @@ fn ffmpeg(args: &[&str]) {
     assert!(st.success(), "ffmpeg {args:?}");
 }
 
-/// The RGB of one pixel of a PNG.
 fn pixel(png: &Path, x: u32, y: u32) -> Vec<u8> {
     Command::new("ffmpeg")
         .args(["-v", "error", "-i"])
@@ -27,8 +26,6 @@ fn pixel(png: &Path, x: u32, y: u32) -> Vec<u8> {
         .stdout
 }
 
-/// The packet lines of a `framemd5` render of `mlt` with the `draft` preset and `tuning`,
-/// each ending in the MD5 of one packet; `extra` says which streams and how.
 fn framemd5(mlt: &Path, out: &Path, tuning: Tuning, extra: &[(&str, &str)]) -> Vec<String> {
     let mut props = vec![("f".to_string(), "framemd5".to_string())];
     props.extend(extra.iter().map(|(k, v)| (k.to_string(), v.to_string())));
@@ -45,8 +42,6 @@ fn make_media(root: &Path) {
     ffmpeg(&["-f", "lavfi", "-i", "smptebars=size=1920x1080:rate=30:duration=6", "-f", "lavfi", "-i", "sine=frequency=220:duration=6",
         "-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p", "-c:a", "aac", &m("cam.mp4")]);
     ffmpeg(&["-f", "lavfi", "-i", "color=c=red@0.8:size=640x360:rate=1,format=rgba", "-frames:v", "1", &m("logo.png")]);
-    // A fake overlay bake: 90 RGBA frames of a half-transparent blue box (600,400 500×300)
-    // padded onto a fully transparent frame. (`drawbox` would leave alpha at 0.)
     std::fs::create_dir_all(root.join("bake")).unwrap();
     ffmpeg(&["-f", "lavfi", "-i", "color=c=blue@0.5:size=500x300:rate=30:duration=3,format=rgba,pad=1920:1080:600:400:color=black@0.0",
         "-pix_fmt", "rgba", &root.join("bake/frame_%06d.png").to_string_lossy()]);
@@ -77,10 +72,8 @@ fn renders_reference_project_with_melt() {
     let mut last = 0;
     render(&job, &std::sync::atomic::AtomicBool::new(false), |p| last = p.percent).expect("melt render");
     assert!(out.is_file());
-    // `-silent` once swallowed these, and a render sat at 50% until it finished.
     assert!(last > 0, "melt reported no progress");
 
-    // Duration is 15 s (450 frames) and the file has audio.
     let probe = Command::new("ffprobe")
         .args(["-v", "error", "-show_entries", "stream=codec_type:format=duration", "-of", "csv=p=0"])
         .arg(&out)
@@ -91,9 +84,9 @@ fn renders_reference_project_with_melt() {
     let dur: f64 = text.lines().last().unwrap().trim().parse().unwrap();
     assert!((dur - 15.0).abs() < 0.2, "duration {dur}");
 
-    // A frame at t=3.5 s must contain the semi-transparent blue overlay box over the test
-    // pattern: the same frame compiled without the bake must differ inside the box and
-    // match outside it, which proves the overlay is composited (with alpha) where it belongs.
+    // A frame at t=3.5 s must contain the semi-transparent blue overlay box over the test pattern:
+    // the same frame compiled without the bake must differ inside the box and match outside it,
+    // which proves the overlay is composited (with alpha) where it belongs.
     let with = root.join("f105.png");
     snapshot(&mlt_file, 105, &with).expect("snapshot");
     let bare_mlt = root.join("bare.mlt");
@@ -110,7 +103,6 @@ fn renders_reference_project_with_melt() {
     let outside = (pixel(&with, 200, 950), pixel(&without, 200, 950));
     assert_eq!(inside.0.len(), 3);
     assert_ne!(inside.0, inside.1, "overlay must change the pixels under it");
-    // Half-transparent blue over the footage: blue goes up, the others halve.
     let (r, g, b) = (inside.1[0] as i32, inside.1[1] as i32, inside.1[2] as i32);
     let expect = [r / 2, g / 2, (b + 255) / 2];
     for (i, e) in expect.iter().enumerate() {
@@ -118,24 +110,18 @@ fn renders_reference_project_with_melt() {
     }
     assert_eq!(outside.0, outside.1, "overlay must not change pixels outside its box");
 
-    // A trimmed clip must move: two frames of `c1` (source in = 3 s, a moving test
-    // pattern) must differ. (`in` on the producer element used to freeze the cut.)
+    // A trimmed clip must move: two frames of `c1` (source in = 3 s, a moving test pattern) must
+    // differ.
     let (a, b) = (root.join("f120.png"), root.join("f150.png"));
     snapshot(&bare_mlt, 120, &a).unwrap();
     snapshot(&bare_mlt, 150, &b).unwrap();
     assert_ne!(std::fs::read(&a).unwrap(), std::fs::read(&b).unwrap(), "trimmed clip renders as a still");
 
-    // A nested sequence must render as itself. `s1` places the whole `intro` sequence on
-    // the master's top track at t=9, so the master at 9+x has to show what `intro` shows
-    // at x — through the transparent base, with the inner sequence's own track stack
-    // composited, and with the master's other tracks hidden underneath rather than
-    // bleeding through. Compiling `intro` as its own root is the same thing the preview
-    // does when you open a sub-sequence.
+    // A nested sequence must render as itself.
     let mut inner_opts = CompileOptions::new(&root);
     inner_opts.sequence = Some("intro".into());
     let inner_mlt = root.join("intro.mlt");
     std::fs::write(&inner_mlt, compile(&p, &inner_opts).unwrap()).unwrap();
-    // intro t=0.5 s is bare colour; t=2.0 s also has the inner sequence's own logo track.
     for (offset, probes) in [(15i64, vec![(200u32, 950u32)]), (60, vec![(200, 950), (960, 340)])] {
         let outer = root.join(format!("outer{offset}.png"));
         let inner = root.join(format!("inner{offset}.png"));
@@ -151,10 +137,7 @@ fn renders_reference_project_with_melt() {
     }
 }
 
-/// The preview's two half graphs must each play exactly what the full graph plays of
-/// their stream: every video frame identical, every audio frame identical. That is what
-/// lets the split be a preview optimisation rather than a second renderer. The reference
-/// project gains an audio track with a volume ramp, so a track that only sounds is covered.
+/// The preview's two half graphs must each play exactly what the full graph plays of their stream.
 #[test]
 fn each_half_graph_matches_the_full_graph() {
     if !have("ffmpeg") || !have("melt") {
@@ -173,7 +156,6 @@ fn each_half_graph_matches_the_full_graph() {
     }));
     let p = kuma_core::parse_project(&doc.to_string()).unwrap();
 
-    // Preview scale, as the engine would get it; framemd5 keeps the outputs small.
     let graph = |name: &str, streams: Streams| {
         let mut opts = CompileOptions::new(&root);
         opts.size = Some((480, 270));
@@ -197,16 +179,12 @@ fn each_half_graph_matches_the_full_graph() {
     assert_eq!(md5s(&video, "video", &as_video), md5s(&full, "full-video", &as_video), "the video graph's picture differs");
     let sound = md5s(&full, "full-audio", &as_audio);
     assert_eq!(md5s(&audio, "audio", &as_audio), sound, "the audio graph's sound differs");
-    // Not silence: the comparison would pass vacuously if both sides were empty.
     assert!(sound.iter().collect::<std::collections::HashSet<_>>().len() > 10, "the reference sound is silent");
 }
 
-/// A render builds several frames at once (`real_time` below -1), which is only an
-/// optimisation if it plays exactly what one frame at a time does: every video frame and
-/// every audio frame of the reference timeline, which covers every service the compiler
-/// emits (timewarp, luma dissolves, blur, colour, fades, crop, blend modes, stills, nested
-/// sequences, a moving overlay). Not every MLT service is thread-safe, so a new effect or
-/// an MLT upgrade that breaks this is caught here.
+/// A render builds several frames at once (`real_time` below -1), which is only an optimisation if
+/// it plays exactly what one frame at a time does. Not every MLT service is thread-safe, so a new
+/// effect or an MLT upgrade that breaks this is caught here.
 #[test]
 fn parallel_frames_render_what_serial_frames_do() {
     if !have("ffmpeg") || !have("melt") {
@@ -216,7 +194,6 @@ fn parallel_frames_render_what_serial_frames_do() {
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path().to_path_buf();
     make_media(&root);
-    // An overlay that moves, so frames delivered out of order would show; and a still.
     std::fs::create_dir_all(root.join("moving")).unwrap();
     ffmpeg(&["-f", "lavfi", "-i", "testsrc2=size=500x300:rate=30:duration=3,format=rgba,colorchannelmixer=aa=0.6,pad=1920:1080:600:400:color=black@0.0",
         "-pix_fmt", "rgba", &root.join("moving/frame_%06d.png").to_string_lossy()]);
@@ -229,8 +206,6 @@ fn parallel_frames_render_what_serial_frames_do() {
     let mlt = root.join("reference.mlt");
     std::fs::write(&mlt, compile(&p, &opts).unwrap()).unwrap();
 
-    // Picture and sound in one pass, as a render has them; each line is one packet of
-    // stream 0 (video) or 1 (audio), ending in its MD5.
     let md5s = |threads: usize| -> [Vec<String>; 2] {
         let props = [("vcodec", "rawvideo"), ("pix_fmt", "rgb24"), ("acodec", "pcm_s16le"), ("ar", "48000"), ("ac", "2")];
         let lines = framemd5(&mlt, &root.join(format!("threads{threads}.framemd5")), Tuning { threads: Some(threads), ..Tuning::default() }, &props);
@@ -239,7 +214,6 @@ fn parallel_frames_render_what_serial_frames_do() {
     };
 
     let [picture, sound] = md5s(1);
-    // Not vacuous: a timeline that barely changes would pass whatever the order.
     let distinct = |v: &[String]| v.iter().map(|l| l.rsplit(',').next().unwrap()).collect::<std::collections::HashSet<_>>().len();
     assert!(picture.len() == 450 && distinct(&picture) > 200, "{} frames, {} distinct", picture.len(), distinct(&picture));
     assert!(distinct(&sound) > 10, "the reference sound is silent");
@@ -248,9 +222,6 @@ fn parallel_frames_render_what_serial_frames_do() {
     assert_eq!(parallel_sound, sound, "four frames at once: the sound differs");
 }
 
-/// The GPU preset renders where there is a GPU: an H.264 file with every frame, and its
-/// quality reaches NVENC (a CQ of 45 makes a smaller file than the preset's 21). Elsewhere
-/// it says why it is not available, and this skips.
 #[test]
 fn the_nvenc_preset_renders_where_there_is_a_gpu() {
     if !have("ffmpeg") || !have("melt") {
@@ -288,9 +259,6 @@ fn the_nvenc_preset_renders_where_there_is_a_gpu() {
     assert!(size(&coarse) < size(&own), "CQ 45 ({}) should be smaller than CQ 21 ({})", size(&coarse), size(&own));
 }
 
-/// A bake is one PNG per timeline frame and plays at the project's rate, not 25 fps, which
-/// once played every overlay at five sixths speed in a 30 fps project (docs/decisions.md).
-/// Frame k of this bake is grey level 4k, so the frame the timeline shows says which one it read.
 #[test]
 fn a_baked_overlay_plays_at_the_project_rate() {
     if !have("ffmpeg") || !have("melt") {
@@ -331,10 +299,6 @@ fn a_baked_overlay_plays_at_the_project_rate() {
     }
 }
 
-/// A blend mode has to reach the pixels, not just the XML: qtblend reads `compositing` as
-/// a plain integer, and when it was written as discrete keyframes (`0|=14`) every mode
-/// rendered as normal while the compiler test on the string passed. Two opaque colours,
-/// the top one screened: screen inside a blended span, the top colour outside it.
 #[test]
 fn a_blend_mode_changes_the_pixels() {
     if !have("ffmpeg") || !have("melt") {
@@ -344,10 +308,7 @@ fn a_blend_mode_changes_the_pixels() {
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path();
     let screen = serde_json::json!([ { "type": "blend", "mode": "screen" } ]);
-    // screen(a, b) = 255 − (255 − a)(255 − b)/255: (160, 160, 160) under (64, 96, 192) → (184, 196, 232).
     let (top, screened) = ([64, 96, 192], [184, 196, 232]);
-    // Screened for one second of three (a transition per span), then for the whole track
-    // (one transition throughout): the compiler writes the two differently.
     let layouts = [
         (serde_json::json!([
             { "id": "b", "start": 0, "end": 1, "bin": "blue" },
@@ -381,7 +342,6 @@ fn a_blend_mode_changes_the_pixels() {
     }
 }
 
-/// A project document of the current version from its bin, at a small frame size.
 fn small_project(bin: serde_json::Value) -> kuma_core::Project {
     kuma_core::parse_project(&serde_json::json!({
         "version": kuma_core::PROJECT_VERSION, "name": "t", "master": "main",
@@ -390,9 +350,6 @@ fn small_project(bin: serde_json::Value) -> kuma_core::Project {
     }).to_string()).unwrap()
 }
 
-/// The sound of `p`'s master through its own audio graph, as a measurement renders it:
-/// float, so nothing over full scale is clipped before it is read. Both channels,
-/// interleaved.
 fn sound(root: &Path, p: &kuma_core::Project, name: &str) -> Vec<f32> {
     let mut opts = CompileOptions::new(root);
     opts.streams = Streams::Audio;
@@ -409,11 +366,6 @@ fn peak(s: &[f32]) -> f32 {
     s.iter().fold(0.0, |m, x| m.max(x.abs()))
 }
 
-/// A master stage is the document's: a gain in front of a limiter, on the master's mix.
-/// The limiter holds every sample at the ceiling it is given, where the same gain without
-/// it goes well over. And a sequence's stage acts on each placement on its own: two
-/// placements playing at once sound exactly as the two do one at a time, added — which a
-/// limiter on the one shared tractor would not, since it keeps state from frame to frame.
 #[test]
 fn a_limiter_holds_its_ceiling_on_the_master_and_on_each_placement() {
     if !have("ffmpeg") || !have("melt") {
@@ -435,12 +387,9 @@ fn a_limiter_holds_its_ceiling_on_the_master_and_on_each_placement() {
     assert!(peak(&loud) > 1.4 * ceiling, "the gain alone must go over, or the limiter has nothing to do: {}", peak(&loud));
     assert!(peak(&held) <= ceiling + 1e-4, "peak {} over the ceiling {ceiling}", peak(&held));
     assert_eq!(held.len(), loud.len());
-    // Over full scale the mix is still whole, so a limiter after the gain holds peaks and
-    // not what clipping left of them.
     let over = sound(root, &master(serde_json::json!([ { "type": "volume", "gain": 10 } ])), "over");
     assert!(peak(&over) > 1.5 && (peak(&over) / peak(&loud) - 5.0).abs() < 1e-3, "peak {} of a gain five times that of {}", peak(&over), peak(&loud));
 
-    // A sequence with a limiter, placed twice at once with different cuts.
     let placed = |a: bool, b: bool| small_project(serde_json::json!({
         "noise": { "source": { "path": "noise.wav", "kind": "audio" } },
         "bed": { "source": { "effects": [ { "type": "volume", "gain": 5 }, { "type": "limiter", "ceiling": -12 } ], "tracks": [
@@ -454,17 +403,10 @@ fn a_limiter_holds_its_ceiling_on_the_master_and_on_each_placement() {
     let (one, two, both) = (sound(root, &placed(true, false), "one"), sound(root, &placed(false, true), "two"), sound(root, &placed(true, true), "both"));
     assert!(peak(&one) <= 10f32.powf(-12.0 / 20.0) + 1e-4, "{}", peak(&one));
     assert_eq!((one.len(), two.len()), (both.len(), both.len()));
-    // Float rounding apart (3e-11 measured); the same stage moved onto the shared tractor
-    // measured 0.47. The seed is one whose noise a mix handed over in 16 bits got wrong, by
-    // 0.015: rounding the limiter's input tips it onto another way down to its ceiling.
     let worst = both.iter().zip(one.iter().zip(&two)).map(|(s, (a, b))| (s - (a + b)).abs()).fold(0.0, f32::max);
     assert!(worst < 1e-6, "two placements at once differ from the two alone, added, by {worst}");
 }
 
-/// A clip asking for more frames than its source has used to have its entry cut short by
-/// MLT, which pulled every later clip on the track earlier — here by two frames. The
-/// compiler pads instead: the frames the source lacks show the track below, and the clip
-/// after it starts where it is placed.
 #[test]
 fn a_clip_past_its_sources_end_leaves_the_clips_after_it_in_place() {
     if !have("ffmpeg") || !have("melt") {
@@ -499,10 +441,6 @@ fn a_clip_past_its_sources_end_leaves_the_clips_after_it_in_place() {
     }
 }
 
-/// A freeze holds the frame its clip shows `t` seconds in — of a file, a still and a
-/// placed sequence alike, each with a cut into it — for the whole clip. Frame k of the
-/// source is grey level 2k, and the held picture is compared with the same clip unfrozen
-/// at `t`, so the test reads which frame was held rather than trusting a colour mapping.
 #[test]
 fn a_freeze_holds_the_frame_its_clip_shows_at_t() {
     if !have("ffmpeg") || !have("melt") {
@@ -538,7 +476,6 @@ fn a_freeze_holds_the_frame_its_clip_shows_at_t() {
         snapshot(mlt, frame, &png).expect("snapshot");
         pixel(&png, 32, 18)
     };
-    // (what, the clip's first frame, `t` in frames)
     for (name, start, t) in [("file", 0, 15), ("still", 30, 6), ("sequence", 60, 9)] {
         let want = grey(&plain, start + t);
         for at in [start, start + 20, start + 29] {
@@ -550,9 +487,6 @@ fn a_freeze_holds_the_frame_its_clip_shows_at_t() {
     }
 }
 
-/// A transform turns its picture about the picture's centre, as the editor's preview does:
-/// a centred square turned 45° keeps its centre where it was. qtblend's own default is the
-/// top-left corner, which moved this one's centre by 34 and 26 pixels.
 #[test]
 fn a_rotation_turns_about_the_pictures_centre() {
     if !have("ffmpeg") || !have("melt") {
@@ -579,8 +513,6 @@ fn a_rotation_turns_about_the_pictures_centre() {
     assert!((cx - 160.0).abs() <= 2.0 && (cy - 90.0).abs() <= 2.0, "the turned square is centred on ({cx}, {cy})");
 }
 
-/// An auto-level follows a source that drifts by 25 dB over twenty seconds and keeps it
-/// within a couple of dB, once its window has filled.
 #[test]
 fn an_auto_level_keeps_a_drifting_source_level() {
     if !have("ffmpeg") || !have("melt") {
@@ -596,8 +528,6 @@ fn an_auto_level_keeps_a_drifting_source_level() {
             { "id": "a1", "kind": "audio", "clips": [ { "id": "d", "start": 0, "end": 20, "bin": "drift", "effects": effects } ] }
         ] } }
     }));
-    // Each second's level in dB, from 4 s on, when the window has filled; two channels
-    // interleaved at 48 kHz are 96 000 samples a second.
     let spread = |s: &[f32]| {
         let db: Vec<f32> = (4..19)
             .map(|sec| {
@@ -613,9 +543,6 @@ fn an_auto_level_keeps_a_drifting_source_level() {
     assert!(level < 2.0, "levelled, it still moves by {level} dB (from {raw})");
 }
 
-/// A grade renders as kuma computes it: the LUT the compiler wrote, applied by MLT, gives
-/// the colour `kuma_core::grade` says, both on its own and after an input LUT read from the
-/// project. Opaque colours, so nothing but the grade moves them.
 #[test]
 fn a_grade_renders_the_colour_kuma_computes() {
     if !have("ffmpeg") || !have("melt") {
@@ -624,7 +551,6 @@ fn a_grade_renders_the_colour_kuma_computes() {
     }
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path();
-    // An input LUT that inverts, so a wrong order or a LUT left unread both show.
     std::fs::create_dir_all(root.join("luts")).unwrap();
     std::fs::write(root.join("luts/invert.cube"), "LUT_1D_SIZE 2\n1 1 1\n0 0 0\n").unwrap();
     let grades = [
@@ -640,7 +566,7 @@ fn a_grade_renders_the_colour_kuma_computes() {
             ], "markers": [] } }
         }));
         let kuma_core::Effect::Grade(g) = &p.seq("main").unwrap().tracks[0].clips[0].effects[0] else { unreachable!() };
-        let inputs = kuma_core::grade::Inputs::load(g, &root, &[]).unwrap();
+        let inputs = kuma_core::grade::Inputs::load(g, &root).unwrap();
         let want = kuma_core::grade::Grading::new(g, inputs).apply(blue.map(|v| v as f64 / 255.0)).map(|v| (v * 255.0).round() as i32);
         let mlt = root.join(format!("grade{n}.mlt"));
         let xml = compile(&p, &CompileOptions::new(root)).unwrap();
@@ -654,11 +580,6 @@ fn a_grade_renders_the_colour_kuma_computes() {
     }
 }
 
-/// Several masked effects on one clip each change only the inside of their own mask, on a
-/// picture with a hole that stays a hole, with an unmasked effect before, between or after
-/// them, on a sequence placement and a frozen clip as on a plain one; and three of them render
-/// the same at four frames at once as at one. MLT keeps one saved frame per frame for its
-/// masks, and with two pairs on one element everything outside the second mask was lost.
 #[test]
 fn masked_effects_on_one_clip_each_keep_to_their_mask() {
     if !have("ffmpeg") || !have("melt") {
@@ -667,9 +588,7 @@ fn masked_effects_on_one_clip_each_keep_to_their_mask() {
     }
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path();
-    // Red, but for a transparent band down the right.
     ffmpeg(&["-f", "lavfi", "-i", "color=c=0xc80000:size=280x180,format=rgba,pad=320:180:0:0:color=black@0.0", "-frames:v", "1", "-pix_fmt", "rgba", &root.join("card.png").to_string_lossy()]);
-    // Grey inside a 40 px square; the mask at x = 260 crosses the picture's edge into the hole.
     let grey = |x: i32| serde_json::json!({ "type": "color", "saturation": 0, "mask": { "shape": "rectangle", "x": x, "y": 70, "w": 40, "h": 40 } });
     let blur = |x: i32| serde_json::json!({ "type": "blur", "radius": 4, "mask": { "shape": "rectangle", "x": x, "y": 70, "w": 40, "h": 40 } });
     let whole = serde_json::json!({ "type": "color", "gamma": 1.0 });
@@ -678,7 +597,6 @@ fn masked_effects_on_one_clip_each_keep_to_their_mask() {
     let down = serde_json::json!({ "type": "transform", "x": 0, "y": 30, "scale": 1 });
     let fade = serde_json::json!({ "type": "fade", "in": 0.1, "out": 0.1 });
     let freeze = serde_json::json!({ "type": "freeze", "t": 0.2 });
-    // The effects, the centres of the squares they grey, and how far the picture moved down.
     let cases = [
         ("one", "card", vec![grey(20)], vec![40], 0),
         ("two", "card", vec![grey(20), grey(100)], vec![40, 120], 0),
@@ -721,10 +639,6 @@ fn masked_effects_on_one_clip_each_keep_to_their_mask() {
     }
 }
 
-/// A moving mask is where its keys put it at the clip's own time, whatever numbers the frames
-/// under it: a source cut into, warped or reversed, a dissolve's handle, a frozen clip's or a
-/// sequence placement's wrapper, a still. `rotoscoping` reads its keys against the element's
-/// frames, not the filter's, so a clip with an `in` once had its mask at the last key early.
 #[test]
 fn a_moving_mask_keeps_the_clips_time() {
     if !have("ffmpeg") || !have("melt") {
@@ -735,7 +649,6 @@ fn a_moving_mask_keeps_the_clips_time() {
     let root = tmp.path();
     ffmpeg(&["-f", "lavfi", "-i", "color=c=0xc80000:size=320x180:rate=30:duration=10", "-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p",
         &root.join("red.mp4").to_string_lossy()]);
-    // A grey band 40 px wide that crosses the picture between 0.2 s and 1.8 s of the clip.
     let band = serde_json::json!({ "type": "color", "saturation": 0, "mask": { "shape": "rectangle", "x": 0, "y": 0, "w": 40, "h": 180,
         "keyframes": [{ "t": 0.2 }, { "t": 1.8, "x": 240 }] } });
     let left = |t: f64| (240.0 * (t - 0.2) / 1.6).clamp(0.0, 240.0);
@@ -744,13 +657,11 @@ fn a_moving_mask_keeps_the_clips_time() {
         c.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
         c
     };
-    // A masked effect between two bands, which leaves the red as it is.
     let first = serde_json::json!({ "type": "color", "gamma": 1.0, "mask": { "shape": "rectangle", "x": 0, "y": 0, "w": 320, "h": 180 } });
     let freeze = serde_json::json!({ "type": "freeze", "t": 0.5 });
     let cases = [
         ("whole", clip("red", serde_json::json!({})), false),
         ("cut", clip("red", serde_json::json!({ "in": 2 })), false),
-        // The band twice, in one place: a stage that lost the time would draw it apart.
         ("several", clip("red", serde_json::json!({ "in": 2, "effects": [band, first, band] })), false),
         ("fast", clip("red", serde_json::json!({ "in": 2, "speed": 2 })), false),
         ("slow", clip("red", serde_json::json!({ "in": 2, "speed": 0.5 })), false),
@@ -778,13 +689,11 @@ fn a_moving_mask_keeps_the_clips_time() {
         (p.width, p.height) = (320, 180);
         let mlt = root.join("moving.mlt");
         std::fs::write(&mlt, compile(&p, &CompileOptions::new(root)).unwrap()).unwrap();
-        // From 0.4 s, past the dissolve's half of the clip.
         for frame in [12, 30, 57] {
             let png = root.join("moving.png");
             snapshot(&mlt, 30 + frame, &png).expect("snapshot");
             let row = Command::new("ffmpeg").args(["-v", "error", "-i"]).arg(&png)
                 .args(["-vf", "crop=320:1:0:90", "-pix_fmt", "rgb24", "-f", "rawvideo", "-"]).output().unwrap().stdout;
-            // Grey is where the channels meet, above the black of nothing drawn.
             let grey: Vec<usize> = row.chunks(3).enumerate().filter(|(_, c)| c[0] > 20 && c.iter().all(|v| v.abs_diff(c[0]) <= 8)).map(|(x, _)| x).collect();
             let want = left(frame as f64 / 30.0);
             let ok = grey.first().is_some_and(|x| (*x as f64 - want).abs() <= 3.0) && grey.len().abs_diff(40) <= 3;

@@ -1,9 +1,7 @@
-/* What the editor and the desktop shell's launcher (`app/launcher/`, which copies this file
-   in at build time) both wear: the three faces, the scrollbars, the top bar with the bear
-   and the wordmark, and the orange status line. Tokens only — the palette is `themes.css`. */
+/* What the editor and the desktop shell's launcher (`app/launcher/`, which copies this file in
+   at build time) both wear. */
 
-/* Type is not palette: the same three faces in every theme. Mono is the chrome, sans the
-   sentences people and agents wrote, and the pixel face labels, letters and the wordmark. */
+/* Type is not palette: the same three faces in every theme. */
 :root {
   --mono: "JetBrains Mono", ui-monospace, "SF Mono", Menlo, monospace;
   --sans: "IBM Plex Sans", system-ui, -apple-system, "Segoe UI", sans-serif;
@@ -15,16 +13,13 @@ html, body { height: 100%; margin: 0; background: var(--bg-0); color: var(--fg);
 .muted { color: var(--fg-2); }
 .mono { font-family: var(--mono); }
 /* The one thing to press: the accent, with the app's own black on it. */
-button.primary { background: var(--accent); border-color: var(--accent); color: var(--on-accent); font-weight: 700; box-shadow: var(--glow); }
+button.primary { background: var(--accent); border-color: var(--accent); color: var(--on-accent); font-weight: 700; }
 
-/* The window: the top bar, the page, the status line — the chrome's heights once, which
-   whatever lays itself out round them measures from. The editor's desktop windows add a
-   title bar above (`style.css`), nothing in a browser. */
-:root { --titlebar-h: 0px; --topbar-h: 44px; --status-h: 24px; --den-rail-h: 90px; }
+/* The window: the top bar, the page, the status line. */
+:root { --titlebar-h: 0px; --topbar-h: 44px; --status-h: 24px; }
 #app { height: 100%; display: grid; grid-template-rows: var(--topbar-h) minmax(0, 1fr) var(--status-h); }
 
-/* Scrollbars, themed. `scrollbar-*` is the standard property; the `::-webkit-` rules are
-   what Chromium actually honours, and they allow the inset thumb this palette wants. */
+/* Scrollbars, themed. */
 * { scrollbar-width: thin; scrollbar-color: var(--bg-3) transparent; }
 ::-webkit-scrollbar { width: 11px; height: 11px; }
 ::-webkit-scrollbar-track { background: transparent; }

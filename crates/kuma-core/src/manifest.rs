@@ -1,8 +1,4 @@
 //! Overlay manifests (`overlay.json`, beside the overlay's `index.html`).
-//!
-//! The same shape for a project's overlays and the library's blueprints. The UI builds a
-//! properties panel from `vars`, in the order they are written, and an entry's `vars` are
-//! validated against it.
 
 use std::collections::BTreeMap;
 
@@ -119,17 +115,15 @@ impl OverlayManifest {
         if let Some(problem) = m.check() {
             return Err(err(problem));
         }
-        // The renderer and the live preview both open `index.html` unconditionally, so a
-        // folder without one resolves fine and then 404s in preview and fails the bake.
-        // Refuse it here instead, the way a bin entry with a missing file is refused.
+        // The renderer and the live preview both open `index.html` unconditionally.
         if !dir.join("index.html").is_file() {
             return Err(err("index.html is missing from the overlay folder".into()));
         }
         Ok(m)
     }
 
-    /// The manifest's own consistency: defaults obey their specs, enums have options,
-    /// the default duration is positive.
+    /// The manifest's own consistency: defaults obey their specs, enums have options, the default
+    /// duration is positive.
     pub fn check(&self) -> Option<String> {
         if !(self.duration_default > 0.0) {
             return Some("duration_default must be > 0".into());
@@ -192,8 +186,7 @@ impl OverlayManifest {
         out
     }
 
-    /// The page language these (resolved) vars set: the `lang` var's value, unless it is
-    /// empty or there is none, when the page keeps the `lang` it is written with.
+    /// The page language these (resolved) vars set.
     pub fn lang<'v>(&self, vars: &'v Map<String, Value>) -> Option<&'v str> {
         vars.get(self.lang_var()?)?.as_str().map(str::trim).filter(|l| !l.is_empty())
     }
@@ -294,8 +287,7 @@ impl VarSpec {
     }
 }
 
-/// A bin entry's `overlay` folder must be relative and inside the project: overlays are the
-/// project's own copies (media, by contrast, may live anywhere).
+/// A bin entry's `overlay` folder must be relative and inside the project.
 pub fn check_overlay_path(rel: &str) -> Option<String> {
     let p = Path::new(rel);
     if rel.is_empty() {
@@ -311,8 +303,8 @@ pub(crate) fn is_css_color(s: &str) -> bool {
     parse_css_color(s).is_some()
 }
 
-/// `#rgb`, `#rgba`, `#rrggbb` or `#rrggbbaa` as RGBA bytes (alpha 255 when it has none),
-/// or `None` for anything else: the colours a var and a colour entry take.
+/// `#rgb`, `#rgba`, `#rrggbb` or `#rrggbbaa` as RGBA bytes (alpha 255 when it has none), or `None`
+/// for anything else.
 pub fn parse_css_color(s: &str) -> Option<[u8; 4]> {
     let hex = s.strip_prefix('#')?;
     if !matches!(hex.len(), 3 | 4 | 6 | 8) || !hex.chars().all(|c| c.is_ascii_hexdigit()) {
@@ -400,8 +392,7 @@ mod tests {
         assert!(spec.check(&json!("")).is_some() && spec.check(&json!(3)).is_some());
     }
 
-    /// A `lang` var is a language tag or empty, the page has one, and empty leaves the
-    /// page's own `lang` in place.
+    /// A `lang` var is a language tag or empty, the page has one.
     #[test]
     fn a_lang_is_a_language_tag_or_nothing() {
         let spec: VarSpec = serde_json::from_value(json!({ "type": "lang", "default": "" })).unwrap();
@@ -458,8 +449,8 @@ mod tests {
         assert!(bad(json!([{ "start": 0, "end": 1 }])).contains("text"));
     }
 
-    /// A folder carrying a manifest but no markup used to load, resolve and validate
-    /// cleanly, then 404 in the live preview and fail the bake.
+    /// A folder carrying a manifest but no markup used to load, resolve and validate cleanly, then
+    /// 404 in the live preview and fail the bake.
     #[test]
     fn an_overlay_folder_needs_its_index_html() {
         let tmp = tempfile::tempdir().unwrap();

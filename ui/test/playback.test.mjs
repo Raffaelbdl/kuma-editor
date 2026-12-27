@@ -1,12 +1,4 @@
 // Playback stops when the timeline it plays is no longer the one open, in a real browser.
-//
-// Opening another sequence (a double-click in the bin, a tab) used to leave the engine
-// playing the one before, under a transport that now drove the new one: only the play
-// button's own toggle ever told the engine to pause. This machine may have no preview
-// engine, so the page is given a stand-in for its socket that says it is ready and keeps
-// what the page tells it.
-//
-// Skips, loudly, without a browser, a binary or `ui/dist`, as its neighbours do.
 
 import { strict as assert } from "node:assert";
 import { after, before, describe, it } from "node:test";
@@ -46,6 +38,7 @@ describe("playback", { skip: why ? `skipping: ${why}` : false }, () => {
     await page.onNewDocument(FAKE_ENGINE);
     await page.eval(`(location.reload(), true)`);
     await page.until(`!!window.__engine && document.querySelectorAll("#library .bin-row").length === 3`);
+    await page.until(`document.querySelector(".stage .badge").textContent.startsWith("engine")`);
   });
 
   after(() => {
@@ -67,7 +60,6 @@ describe("playback", { skip: why ? `skipping: ${why}` : false }, () => {
     await page.until(`${PLAYING} === "true" && ${SENT} === "play"`);
     await page.eval(`(document.querySelector('#library .bin-row[data-sel="bin:intro"]').dispatchEvent(new MouseEvent("dblclick", { bubbles: true })), true)`);
     await page.until(`fetch("/api/sequence").then(r => r.json()).then(j => j.current === "intro")`);
-    // The engine is told, and the transport says so: what it drives now is not playing.
     await page.until(`${SENT} === "play pause" && ${PLAYING} === "false"`);
   });
 
@@ -78,14 +70,12 @@ describe("playback", { skip: why ? `skipping: ${why}` : false }, () => {
     await page.eval(`[...document.querySelectorAll("#editor-tabs .etab")].find(t => t.textContent.includes("Main")).click()`);
     await page.until(`fetch("/api/sequence").then(r => r.json()).then(j => j.current === "main")`);
     await page.until(`${SENT} === "play pause" && ${PLAYING} === "false"`);
+    await page.until(`document.querySelector("#editor-tabs .etab.on")?.textContent.includes("Main")`);
   });
 
-  // Play used to flip the button to "pause" over a still picture for as long as the engine
-  // took to start — seconds behind a reload — which read as a frozen editor.
   const STARTING = `document.querySelector("#transport button.icon[data-playing]")?.dataset.starting`;
   const BADGE = `document.querySelector(".stage .badge").textContent`;
   const say = (j) => page.eval(`(window.__engineSocket.onmessage({ data: ${JSON.stringify(JSON.stringify(j))} }), true)`);
-  /** A real JPEG at `frame`, framed as the daemon frames one. */
   const frame = (f) => page.eval(`(async () => {
     const c = document.createElement("canvas"); c.width = 16; c.height = 9;
     const jpeg = await new Promise((r) => c.toBlob(r, "image/jpeg")).then((b) => b.arrayBuffer());

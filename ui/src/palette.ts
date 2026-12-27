@@ -1,10 +1,7 @@
-// ⌘K: every command by name. The list is the registry (`commands.ts`) — what the keys, the
-// rail, the toolbar and the shell's menus run — plus the sequences to open and the markers to
-// go to, so there is nothing here that is not reachable some other way, and nothing that
-// is reachable some other way and missing here.
+// ⌘K: every command by name.
 
 import { Cmd, command, list, run } from "./commands";
-import { markersOn } from "./agent";
+import { markersOn } from "./authors";
 import { el } from "./dom";
 import { keysFor } from "./shortcuts";
 import { sequenceLabel, store } from "./store";
@@ -16,8 +13,8 @@ let open: (() => void) | null = null;
 
 function entries(): Entry[] {
   const out: Entry[] = list()
-    // Ones that need an argument from somewhere else (a step, a scale, a kind) are not
-    // commands a name can run on its own.
+    // Ones that need an argument from somewhere else (a step, a scale, a kind) are not commands a
+    // name can run on its own.
     .filter((c) => ![Cmd.seekEdge, Cmd.previewScale, Cmd.overlayStep, Cmd.viewerStep, Cmd.addTrack, Cmd.palette].includes(c.id as never))
     .map((c) => ({ label: c.label, keys: keysFor(c.id), run: () => run(c.id) }));
   for (const kind of ["video", "overlay", "audio"]) out.push({ label: `Add ${kind} track`, run: () => run(Cmd.addTrack, kind) });
@@ -29,8 +26,7 @@ function entries(): Entry[] {
   return out;
 }
 
-/** Letters in order, not necessarily together: "spl" finds "Split at Playhead". Earlier and
- *  tighter matches first. */
+/** Letters in order, not necessarily together: "spl" finds "Split at Playhead". */
 function score(label: string, q: string): number {
   const l = label.toLowerCase();
   if (!q) return 0;

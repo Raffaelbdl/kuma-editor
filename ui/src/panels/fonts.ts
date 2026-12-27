@@ -1,6 +1,5 @@
-// `f` — the fonts a `font` var can name: the project's own (which win) and the library's,
-// each with the writing systems it sets. Adding one is a file, not an edit: the same as the
-// inspector's + beside a font var (or an agent's `add_font`).
+// `f` — the fonts a `font` var can name: the project's own (which win) and the library's, each with
+// the writing systems it sets.
 
 import { button, el, plural } from "../dom";
 import { store } from "../store";

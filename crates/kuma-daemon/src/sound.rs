@@ -1,11 +1,4 @@
-//! Sound that needs measuring before it can be edited: lining a mic's recording up with the
-//! camera that heard the same scene, and bringing a source to a loudness.
-//!
-//! Both are jobs that end in one ordinary edit — clips placed and a camera muted, an
-//! entry's `volume` — revision-checked, validated and undoable like any other, composed
-//! against the project as it is when the measuring is done ([`AppState::apply_built`]).
-//! Nothing here is a runtime layer: what they measure is written into the document, and
-//! the compiler reads only the document.
+//! Sound that needs measuring before it can be edited.
 
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
@@ -18,8 +11,7 @@ use serde::{Deserialize, Serialize};
 use crate::jobs::{bin_op, bin_remove_op, bin_replace_op, db, default_origin, resolve_path, scan_sound, secs};
 use crate::state::{read, AppState};
 
-/// How many pairs are decoded and correlated at once: each is two ffmpeg decodes and an FFT
-/// of up to a few hundred MB.
+/// How many pairs are decoded and correlated at once.
 const SYNC_AT_ONCE: usize = 4;
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
@@ -40,8 +32,7 @@ pub struct SyncPair {
     pub clip: String,
     /// The bin entry that recorded the same scene better: the mic, an audio or video file.
     pub audio: String,
-    /// The audio track the mic's clip goes on, in the camera clip's sequence. By default
-    /// the first audio track with room over that stretch, else a new one.
+    /// The audio track the mic's clip goes on, in the camera clip's sequence.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub track: Option<String>,
 }
@@ -91,15 +82,7 @@ fn hit(alignment: &Result<Alignment, String>) -> Option<Alignment> {
     alignment.as_ref().ok().copied().filter(Alignment::is_match)
 }
 
-/// Line each mic recording up with its camera clip: cross-correlate the two sounds
-/// (`kuma_overlay::sync`), then, in one edit, place the mic on an audio track so that it
-/// plays what the camera heard at the same instant, mute the camera clip's own sound, and
-/// give both one `group` so they are moved and cut together. A pair already synced (a clip
-/// of the mic in the camera clip's group) is moved, not placed twice. A pair whose sounds
-/// do not match is left as it is and said so; the rest still land.
-///
-/// The offset is found to a fraction of a millisecond, and the compiler then rounds the
-/// mic clip's `in` to a frame: `error_ms` is what that leaves, under half a frame.
+/// Line each mic recording up with its camera clip.
 pub fn sync(state: &AppState, req: &SyncRequest, progress: &dyn Fn(u8, &str), cancel: &AtomicBool) -> anyhow::Result<serde_json::Value> {
     anyhow::ensure!(!req.pairs.is_empty(), "`pairs` is empty: give each camera `clip` and the `audio` entry to line up with it");
     // Everything checked before anything is decoded: a typo should not cost a minute.
@@ -118,8 +101,7 @@ pub fn sync(state: &AppState, req: &SyncRequest, progress: &dyn Fn(u8, &str), ca
             .collect::<anyhow::Result<_>>()?
     };
 
-    // Each two files listened to once, however many clips of one take are synced: the
-    // offset is the files', not the clip's. Workers take the next pair as they finish one.
+    // Each two files listened to once, however many clips of one take are synced.
     let mut seen = HashSet::new();
     let distinct: Vec<&Work> = work.iter().filter(|w| seen.insert((&w.camera, &w.mic))).collect();
     let total = distinct.len();
@@ -171,25 +153,23 @@ struct Placed {
     group: String,
     /// It was synced before, and was moved rather than placed again.
     moved: bool,
-    /// Milliseconds the mic plays late (positive) or early against the camera once the
-    /// compiler has rounded both clips to frames.
+    /// Milliseconds the mic plays late (positive) or early against the camera once the compiler has
+    /// rounded both clips to frames.
     error_ms: f64,
 }
 
-/// The edit for the matched pairs, against the project as it is now; one `Placed` per pair,
-/// in order.
+/// The edit for the matched pairs, against the project as it is now.
 fn place(p: &Project, matched: &[(&Work, Alignment)]) -> anyhow::Result<(Vec<json_patch::PatchOperation>, Vec<Placed>)> {
     let fps = p.fps;
     let mut ops = Vec::new();
     let mut placed = Vec::new();
-    // What this edit has put on each track so far, so two pairs do not share a stretch, and
-    // the tracks it adds to each sequence: their indexes follow the sequence's own.
+    // What this edit has put on each track so far, so two pairs do not share a stretch, and the
+    // tracks it adds to each sequence.
     let mut taken: HashMap<(String, usize), Vec<(f64, f64)>> = HashMap::new();
     let mut added: HashMap<String, Vec<String>> = HashMap::new();
     let mut new_clip_ids = p.free_track_or_clip_ids("mic", matched.len()).into_iter();
     let mut new_track_ids = p.free_track_or_clip_ids("a", matched.len()).into_iter();
-    // Clips moved off their track, removed once everything else is written: every other op
-    // names clips by their index as it is now, and adds only append.
+    // Clips moved off their track, removed once everything else is written.
     let mut removals: Vec<(String, usize, usize)> = Vec::new();
     for (w, alignment) in matched {
         let (cam_id, audio) = (&w.pair.clip, &w.pair.audio);
@@ -199,8 +179,8 @@ fn place(p: &Project, matched: &[(&Work, Alignment)]) -> anyhow::Result<(Vec<jso
         let cam = &seq.tracks[ti].clips[ci];
         let group = if cam.group.is_empty() { format!("sync-{}", cam.id) } else { cam.group.clone() };
 
-        // At the camera clip's start the camera is at `cam.in`, and the mic at that plus
-        // the offset; a mic that started later begins later on the timeline.
+        // At the camera clip's start the camera is at `cam.in`, and the mic at that plus the
+        // offset.
         let mut source_in = cam.source_in + alignment.offset;
         let mut start = cam.start;
         if source_in < 0.0 {
@@ -294,22 +274,12 @@ pub struct NormalizeRequest {
     pub origin: String,
 }
 
-/// The most passes a normalisation takes: one measures, the next confirms, and a
-/// compressor after the gain (which answers a gain by less than the gain) needs a few more.
+/// The most passes a normalisation takes: one measures, the next confirms.
 const PASSES: usize = 6;
 /// Close enough, LU: what the meter prints is to a tenth.
 const WITHIN: f64 = 0.05;
 
-/// Bring a media entry to an integrated loudness by setting its `volume` — Audacity's
-/// *Loudness Normalization*, for every placement at once. The entry is measured as it
-/// sounds: its whole length through its own chain (a high-pass, an equaliser, a limiter),
-/// on a one-clip timeline made for the measurement and never stored, then measured again
-/// until it is within a twentieth of a LU. One edit: the entry's `volume`.
-///
-/// A mono file plays on both channels, so it is measured as Audacity's "dual mono" does.
-/// The gain acts where the entry's chain puts it (its `volume` effect, else first), always
-/// before its limiter, so the peaks it raises are held. The stored volume is the best pass's
-/// gain, and `after` what that pass measured.
+/// Bring a media entry to an integrated loudness by setting its `volume`.
 pub fn normalize(state: &AppState, req: &NormalizeRequest, progress: &dyn Fn(u8, &str), cancel: &AtomicBool) -> anyhow::Result<serde_json::Value> {
     anyhow::ensure!(req.target.is_finite() && (-50.0..=-5.0).contains(&req.target), "`target` is LUFS, -50..-5 (a voice is usually -16 to -23)");
     let mut project = read(&state.project).clone();
@@ -325,10 +295,7 @@ pub fn normalize(state: &AppState, req: &NormalizeRequest, progress: &dyn Fn(u8,
     project.bin.insert(seq_id.clone(), kuma_core::BinItem::of("normalize", BinSource::Sequence(seq)));
     let frames = project.fps.clip_frames(0.0, duration);
 
-    // Gain in dB against the entry's volume as it was, and the loudness each gain gave. A
-    // linear chain answers a dB with a dB, and lands on the second pass; with the gain in
-    // front of a compressor it answers with about a third, so each step after the first
-    // follows the slope the last two measured (a secant), kept within reason.
+    // Gain in dB against the entry's volume as it was, and the loudness each gain gave.
     let mut tried: Vec<(f64, f64, f64)> = Vec::new();
     let mut gain = 0.0f64;
     let span = 90 / PASSES as u16;
@@ -343,8 +310,7 @@ pub fn normalize(state: &AppState, req: &NormalizeRequest, progress: &dyn Fn(u8,
         let gap = req.target - loudness;
         let slope = match tried[..] {
             [.., (g0, l0, _), (g1, l1, _)] => {
-                // A limiter (or a compressor after the gain) caps how loud the chain can
-                // make it: more gain, and the loudness stays. Said, rather than chased.
+                // A limiter (or a compressor after the gain) caps how loud the chain can make it.
                 anyhow::ensure!(
                     !(g1 - g0 > 3.0 && l1 - l0 < 0.3 && gap > 0.0),
                     "`{}` stays at {l1:.1} LUFS however loud its gain: the limiter or compressor in its chain holds it there. Lower the target, or raise the limiter's ceiling",

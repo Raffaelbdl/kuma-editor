@@ -1,5 +1,4 @@
-//! A deliberately tiny XML writer. MLT XML is flat and regular; a dependency would be
-//! more code than this.
+//! A deliberately tiny XML writer.
 
 pub struct XmlWriter {
     buf: String,

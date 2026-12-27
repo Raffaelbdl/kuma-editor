@@ -1,5 +1,4 @@
-//! Driving `melt` as a subprocess. Wraps in `xvfb-run` when there is no display, because
-//! MLT's Qt module (qtblend, qtcrop) refuses to load without X11.
+//! Driving `melt` as a subprocess.
 
 use std::collections::VecDeque;
 use std::io::{BufRead, BufReader};
@@ -37,9 +36,7 @@ pub struct RenderJob {
     pub extra: Vec<(String, String)>,
 }
 
-/// How many things at once `var` asks for, else half the hardware threads, at most eight:
-/// frames of a render (`KUMA_RENDER_THREADS`) and overlay bakes (`KUMA_BAKE_JOBS`), measured
-/// in *Bake and render speed* (`docs/decisions.md`).
+/// How many things at once `var` asks for, else half the hardware threads, at most eight.
 pub fn threads_from_env(var: &str) -> usize {
     std::env::var(var)
         .ok()
@@ -79,8 +76,7 @@ fn melt_command() -> Command {
 
 fn command(job: &RenderJob) -> Command {
     let mut args: Vec<String> = Vec::new();
-    // Not `-silent`: melt 7.22 takes it to mean no `-progress` lines either, and a render
-    // then sits at "rendering with melt" until it is done.
+    // Not `-silent`: melt 7.22 takes it to mean no `-progress` lines either.
     args.push("-progress".into());
     args.push(job.mlt_file.to_string_lossy().into_owned());
     if let Some((in_, out)) = job.range {
@@ -92,7 +88,7 @@ fn command(job: &RenderJob) -> Command {
     // Several frames at once, never dropping one (`real_time` below zero).
     args.push(format!("real_time=-{}", job.tuning.threads.unwrap_or_else(render_threads)));
     // MLT mixes in float but hands the mix over as 16-bit unless told, and does so between a
-    // master's gain and its limiter: what the gain took over full scale was clipped there.
+    // master's gain and its limiter.
     args.push("mlt_audio_format=f32le".into());
     args.extend(job.preset.tuned(&job.tuning).map(|(k, v)| format!("{k}={v}")));
     // Later keys win on melt's command line.
@@ -102,10 +98,10 @@ fn command(job: &RenderJob) -> Command {
     cmd
 }
 
-/// Encode five black frames with `preset`, all its properties, at a small progressive size:
-/// whether this machine can render with it, or the encoder's own reason why not. melt
-/// reports a failure by crashing, so the reason is read from its stderr: the last line
-/// naming the codec (`[h264_nvenc @ 0x…] … CUDA_ERROR_NO_DEVICE …`).
+/// Encode five black frames with `preset`, all its properties, at a small progressive size: whether
+/// this machine can render with it, or the encoder's own reason why not. melt reports a failure by
+/// crashing, so the reason is read from its stderr: the last line naming the codec (`[h264_nvenc @
+/// 0x…] … CUDA_ERROR_NO_DEVICE …`).
 pub fn try_preset(preset: &ExportPreset) -> Result<(), String> {
     let out = std::env::temp_dir().join(format!("kuma-try-{}-{}.{}", std::process::id(), preset.id, preset.extension));
     // Progressive, as every kuma profile is: NVENC refuses melt's default, interlaced PAL.
@@ -124,8 +120,7 @@ pub fn try_preset(preset: &ExportPreset) -> Result<(), String> {
     Err(said.unwrap_or_else(|| format!("a test encode failed ({})", code.map_or("killed by a signal".to_string(), |c| format!("exit {c}")))))
 }
 
-/// Render synchronously, reporting progress lines as they arrive. Setting `cancel` stops
-/// melt and returns [`MeltError::Cancelled`]; the partial output is the caller's to remove.
+/// Render synchronously, reporting progress lines as they arrive.
 pub fn render(job: &RenderJob, cancel: &AtomicBool, mut on_progress: impl FnMut(RenderProgress)) -> Result<(), MeltError> {
     if !melt_available() {
         return Err(MeltError::NotFound);
@@ -154,21 +149,13 @@ pub fn render(job: &RenderJob, cancel: &AtomicBool, mut on_progress: impl FnMut(
 /// How many times [`run_melt`] starts melt before it gives up.
 const STARTS: usize = 5;
 
-/// How many looks in a row, [`TICK`] apart, must find melt's output abandoned before it is:
-/// the file is there a moment before melt holds it open.
+/// How many looks in a row, [`TICK`] apart, must find melt's output abandoned before it is.
 const ABANDONED_LOOKS: u32 = 5;
 
 const TICK: Duration = Duration::from_millis(100);
 
 /// Run the melt `make` builds, which writes `output`, and start it again when it lost MLT's
-/// start-up race: every melt that encodes goes through here.
-///
-/// MLT 7's avformat consumer creates its thread and only then sets `running`, which the
-/// thread reads before its first frame. A melt whose main thread loses the processor in
-/// between encodes nothing: the thread closes the file it had just created and ends, and
-/// melt either waits for it forever or exits 0 (*melt's start-up race*,
-/// `docs/decisions.md`). Both leave what nothing else does, an empty output nobody holds
-/// open and no frame counted, so no working render is ever restarted, however slow.
+/// start-up race.
 fn run_melt(make: impl Fn() -> Command, output: &Path, cancel: &AtomicBool, mut on_line: impl FnMut(&str)) -> Result<Option<i32>, MeltError> {
     let empty = || std::fs::metadata(output).ok().filter(|m| m.is_file() && m.len() == 0);
     for _ in 0..STARTS {
@@ -197,8 +184,7 @@ fn run_melt(make: impl Fn() -> Command, output: &Path, cancel: &AtomicBool, mut 
     Err(MeltError::NeverStarted)
 }
 
-/// [`run_melt`] with these arguments, for a melt too short to cancel or to follow: its exit
-/// code and the lines it wrote to stderr.
+/// [`run_melt`] with these arguments, for a melt too short to cancel or to follow.
 fn run_args(args: &[String], output: &Path) -> Result<(Option<i32>, Vec<String>), MeltError> {
     let make = || {
         let mut cmd = melt_command();
@@ -210,8 +196,8 @@ fn run_args(args: &[String], output: &Path) -> Result<(Option<i32>, Vec<String>)
     Ok((code, stderr))
 }
 
-/// Whether `pid` or a process under it (melt may run under `xvfb-run`) has `file` open, or
-/// `None` when that cannot be told: off Linux, or a process that ended meanwhile.
+/// Whether `pid` or a process under it (melt may run under `xvfb-run`) has `file` open, or `None`
+/// when that cannot be told.
 fn holds_open(pid: u32, file: &std::fs::Metadata) -> Option<bool> {
     use std::os::unix::fs::MetadataExt;
     let proc = PathBuf::from(format!("/proc/{pid}"));
@@ -231,28 +217,25 @@ fn holds_open(pid: u32, file: &std::fs::Metadata) -> Option<bool> {
 }
 
 /// Run `cmd`, handing each non-empty stderr line to `on_line`, and return its exit code.
-/// Public for the other long subprocesses a job can stop: ffmpeg metering a long file.
 pub fn run_cancellable(cmd: Command, cancel: &AtomicBool, on_line: impl FnMut(&str)) -> Result<Option<i32>, MeltError> {
     run_cancellable_into(cmd, Stdio::null(), cancel, on_line)
 }
 
-/// [`run_cancellable`], its stdout going to `stdout` rather than nowhere: a bake keeps what
-/// the renderer printed for the error it may have to report.
+/// [`run_cancellable`], its stdout going to `stdout` rather than nowhere.
 pub fn run_cancellable_into(cmd: Command, stdout: Stdio, cancel: &AtomicBool, on_line: impl FnMut(&str)) -> Result<Option<i32>, MeltError> {
     run_watched(cmd, stdout, cancel, |_| false, on_line)
 }
 
-/// [`run_cancellable_into`], also stopping the process once `give_up`, asked every [`TICK`]
-/// with its pid, says so. Being given up on is not an error here: the caller knows it asked.
+/// [`run_cancellable_into`], also stopping the process once `give_up`, asked every [`TICK`] with
+/// its pid, says so.
 fn run_watched(mut cmd: Command, stdout: Stdio, cancel: &AtomicBool, mut give_up: impl FnMut(u32) -> bool + Send, mut on_line: impl FnMut(&str)) -> Result<Option<i32>, MeltError> {
     cmd.stdout(stdout).stderr(Stdio::piped());
     let mut child = cmd.spawn()?;
     let pid = child.id();
     let stderr = child.stderr.take().expect("piped stderr");
     let finished = AtomicBool::new(false);
-    // Set however the reading ends, a panic in `on_line` included: the watcher waits for it,
-    // and the scope for the watcher, so a callback that panicked used to hang the caller.
-    // It is woken rather than left to sleep its tick out: a sampled frame is a short run.
+    // Set however the reading ends, a panic in `on_line` included: the watcher waits for it, and
+    // the scope for the watcher, so a callback that panicked used to hang the caller.
     struct Finished<'a>(&'a AtomicBool, std::thread::Thread);
     impl Drop for Finished<'_> {
         fn drop(&mut self) {
@@ -261,8 +244,7 @@ fn run_watched(mut cmd: Command, stdout: Stdio, cancel: &AtomicBool, mut give_up
         }
     }
     std::thread::scope(|scope| -> Result<(), MeltError> {
-        // The reader blocks on stderr, so the flag is watched beside it. Killing the child
-        // closes the pipe, which ends the read.
+        // The reader blocks on stderr, so the flag is watched beside it.
         let watcher = scope.spawn(|| {
             let done = || finished.load(Ordering::SeqCst);
             let tick = || std::thread::park_timeout(TICK);
@@ -300,9 +282,7 @@ fn run_watched(mut cmd: Command, stdout: Stdio, cancel: &AtomicBool, mut give_up
     Ok(status.code())
 }
 
-/// Signal a process's children, then the process (`pkill`/`kill`, no `libc`). Children
-/// first: melt may run under `xvfb-run`. Not a process group of its own, which would stop
-/// a terminal's Ctrl-C from reaching melt.
+/// Signal a process's children, then the process (`pkill`/`kill`, no `libc`).
 fn kill_tree(pid: u32, signal: &str) {
     let quiet = |c: &mut Command| {
         let _ = c.stdout(Stdio::null()).stderr(Stdio::null()).status();
@@ -320,10 +300,7 @@ fn parse_progress(line: &str) -> Option<RenderProgress> {
     })
 }
 
-/// Extract a single frame (as PNG) at a timeline frame index, for previews and MCP
-/// sampling. Uses the avformat consumer with the `image2pipe` muxer: `image2` writes the
-/// same bytes but opens its file itself, frame by frame, so a start that was lost
-/// ([`run_melt`]) would leave nothing to know it by.
+/// Extract a single frame (as PNG) at a timeline frame index, for previews and MCP sampling.
 pub fn snapshot(mlt_file: &Path, frame: i64, out_png: &Path) -> Result<(), MeltError> {
     if !melt_available() {
         return Err(MeltError::NotFound);
@@ -353,8 +330,8 @@ pub fn snapshot(mlt_file: &Path, frame: i64, out_png: &Path) -> Result<(), MeltE
 mod tests {
     use super::*;
 
-    /// A render's tuning reaches melt once each: its threads, and its quality and speed in
-    /// place of the preset's own; the machine's threads when it does not say.
+    /// A render's tuning reaches melt once each: its threads, and its quality and speed in place of
+    /// the preset's own.
     #[test]
     fn a_render_passes_its_tuning_once() {
         let job = |tuning| RenderJob { mlt_file: "p.mlt".into(), output: "o.mp4".into(), preset: crate::presets::find("youtube-1080p").unwrap(), range: None, tuning, extra: vec![] };
@@ -412,9 +389,8 @@ mod tests {
         assert!(started.elapsed() < Duration::from_secs(10));
     }
 
-    /// A stand-in for melt whose script reads its output's path in `$1` and the number of
-    /// this start in `$n`, run as melt is. What it returned, what the output holds, and how
-    /// many times it was started.
+    /// A stand-in for melt whose script reads its output's path in `$1` and the number of this
+    /// start in `$n`, run as melt is.
     fn run_script(script: &str) -> (Result<Option<i32>, MeltError>, String, usize) {
         let dir = tempfile::tempdir().unwrap();
         let (out, starts) = (dir.path().join("out"), dir.path().join("starts"));
@@ -430,8 +406,8 @@ mod tests {
         (code, std::fs::read_to_string(&out).unwrap_or_default(), count)
     }
 
-    /// Both ways a melt that lost MLT's start-up race ends — waiting forever, and exiting 0
-    /// — leave an empty file nobody holds, and it is started again, here once each.
+    /// Both ways a melt that lost MLT's start-up race ends — waiting forever, and exiting 0 — leave
+    /// an empty file nobody holds.
     #[test]
     fn a_melt_that_lost_its_start_is_started_again() {
         let (code, out, starts) = run_script(r#"case $n in 1) : > "$1"; sleep 60;; 2) : > "$1";; *) echo sound > "$1";; esac"#);
@@ -446,9 +422,8 @@ mod tests {
         assert_eq!(starts, STARTS);
     }
 
-    /// A slow melt is left alone: before it opens its output, while it holds it open and
-    /// empty (from a process of its own, as under `xvfb-run`), and once it has counted a
-    /// frame. So is one that fails, whose exit code is its caller's.
+    /// A slow melt is left alone: before it opens its output, while it holds it open and empty
+    /// (from a process of its own, as under `xvfb-run`).
     #[test]
     fn a_melt_that_is_only_slow_is_not_started_again() {
         let slow = [
@@ -468,8 +443,7 @@ mod tests {
         assert_eq!((code.unwrap(), starts), (Some(3), 1));
     }
 
-    /// A callback that panics fails the run instead of hanging it: the watcher beside the
-    /// reader is told the reading is over however it ended.
+    /// A callback that panics fails the run instead of hanging it.
     #[test]
     fn a_panicking_callback_does_not_hang_the_run() {
         let mut cmd = Command::new("sh");

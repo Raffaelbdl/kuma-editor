@@ -1,19 +1,9 @@
-// Colour fields: the picker a colour var or a colour entry is edited with, and the colour
-// wheels a grade's lift, gamma and gain are.
-//
-// The picker is a swatch and its hex, opening into a saturation/value square, a hue strip
-// and an alpha strip — alpha because a colour here may be `#rrggbbaa`, which the browser's
-// own colour input cannot hold — and an eyedropper where the browser has one, to take a
-// colour off the frame. A wheel puts a grade's per-channel offsets on a disc: the puck is
-// their colour, the field under it the brightness all three share. Like every field here,
-// both commit once, on release.
+// Colour fields: the picker a colour var or a colour entry is edited with.
 
 import { button, dragPointer, el, row } from "./dom";
-import { numberField } from "./props";
-import { hsvToRgb, offsetsToWheel, parseHex, rgbToHsv, toHex, wheelToOffsets, type Hsv, type Offsets } from "./color";
+import { hsvToRgb, parseHex, rgbToHsv, toHex, type Hsv } from "./color";
 
-/** The hues round a circle, as CSS colours at 0°, 60°, … 360°: data, painted inline, so
- *  no theme moves them. */
+/** The hues round a circle, as CSS colours at 0°, 60°, … 360°. */
 const hues = (sat: number) => [0, 60, 120, 180, 240, 300, 360].map((h) => `hsl(${h} ${sat}% 50%)`);
 
 /** The browser's eyedropper (Chromium: the app, and Chrome), absent elsewhere. */
@@ -23,14 +13,10 @@ const eyeDropper = (): EyeDropperApi | null => {
   return ctor ? new ctor() : null;
 };
 
-/** Which pickers are open, by the key their field was given: a commit rebuilds the panel,
- *  and a picker that closed under every click could not be used. View state; nothing saves
- *  it. */
+/** Which pickers are open, by the key their field was given. */
 const openPickers = new Set<string>();
 
-/** A colour: its swatch and hex, and the picker under them once the swatch is pressed.
- *  `key` names it across rebuilds of the panel (the document path it edits), so an open
- *  picker stays open. */
+/** A colour: its swatch and hex, and the picker under them once the swatch is pressed. */
 export function colorField(initial: string, commit: (css: string) => void, opts: { title?: string; key?: string } = {}): HTMLElement {
   const wrap = el("div", "color-field");
   const swatch = button("", () => toggle(), opts.title ?? "Pick a colour", "color-swatch");
@@ -137,66 +123,5 @@ export function colorField(initial: string, commit: (css: string) => void, opts:
 
   show();
   if (opts.key && openPickers.has(opts.key)) toggle();
-  return wrap;
-}
-
-/** How far from the centre the rim of a wheel is, in offset units: past a quarter is a
- *  strong grade, and finer work wants the room. */
-const RIM = 0.25;
-
-/** A grade's wheel: its offsets' colour as a puck on a disc, and the brightness all three
- *  share as a number under it. Double-click the disc to take the colour out. */
-export function wheelField(label: string, initial: Offsets, commit: (o: Offsets) => void, opts: { title?: string; /** The offsets as they are dragged, before the commit: a preview, never an edit. */ input?: (o: Offsets) => void } = {}): HTMLElement {
-  const wrap = el("div", "wheel-field");
-  const disc = el("div", "wheel-disc");
-  if (opts.title) disc.title = opts.title;
-  // Red to the right, and round against the clock as `offsetsToWheel` puts them: CSS turns
-  // clockwise, so the hues run backwards. Greyed towards the centre, where there is none.
-  disc.style.background = `radial-gradient(circle closest-side, var(--bg-2), transparent), conic-gradient(from 90deg, ${hues(70).reverse().join(", ")})`;
-  const puck = el("span", "wheel-puck");
-  disc.appendChild(puck);
-  let o: Offsets = { ...initial };
-  const place = () => {
-    const { x, y } = offsetsToWheel(o);
-    // On the disc, `y` is up; the rim is RIM, and a puck past it waits at the edge.
-    const len = Math.hypot(x, y), k = len > RIM ? RIM / len : 1;
-    Object.assign(puck.style, { left: `${50 + (x * k / RIM) * 50}%`, top: `${50 - (y * k / RIM) * 50}%` });
-  };
-  const clamp = (v: number) => Number(Math.min(1, Math.max(-1, v)).toFixed(3));
-  const set = (next: Offsets) => { o = { r: clamp(next.r), g: clamp(next.g), b: clamp(next.b) }; place(); };
-
-  disc.addEventListener("pointerdown", (e) => {
-    if (e.button !== 0) return;
-    const r = disc.getBoundingClientRect();
-    const before = o;
-    const put = (cx: number, cy: number) => {
-      const x = ((cx - r.left) / r.width - 0.5) * 2 * RIM;
-      const y = -((cy - r.top) / r.height - 0.5) * 2 * RIM;
-      set(wheelToOffsets(x, y, offsetsToWheel(before).master));
-    };
-    put(e.clientX, e.clientY);
-    disc.classList.add("dragging");
-    dragPointer(e, {
-      axes: "xy",
-      move: (dx, dy) => { put(e.clientX + dx, e.clientY + dy); opts.input?.(o); },
-      end: () => {
-        disc.classList.remove("dragging");
-        if (o.r !== before.r || o.g !== before.g || o.b !== before.b) commit(o);
-      },
-    });
-  });
-  disc.addEventListener("dblclick", () => {
-    const { master } = offsetsToWheel(o);
-    set({ r: master, g: master, b: master });
-    commit(o);
-  });
-
-  const master = numberField(offsetsToWheel(o).master, (m) => {
-    const w = offsetsToWheel(o);
-    set(wheelToOffsets(w.x, w.y, m));
-    commit(o);
-  }, { step: 0.005, min: -1, max: 1, tag: "Y", title: `${label}: the brightness all three channels share` });
-  wrap.append(el("div", "wheel-label", label), disc, master);
-  place();
   return wrap;
 }

@@ -1,5 +1,4 @@
 // The job queue's cache line: its size, and a button that prunes it and says what it freed.
-// Skips without a browser, a binary or `ui/dist`, as its neighbours do.
 
 import { strict as assert } from "node:assert";
 import { after, before, describe, it } from "node:test";
@@ -39,7 +38,6 @@ describe("pruning the cache from the editor", { skip: why ? `skipping: ${why}` :
   });
 
   it("shows the cache's size in the job queue and prunes it", async () => {
-    // The queue button shows the render queue; its head opens the whole job queue.
     await page.eval(`document.querySelector("#topbar .queue-btn").click()`);
     await page.until(`!!document.querySelector('.q-cache')`);
     await page.eval(`document.querySelector('.q-cache').click()`);

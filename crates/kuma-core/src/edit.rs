@@ -1,8 +1,4 @@
 //! Editing the project as a document: RFC 6902 JSON Patch with revision checks.
-//!
-//! Every mutation — from the UI or from the agent — goes through [`apply_patch`]. The
-//! result is re-parsed against the typed model (so unknown fields and bad shapes are
-//! rejected) and revalidated; only then is the revision bumped.
 
 use std::collections::{HashMap, HashSet};
 
@@ -31,8 +27,7 @@ pub struct EditOutcome {
     pub warnings: Vec<Issue>,
 }
 
-/// Apply a JSON Patch to `current`. `base_revision`, when given, must equal the current
-/// revision. On success the revision is incremented.
+/// Apply a JSON Patch to `current`. `base_revision`, when given, must equal the current revision.
 pub fn apply_patch(
     current: &Project,
     base_revision: Option<u64>,
@@ -63,8 +58,7 @@ pub fn replace(
     finish(current, doc, ctx)
 }
 
-/// [`replace`] with a document already typed — one this editor kept, so there is no JSON
-/// to parse it from. The revision is still the editor's, and it is validated all the same.
+/// [`replace`] with a document already typed.
 pub fn replace_project(
     current: &Project,
     base_revision: Option<u64>,
@@ -97,40 +91,17 @@ fn checked(project: Project, ctx: &ValidationContext) -> Result<EditOutcome, Edi
 #[derive(Debug, Default)]
 pub struct Diff {
     pub patch: json_patch::Patch,
-    /// The places the script and someone else both changed since the base, left as `live`
-    /// has them: JSON Pointers into `live` (a clip or track by its index there; one `live` no
-    /// longer has, by its id), in document order. Always empty without a base.
+    /// The places the script and someone else both changed since the base, left as `live` has them.
     pub kept: Vec<String>,
-    /// Without a base, the markers `live` has and the document lacks, which the patch
-    /// removes: often a person's comments. Always 0 with a base.
+    /// Without a base, the markers `live` has and the document lacks, which the patch removes.
     pub lost_markers: usize,
-    /// The bin entries the patch removes whole, in `live`'s order: the ones the document
-    /// lacks, unless `keep` (or, with a base, the ones the script dropped since).
+    /// The bin entries the patch removes whole, in `live`'s order.
     pub removed: Vec<String>,
-    /// The base for the next diff once this patch is applied: the script's document, except
-    /// that each place in [`Diff::kept`] keeps the old base's value, so the conflict is
-    /// reported again until the script or the person settles it — rather than vanishing, and
-    /// a 0-op diff then claiming the two agree. As kuma stores a project; `wanted` itself
-    /// without a base.
+    /// The base for the next diff once this patch is applied.
     pub next_base: Value,
 }
 
-/// The JSON Patch that makes `live` the project `wanted` describes: what a script that
-/// builds a whole project sends, instead of working out the difference itself. Both are
-/// compared as kuma stores them, so a field the script left at its default, or wrote as
-/// kuma would not, is no difference. Three things a script does not know are `live`'s to
-/// keep: the revision, the probed `meta` of an entry the script gives none for, and who left
-/// a marker (`origin`, stamped as the edit lands) where the script does not say. With
-/// `keep`, bin entries `wanted` does not have stay too (someone else's, or not yet placed);
-/// without it they are removed. Apply the patch at `live`'s revision; made again
-/// afterwards, it is empty.
-///
-/// With `base` — the document the script wrote last time, the one `live` was made from —
-/// the diff is three-way: it sends only what the script changed since then, so what a
-/// person changed in the editor meanwhile (a fade, a mute, a marker, a clip they added)
-/// stays. Where both changed the same value, `live`'s stays and [`Diff::kept`] says where.
-/// Clips and tracks are matched by id, markers by time (and label, where several share one),
-/// so a clip moved to another track or a marker added is one change, not an index shift.
+/// The JSON Patch that makes `live` the project `wanted` describes.
 pub fn diff(live: &Project, base: Option<&str>, wanted: &str, keep: bool) -> serde_json::Result<Diff> {
     let as_live = |text: &str| -> serde_json::Result<Project> {
         let mut p = crate::parse_project(text)?;
@@ -163,8 +134,7 @@ pub fn diff(live: &Project, base: Option<&str>, wanted: &str, keep: bool) -> ser
             serde_json::to_value(&wanted)?
         }
         Some(base) => {
-            // Both of the script's documents alike, or the stamp would read as a change. The
-            // base's own is the fallback: a marker `live` lost is still the one the base had.
+            // Both of the script's documents alike, or the stamp would read as a change.
             let mut base = as_live(base)?;
             fill_origins(&mut base, &[live]);
             fill_origins(&mut wanted, &[live, &base]);
@@ -179,9 +149,9 @@ pub fn diff(live: &Project, base: Option<&str>, wanted: &str, keep: bool) -> ser
     Ok(out)
 }
 
-/// Give each marker of `p` that does not say who left it the origin of the same one in the
-/// first of `from` that knows: at its time with its label, or else, relabelled, any at its
-/// time — asked of the last first, since that is the script's own base when there is one.
+/// Give each marker of `p` that does not say who left it the origin of the same one in the first of
+/// `from` that knows: at its time with its label, or else, relabelled, any at its time — asked of
+/// the last first, since that is the script's own base when there is one.
 fn fill_origins(p: &mut Project, from: &[&Project]) {
     for (id, item) in p.bin.iter_mut() {
         let BinSource::Sequence(s) = &mut item.source else { continue };
@@ -197,9 +167,7 @@ fn fill_origins(p: &mut Project, from: &[&Project]) {
     }
 }
 
-/// The three-way merge of one value, `None` being absent: the script's change where only it
-/// changed, `live`'s where only someone else did, and `live`'s, noted in `kept`, where both
-/// did differently. `at` is the value's pointer in `live`.
+/// The three-way merge of one value, `None` being absent.
 fn merge(base: Option<&Value>, live: Option<&Value>, mine: Option<&Value>, at: &str, kept: &mut Vec<String>) -> Option<Value> {
     if mine == base || mine == live {
         return live.cloned();
@@ -226,9 +194,7 @@ fn merge(base: Option<&Value>, live: Option<&Value>, mine: Option<&Value>, at: &
     live.cloned()
 }
 
-/// What the base of one value becomes once [`merge`]'s result is applied: the script's value
-/// where the merge took it or nobody disagreed, and the old base's where [`merge`] kept
-/// `live`'s over a change of the script's, so the next merge meets the same conflict.
+/// What the base of one value becomes once [`merge`]'s result is applied.
 fn rebase(base: Option<&Value>, live: Option<&Value>, mine: Option<&Value>, at: &str) -> Option<Value> {
     if mine == base || mine == live || live == base {
         return mine.cloned();
@@ -257,9 +223,7 @@ fn rebase(base: Option<&Value>, live: Option<&Value>, mine: Option<&Value>, at: 
     base.cloned()
 }
 
-/// What matches an element of an array across the three documents: a track's or a clip's
-/// `id`, a marker's [`Marker::time_key`]. Anything else — effects, keyframes, transitions —
-/// has no identity apart from its place, and merges whole.
+/// What matches an element of an array across the three documents.
 fn key(at: &str, v: &Value) -> Option<String> {
     if at.ends_with("/markers") {
         return v.get("t")?.as_f64().map(Marker::time_key);
@@ -267,9 +231,8 @@ fn key(at: &str, v: &Value) -> Option<String> {
     v.get("id")?.as_str().map(str::to_string)
 }
 
-/// The [`key`] of every element of the three documents' arrays, or `None` if one has none or
-/// two of an array share an id. Markers may share a time: where any of the three has several
-/// at one, all three tell those apart by label too, so a relabelled one is another marker.
+/// The [`key`] of every element of the three documents' arrays, or `None` if one has none or two of
+/// an array share an id.
 fn keys(at: &str, arrays: [&[Value]; 3]) -> Option<[Vec<String>; 3]> {
     let mut all: [Vec<String>; 3] = Default::default();
     let mut shared = HashSet::new();
@@ -297,9 +260,7 @@ fn keys(at: &str, arrays: [&[Value]; 3]) -> Option<[Vec<String>; 3]> {
     Some(all)
 }
 
-/// [`merge`] of arrays whose elements have [`keys`], each given with them: element by
-/// element, in the script's order, with what someone else added put back after the element
-/// it followed in `live`.
+/// [`merge`] of arrays whose elements have [`keys`], each given with them.
 fn merge_keyed(at: &str, (b, bk): (&[Value], &[String]), (l, lk): (&[Value], &[String]), (m, mk): (&[Value], &[String]), kept: &mut Vec<String>) -> Vec<Value> {
     let index = |keys: &[String]| -> HashMap<String, usize> { keys.iter().cloned().enumerate().map(|(i, k)| (k, i)).collect() };
     let (bi, li, mi) = (index(bk), index(lk), index(mk));
@@ -311,8 +272,8 @@ fn merge_keyed(at: &str, (b, bk): (&[Value], &[String]), (l, lk): (&[Value], &[S
             out.push((k, v));
         }
     }
-    // What `live` has and the script does not: someone else's addition stays, an element the
-    // script removed goes unless someone else changed it.
+    // What `live` has and the script does not: someone else's addition stays, an element the script
+    // removed goes unless someone else changed it.
     for (i, (v, k)) in l.iter().zip(lk).enumerate() {
         if mi.contains_key(k) {
             continue;
@@ -329,8 +290,7 @@ mod tests {
     use super::*;
     use serde_json::json;
 
-    /// A script's document, written its own way, against the stored one: only what really
-    /// differs is sent, and sending it leaves nothing to send.
+    /// A script's document, written its own way, against the stored one.
     #[test]
     fn a_diff_sends_what_differs_and_then_nothing() {
         let live: Project = serde_json::from_value(json!({
@@ -361,9 +321,8 @@ mod tests {
         assert_eq!(diff(&after, None, &wanted(3.0), false).unwrap().patch.0, [], "applied, there is nothing left to send");
     }
 
-    /// With the script's previous document as the base, the diff sends what the script
-    /// changed and leaves what a person changed in the editor since: the case where a
-    /// rebuild used to put every hand-made fade, mute and marker back as the script had it.
+    /// With the script's previous document as the base, the diff sends what the script changed and
+    /// leaves what a person changed in the editor since.
     #[test]
     fn a_three_way_diff_keeps_what_someone_else_changed() {
         let clip = |id: &str, start: f64, end: f64| json!({ "id": id, "start": start, "end": end, "bin": "a" });
@@ -400,8 +359,8 @@ mod tests {
         let person: Project = serde_json::from_value(person).unwrap();
         let out = diff(&person, Some(&base.to_string()), &wanted.to_string(), false).unwrap();
         assert_eq!(out.kept, ["/bin/main/source/tracks/0/clips/0/end"]);
-        // Applied, with the next base this diff gives, the conflict is met again: the
-        // script's 1.0 has not landed, so the two do not agree and the diff must say so.
+        // Applied, with the next base this diff gives, the conflict is met again: the script's 1.0
+        // has not landed, so the two do not agree and the diff must say so.
         let next = out.next_base.to_string();
         let applied = apply_patch(&person, Some(12), &out.patch.0, &ValidationContext::default()).unwrap().project;
         let again = diff(&applied, Some(&next), &wanted.to_string(), false).unwrap();
@@ -443,9 +402,8 @@ mod tests {
         want.iter().map(|(t, l, o)| (*t, l.to_string(), o.map(str::to_string))).collect()
     }
 
-    /// The daemon stamps who left a marker as the edit lands; the script that wrote it never
-    /// sees that, so it is no change of anyone's: the script can still relabel its marker and
-    /// remove it, and the stamp stays on it.
+    /// The daemon stamps who left a marker as the edit lands; the script that wrote it never sees
+    /// that, so it is no change of anyone's.
     #[test]
     fn the_stamp_on_a_scripts_marker_is_not_a_change() {
         let base = marked(&[(1.0, "a", None), (2.0, "b", None)]);
@@ -466,8 +424,8 @@ mod tests {
         assert_eq!((after, out.kept.len()), (marks(&[(1.0, "a", Some("cli")), (2.0, "b", Some("mcp"))]), 0));
     }
 
-    /// What a person did to the markers still wins, stamps or not, also against a base that
-    /// carries the stamp (the one the diff before left).
+    /// What a person did to the markers still wins, stamps or not, also against a base that carries
+    /// the stamp (the one the diff before left).
     #[test]
     fn a_persons_markers_survive_the_script() {
         for stamp in [None, Some("mcp")] {
@@ -483,8 +441,7 @@ mod tests {
         }
     }
 
-    /// Two markers at one time used to make the whole array one value, kept whole on any
-    /// conflict. They are told apart by label.
+    /// Two markers at one time used to make the whole array one value, kept whole on any conflict.
     #[test]
     fn markers_sharing_a_time_merge_one_by_one() {
         let base = marked(&[(1.0, "a", None), (2.0, "b", None)]);
@@ -542,8 +499,7 @@ mod tests {
         let err = apply_patch(&out.project, None, &bad.0, &ValidationContext::default()).unwrap_err();
         assert!(matches!(err, EditError::Invalid(_)));
 
-        // A typed replace takes the revision past the current one, whatever the document
-        // says, and is validated like a patch.
+        // A typed replace takes the revision past the current one, whatever the document says.
         let back = replace_project(&out.project, Some(1), Project { revision: 0, ..p.clone() }, &ValidationContext::default()).unwrap();
         assert_eq!((back.project.revision, back.project.master_seq().unwrap().tracks[0].clips.len()), (2, 0));
         let mut broken = out.project.clone();

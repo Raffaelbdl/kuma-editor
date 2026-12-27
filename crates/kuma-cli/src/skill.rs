@@ -1,7 +1,4 @@
-//! The agent skill that ships with kuma (`library/skills/kuma-video/`): how to make a whole
-//! video through the MCP, and the traps found doing it. `kuma init` and `kuma mcp-config`
-//! write it into the project's `.claude/skills/`, where Claude Code picks up a project's
-//! skills. It is embedded, so a project gets the version that documents this binary.
+//! The agent skill that ships with kuma (`library/skills/kuma-video/`).
 
 use std::path::{Path, PathBuf};
 
@@ -36,9 +33,8 @@ pub fn dir(project_dir: &Path) -> PathBuf {
     project_dir.join(".claude").join("skills").join(NAME)
 }
 
-/// Write the skill into `<project_dir>/.claude/skills/kuma-video/`. kuma's own files are
-/// replaced — they document this kuma, and a stale copy misleads — and anything else in
-/// the folder is left alone.
+/// Write the skill into `<project_dir>/.claude/skills/kuma-video/`. kuma's own files are replaced —
+/// they document this kuma.
 pub fn install(project_dir: &Path) -> std::io::Result<PathBuf> {
     let dir = dir(project_dir);
     for (rel, text) in FILES {

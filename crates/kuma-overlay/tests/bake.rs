@@ -1,5 +1,4 @@
-//! Bakes the real `location-tag` blueprint through hyperframes. Skips when the renderer or
-//! a browser is unavailable.
+//! Bakes the real `location-tag` blueprint through hyperframes.
 
 use std::path::PathBuf;
 
@@ -12,7 +11,6 @@ fn repo_root() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..").canonicalize().unwrap()
 }
 
-/// A PNG decoded to RGBA bytes, through `vf` when given.
 fn rgba(png: &std::path::Path, vf: Option<&str>) -> Vec<u8> {
     let mut cmd = std::process::Command::new("ffmpeg");
     cmd.args(["-v", "error", "-i"]).arg(png);
@@ -60,37 +58,29 @@ fn bakes_location_tag_with_alpha_and_caches() {
         let _ = std::fs::create_dir_all(&out);
         let _ = std::fs::copy(&f30, PathBuf::from(&out).join("location-tag-f30.png"));
     }
-    // Transparent corner, opaque-ish pin just inside the anchor (0.68, 0.28 → 1306, 302):
-    // the pin is the first flex item, ~45 px square, so (1306+22, 302+22) is its centre.
     assert_eq!(rgba_at(&f30, 5, 5)[3], 0, "corner must be transparent");
     let pin = rgba_at(&f30, 1306 + 22, 302 + 22);
     assert!(pin[3] > 200, "pin should be opaque at frame 30, got {pin:?}");
     assert!(pin[2] > pin[0], "accent override should make the pin blue, got {pin:?}");
 
-    // Second call is served from cache.
     let r2 = baker.bake(&req).expect("cached bake");
     assert!(r2.cached);
     assert_eq!(r2.key, r.key);
 
-    // Speed 0.5 over the same 2 s clip still yields 60 output frames (internal time is 1 s).
     let slow = BakeRequest { speed: 0.5, ..req.clone() };
     let r3 = baker.bake(&slow).expect("slow bake");
     assert_eq!(r3.frames, 60);
     assert_ne!(r3.key, r.key);
 
-    // A clip LONGER than the overlay's markup default (4 s) must keep animating: the bake
-    // used to render only the default and pad the rest with the last frame.
+    // A clip LONGER than the overlay's markup default (4 s) must keep animating.
     let long = BakeRequest { fps: Fps::new(4, 1), duration: 8.0, frames: 32, speed: 1.0, ..req.clone() };
     let r4 = baker.bake(&long).expect("long bake");
     assert_eq!(r4.frames, 32, "8 s at 4 fps");
     let f = |n: u32| std::fs::read(r4.dir.join(format!("frames/frame_{n:06}.png"))).unwrap();
-    // t=4.0 (past the 4 s default) must still show the tag: frame 1 (t=0) is the empty
-    // pre-entrance state, so a frozen/unmounted overlay would make them identical.
+    // t=4.0 (past the 4 s default) must still show the tag.
     assert_ne!(f(17), f(1), "overlay must still be mounted past the overlay's default duration");
-    // The overlay anchors its out-animation to the real end (7.55–8 s): t=7.75 differs from t=4.0.
     assert_ne!(f(32), f(17), "out-animation must happen at the clip's real end, not the default's");
 
-    // A static overlay bakes a single still frame regardless of the clip duration or speed.
     let wm_dir = root.join("library/blueprints/watermark");
     let wm = OverlayManifest::load(&wm_dir).unwrap();
     let novars = Map::new();
@@ -100,15 +90,10 @@ fn bakes_location_tag_with_alpha_and_caches() {
     assert!(still.is_still);
     assert_eq!(still.frames, 1);
     assert!(still.resource.ends_with("frame_000001.png"));
-    // Bottom-right corner carries the watermark; top-left is transparent.
     assert_eq!(rgba_at(&still.resource, 10, 10)[3], 0);
     assert!(rgba_at(&still.resource, 1920 - 60, 1080 - 50)[3] > 60, "watermark chip expected at bottom-right");
 }
 
-/// The library's moving preview: animated, and still transparent. A single-frame WebP
-/// would be a thumbnail with extra steps, and one without alpha would sit on the editor's
-/// dark panels as a black rectangle — both have to be checked in the file, because both
-/// look fine to the encoder.
 #[test]
 fn previews_an_overlay_as_an_animated_webp_with_alpha() {
     let root = repo_root();
@@ -131,17 +116,12 @@ fn previews_an_overlay_as_an_animated_webp_with_alpha() {
     assert_eq!(&bytes[..4], b"RIFF");
     assert_eq!(&bytes[8..12], b"WEBP");
     let count = |tag: &[u8]| bytes.windows(4).filter(|w| *w == tag).count();
-    // ANMF is one animation frame; ALPH is that frame's alpha.
     assert!(count(b"ANIM") >= 1, "not an animated WebP");
     assert!(count(b"ANMF") > 10, "only {} frames — the preview is barely moving", count(b"ANMF"));
     assert!(count(b"ALPH") > 10, "frames carry no alpha: the preview would be a black rectangle");
-    // Nothing was left behind mid-write.
     assert!(!out.with_extension("webp.tmp").exists());
 }
 
-/// A drawn overlay (`kumaCanvas` + Rough.js) is a pure function of time: two bakes into
-/// separate caches give the same pixels in every frame (the PNG bytes may differ). `paint-wipe`
-/// also covers the whole frame at its midpoint, the cut.
 #[test]
 fn a_drawn_overlay_bakes_the_same_pixels_twice() {
     let root = repo_root();
@@ -174,10 +154,6 @@ fn a_drawn_overlay_bakes_the_same_pixels_twice() {
     assert_eq!(alpha(&frames[0], w / 2, h / 2), 0, "nothing is drawn at t = 0");
 }
 
-/// A var holding `Let's` opened a CSS string that ran over the custom properties after it,
-/// to the end of the stylesheet or the next var's apostrophe, so the overlay drew its
-/// fallbacks with no error. The colour var sits between two such vars: a red frame is the
-/// colour read, blue its fallback.
 #[test]
 fn an_apostrophe_in_a_var_leaves_the_vars_after_it_alone() {
     let root = repo_root();
@@ -207,10 +183,7 @@ fn an_apostrophe_in_a_var_leaves_the_vars_after_it_alone() {
     assert!(px[0] > 200 && px[2] < 50, "the colour after the apostrophe was not read: {px:?}");
 }
 
-/// Two things the renderer must see as the preview does. An entry's `lang` var is the
-/// page's language: a `:lang(ja)` rule draws red, the page's own `en` blue. And a stylesheet
-/// from `overlays/_vendor/` beside the overlay comes with `_vendor/kuma.js` from the
-/// library, which marks a corner green when it loaded; a sibling `_vendor/` used to hide it.
+/// Two things the renderer must see as the preview does.
 #[test]
 fn an_entry_bakes_in_its_own_language_with_shared_files_from_beside_it() {
     let root = repo_root();
@@ -246,18 +219,13 @@ fn an_entry_bakes_in_its_own_language_with_shared_files_from_beside_it() {
     assert!(en[2] > 200 && en[0] < 50, "an empty `lang` keeps the page's own: {en:?}");
 }
 
-/// A baker whose renderer is a stand-in that takes a second, writes six empty frames, and
-/// logs `start` and `end` for each run, in the order they happen; and a probe overlay. So
-/// these need no hyperframes and no browser.
 fn stand_in(tmp: &std::path::Path) -> (Baker, PathBuf, OverlayManifest, PathBuf) {
     stand_in_writing(tmp, "for i in 1 2 3 4 5 6; do : > \"$6/f$i.png\"; done")
 }
 
-/// [`stand_in`], writing its frames into `$6` with the shell command `frames`.
 fn stand_in_writing(tmp: &std::path::Path, frames: &str) -> (Baker, PathBuf, OverlayManifest, PathBuf) {
     let log = tmp.join("log");
     let fake = tmp.join("hyperframes");
-    // `render <src> --format png-sequence -o <dir> …`, so the output is `$6`.
     let script = format!("#!/bin/sh\necho start >> '{0}'\nsleep 1\nmkdir -p \"$6\"\n{frames}\necho end >> '{0}'\n", log.display());
     std::fs::write(&fake, script).unwrap();
     std::fs::set_permissions(&fake, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
@@ -273,8 +241,6 @@ fn stand_in_writing(tmp: &std::path::Path, frames: &str) -> (Baker, PathBuf, Ove
     (baker, overlay, manifest, log)
 }
 
-/// Two bakes of one key at once — an agent retrying a sample while the first is still
-/// baking — render once: the second waits and reads the first's result.
 #[test]
 fn concurrent_bakes_of_one_key_render_once() {
     let tmp = tempfile::tempdir().unwrap();
@@ -291,15 +257,12 @@ fn concurrent_bakes_of_one_key_render_once() {
     assert!(a.cached != b.cached, "one bake renders, the other reads it");
 }
 
-/// Bakes of different keys run side by side up to `concurrency` and no further, however
-/// many callers ask at once: the limit is the baker's, not the loop's that asks.
 #[test]
 fn renders_run_side_by_side_up_to_the_limit() {
     let tmp = tempfile::tempdir().unwrap();
     let (mut baker, overlay, manifest, log) = stand_in(tmp.path());
     baker.concurrency = 2;
 
-    // Four keys: the width is in the key, and the stand-in does not read it.
     let vars = Map::new();
     let reqs: Vec<BakeRequest> = (0..4).map(|i| BakeRequest { overlay_dir: &overlay, manifest: &manifest, vars: &vars, fps: Fps::new(6, 1), width: 64 + 2 * i, height: 36, duration: 1.0, frames: 6, speed: 1.0 }).collect();
     std::thread::scope(|s| {
@@ -308,7 +271,6 @@ fn renders_run_side_by_side_up_to_the_limit() {
             s.spawn(move || baker.bake(req).expect("bake"));
         }
     });
-    // The most running at once, counted down the log.
     let text = std::fs::read_to_string(&log).unwrap();
     let most = text.lines().scan(0, |now, l| {
         *now += if l == "start" { 1 } else { -1 };
@@ -318,8 +280,6 @@ fn renders_run_side_by_side_up_to_the_limit() {
     assert_eq!(most.max(), Some(2), "two at a time, never more");
 }
 
-/// An opaque first frame, which Chrome writes as RGB, is made RGBA in a new bake and in
-/// one cached before the fix, so the sequence reads with alpha (`first_frame_rgba`).
 #[test]
 fn an_opaque_first_frame_keeps_the_sequence_alpha() {
     if !kuma_overlay::media::ffprobe_available() {
@@ -353,7 +313,6 @@ fn an_opaque_first_frame_keeps_the_sequence_alpha() {
     assert_eq!(rgba_at(&r.dir.join("frames/frame_000001.png"), 5, 5), [255, 255, 255, 255], "the first frame is still opaque white");
     assert_eq!(rgba_at(&r.dir.join("frames/frame_000002.png"), 5, 5)[3], 0, "later frames are untouched");
 
-    // A bake cached by an older kuma, first frame as Chrome wrote it.
     std::fs::copy(src.join("f1.png"), r.dir.join("frames/frame_000001.png")).unwrap();
     assert_eq!(pix_fmt(&r.resource), "rgb24");
     let cached = baker.bake(&req).expect("cached bake");
@@ -361,28 +320,20 @@ fn an_opaque_first_frame_keeps_the_sequence_alpha() {
     assert_eq!(pix_fmt(&cached.resource), "rgba", "the cached sequence was not repaired");
 }
 
-/// A clip whose ends fall between frames is placed on one frame more or less than its
-/// duration rounds to: the bake has the frames it is placed on, under a key of its own.
-/// Every other bake keeps the key it had.
 #[test]
 fn a_clip_between_frames_bakes_the_frames_it_is_placed_on() {
     let tmp = tempfile::tempdir().unwrap();
     let (baker, overlay, manifest, _) = stand_in(tmp.path());
     let vars = Map::new();
-    // 0.9 s at 6 fps rounds to 5 frames; placed from 0.1 to 1.0, it is on 6.
     let rounded = BakeRequest { overlay_dir: &overlay, manifest: &manifest, vars: &vars, fps: Fps::new(6, 1), width: 64, height: 36, duration: 0.9, frames: 5, speed: 1.0 };
     let placed = BakeRequest { frames: 6, ..rounded.clone() };
     assert_ne!(baker.key(&rounded).unwrap(), baker.key(&placed).unwrap());
     assert_eq!(baker.bake(&placed).expect("bake").frames, 6);
-    // Keys an older kuma gave these, for a folder digest of "folder".
     let key = |fps, duration, frames| baker.key_with("folder", &BakeRequest { fps, duration, frames, ..rounded.clone() }).unwrap();
     assert_eq!(key(Fps::new(6, 1), 0.9, 5), "f993315fad001400b9bc2043");
     assert_eq!(key(Fps::new(30000, 1001), 3.0, 90), "22b41cddcd6034dabd7377f7");
 }
 
-/// `onFrames` is `onFrame` told where the picture changes: the frames it bakes are the ones
-/// `onFrame` bakes, in the spans and between them. What it is for, the renderer reusing the
-/// frames between spans, is the renderer's to decide and shows only in how long a bake takes.
 #[test]
 fn on_frames_bakes_what_on_frame_does() {
     let root = repo_root();
@@ -392,7 +343,6 @@ fn on_frames_bakes_what_on_frame_does() {
         eprintln!("hyperframes or a browser is unavailable; skipping");
         return;
     }
-    // A box that holds, slides from 0.5 s to 1 s, holds, and slides back from 1.5 s to 1.75 s.
     let bake = |name: &str, driver: &str| {
         let dir = tmp.path().join(name);
         std::fs::create_dir_all(&dir).unwrap();

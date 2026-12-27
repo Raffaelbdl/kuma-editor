@@ -1,7 +1,4 @@
-/* The launcher is the editor's first window, so it wears the editor's clothes: the palette,
-   the three faces, the top bar and the status line are the editor's own files
-   (`ui/src/chrome.css`), copied in by `scripts/copy-assets.mjs`. What is here is the page:
-   square corners, pixel-face labels, the projects and the form. */
+/* The launcher is the editor's first window, so it wears the editor's clothes. */
 @import "./themes.css";
 @import "./fonts.css";
 @import "./chrome.css";

@@ -1,6 +1,4 @@
-// `npm run app` should work in a fresh checkout. The shell's own dependencies (electron,
-// typescript) are not installed by the repository root's `npm install`, so check for them
-// here and install them once rather than failing with `tsc: not found`.
+// `npm run app` should work in a fresh checkout.
 import { existsSync } from "node:fs";
 import { spawnSync } from "node:child_process";
 import { dirname, join } from "node:path";

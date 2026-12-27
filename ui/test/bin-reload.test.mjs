@@ -1,8 +1,4 @@
-// A media file replaced on disk is read again from its row's right-click: the entry's
-// probed metadata follows the file in one edit, and the toast says what changed. Rows that
-// are not files are not offered it.
-//
-// Skips, loudly, without a browser, a binary, `ui/dist` or ffmpeg to make the media.
+// A media file replaced on disk is read again from its row's right-click.
 
 import { strict as assert } from "node:assert";
 import { spawnSync } from "node:child_process";
@@ -15,7 +11,6 @@ import { driver, missing, startDaemon } from "./harness.mjs";
 
 const why = missing() ?? (spawnSync("ffmpeg", ["-version"]).status === 0 ? null : "no ffmpeg");
 
-/** `seconds` of sound at `file`. */
 const beep = (file, seconds) => {
   const r = spawnSync("ffmpeg", ["-v", "error", "-y", "-f", "lavfi", "-i", `sine=duration=${seconds}`, file]);
   assert.equal(r.status, 0, String(r.stderr));
@@ -25,7 +20,6 @@ describe("reloading a media entry from its file", { skip: why ? `skipping: ${why
   let tmp, daemon, page;
   const DURATION = `fetch("/api/project").then(r => r.json()).then(p => p.bin.talk.meta.duration)`;
   const REVISION = `fetch("/api/project").then(r => r.json()).then(p => p.revision)`;
-  /** Right-click the row titled `title` and list the menu it opens. */
   const menuOn = (title) => page.eval(`(() => {
     const row = document.querySelector('.bin-row[title=${JSON.stringify(title)}]');
     const r = row.getBoundingClientRect();

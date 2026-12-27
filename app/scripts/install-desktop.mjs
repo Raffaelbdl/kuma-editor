@@ -1,8 +1,5 @@
-// Put kuma in the desktop's app grid: a `kuma-app` command on PATH, an icon, a `.desktop`
-// entry naming both, and the AppArmor profile Electron needs on Ubuntu 23.10+ (root installs
-// that one; this prints how). All of it points back at this checkout. Why the command sets
-// PATH and why the profile exists: `docs/manual.md`, "Desktop app". Freedesktop only (Linux);
-// `--uninstall` takes it away.
+// Put kuma in the desktop's app grid: a `kuma-app` command on PATH, an icon, a `.desktop` entry
+// naming both.
 
 import { execFileSync } from "node:child_process";
 import fs from "node:fs";
@@ -15,8 +12,7 @@ const app = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
 const home = os.homedir();
 const data = process.env.XDG_DATA_HOME || path.join(home, ".local", "share");
 
-/** Electron's own name for the app (`package.json` `name`): it becomes the window's
- *  WM_CLASS, and naming the entry after it is what lets the dock match the two. */
+/** Electron's own name for the app (`package.json` `name`). */
 const ID = "kuma-app";
 const binFile = path.join(home, ".local", "bin", ID);
 const iconFile = path.join(data, "icons", "hicolor", "512x512", "apps", `${ID}.png`);
@@ -60,8 +56,7 @@ if (process.argv.includes("--uninstall")) {
   process.exit(0);
 }
 
-// `require("electron")` from Node is the path to Electron's binary, not the module. Real
-// path, since AppArmor matches the file that is executed, not a link to it.
+// `require("electron")` from Node is the path to Electron's binary, not the module.
 const electron = fs.realpathSync(createRequire(path.join(app, "package.json"))("electron"));
 if (!fs.existsSync(path.join(app, "dist", "main.js"))) {
   console.error("install-desktop: app/dist is missing — run `npm run build` in app/ first");

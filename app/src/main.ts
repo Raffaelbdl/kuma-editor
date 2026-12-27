@@ -1,12 +1,4 @@
 // The kuma desktop shell.
-//
-// Two kinds of window. The **launcher** is a local page: it lists recent projects and
-// creates or opens one. An **editor** window is the existing web UI, loaded from the
-// daemon serving that project — the same UI a browser gets, so nothing here forks it.
-//
-// One project, one daemon, one window. That is the shape the rest of kuma already
-// assumes (`kuma mcp` finds a daemon by the project it serves), so opening a second
-// project starts a second daemon rather than teaching the first to switch.
 
 import { app, BrowserWindow, dialog, ipcMain, Menu, MenuItemConstructorOptions, net, protocol, session, shell } from "electron";
 import fs from "node:fs";
@@ -28,17 +20,12 @@ let recents: Recents;
 let launcher: BrowserWindow | null = null;
 /** Every open editor window, and the daemon behind it. */
 const editors = new Map<BrowserWindow, Daemon>();
-/** Panels popped out of an editor into windows of their own (`?panel=<id>`), with the
- *  editor window they belong to. They share its daemon and close with it. */
-const panelWindows = new Map<BrowserWindow, { editor: BrowserWindow; daemon: Daemon }>();
 /** Every window's colour before its page paints: the editor's `--bg-0` (`ui/src/themes.css`). */
 const BACKGROUND = "#121722";
 /** The bear, for the title bar and the taskbar where the desktop draws a window's own icon
- *  (X11). The app grid's icon is the `.desktop` entry's (`scripts/install-desktop.mjs`). */
+ *  (X11). */
 const ICON = path.join(APP_DIR, "assets", "icon.png");
-/** The application menu as a template, so an editor window can pop one submenu of it.
- *  The title bar is ours, but the menus that drop out of it stay native — they keep
- *  accelerator labels, checkmarks and platform behaviour that HTML would only mimic. */
+/** The application menu as a template, so an editor window can pop one submenu of it. */
 let menuTemplate: MenuItemConstructorOptions[] = [];
 /** Projects with a start in flight, so a double click cannot open two daemons for one. */
 const starting = new Set<string>();
@@ -48,8 +35,7 @@ let reopening = false;
 
 // ---------------------------------------------------------------- launcher assets
 
-// A real scheme rather than `file://`: ES modules, a meaningful origin for the CSP, and
-// no directory traversal from a relative URL.
+// A real scheme rather than `file://`: ES modules, a meaningful origin for the CSP.
 protocol.registerSchemesAsPrivileged([{ scheme: "kuma-app", privileges: { standard: true, secure: true, supportFetchAPI: true } }]);
 
 function serveLauncher() {
@@ -63,8 +49,7 @@ function serveLauncher() {
     if (!file.startsWith(root + path.sep)) return new Response("forbidden", { status: 403 });
     if (!fs.existsSync(file)) return new Response("not found", { status: 404 });
     const res = await net.fetch(pathToFileURL(file).toString());
-    // These files are read off disk next to the app; a cached copy only ever hides a
-    // rebuild from the window that is already open.
+    // These files are read off disk next to the app.
     const headers = new Headers(res.headers);
     headers.set("cache-control", "no-store");
     return new Response(res.body, { status: res.status, headers });
@@ -109,15 +94,13 @@ function hideLauncher() {
   if (launcher && !launcher.isDestroyed()) launcher.hide();
 }
 
-/** The preload's view of which project a window shows: the same for an editor window and
- *  for a panel popped out of it. */
+/** The preload's view of which project a window shows. */
 function editorPreferences(d: Daemon): Electron.WebPreferences {
   return {
     preload: path.join(APP_DIR, "preload", "editor.cjs"),
     contextIsolation: true,
     nodeIntegration: false,
-    // Read by the preload, which has no other way to learn which project this is:
-    // the page itself is remote content served by the daemon.
+    // Read by the preload, which has no other way to learn which project this is.
     additionalArguments: [
       `--kuma-project=${d.projectFile}`,
       `--kuma-daemon=${d.url}`,
@@ -134,41 +117,12 @@ function guardNavigation(win: BrowserWindow, d: Daemon) {
     if (/^https?:$/.test(new URL(url).protocol)) shell.openExternal(url);
     return { action: "deny" };
   });
-  // This window carries a preload with native calls in it. They are meant for the page
-  // the daemon serves and nothing else, so navigating away is refused rather than
-  // handing that bridge to another origin.
+  // This window carries a preload with native calls in it.
   win.webContents.on("will-navigate", (e, url) => {
     if (new URL(url).origin === d.url) return;
     e.preventDefault();
     if (/^https?:$/.test(new URL(url).protocol)) shell.openExternal(url);
   });
-}
-
-/** One panel of an editor in a frameless window of its own — the page is the editor's,
- *  with `?panel=<id>`, which draws that panel alone and its own title bar. Not a child
- *  window, so it can go to another screen; it closes with the editor it came from. */
-function panelWindowFor(editor: BrowserWindow, d: Daemon, id: string, size: { width: number; height: number }): BrowserWindow {
-  const win = new BrowserWindow({
-    // The page asks for the size the panel had; kept to something a screen can hold.
-    width: Math.max(260, Math.min(2400, Math.round(size.width) || 360)),
-    height: Math.max(160, Math.min(1600, Math.round(size.height) || 480)),
-    minWidth: 240,
-    minHeight: 140,
-    title: `${id} — ${nameOf(d.projectFile)} — kuma`,
-    backgroundColor: BACKGROUND,
-    icon: ICON,
-    show: false,
-    frame: false,
-    webPreferences: editorPreferences(d),
-  });
-  win.on("page-title-updated", (e) => e.preventDefault());
-  win.once("ready-to-show", () => win.show());
-  guardNavigation(win, d);
-  // It closes with its editor: the editor's own "closed" closes every window it popped.
-  panelWindows.set(win, { editor, daemon: d });
-  win.on("closed", () => panelWindows.delete(win));
-  win.loadURL(`${d.url}/?panel=${encodeURIComponent(id)}`);
-  return win;
 }
 
 function editorFor(d: Daemon): BrowserWindow {
@@ -181,8 +135,7 @@ function editorFor(d: Daemon): BrowserWindow {
     backgroundColor: BACKGROUND,
     icon: ICON,
     show: false,
-    // The editor draws its own title bar, with the menu in it. The launcher keeps a
-    // normal frame: it has no menu, so there would be nothing to gain.
+    // The editor draws its own title bar, with the menu in it.
     frame: false,
     webPreferences: editorPreferences(d),
   });
@@ -197,12 +150,9 @@ function editorFor(d: Daemon): BrowserWindow {
   guardNavigation(win, d);
   win.on("closed", () => {
     editors.delete(win);
-    for (const [panel, of] of panelWindows) if (of.editor === win && !panel.isDestroyed()) panel.close();
     daemon.stop(d);
     rebuildMenu();
-    // Closing the last project window ends the session. The launcher is somewhere you go
-    // deliberately — at startup, or File ▸ Project Launcher — not somewhere you are put
-    // back into on your way out, which turns quitting into two closes.
+    // Closing the last project window ends the session.
     if (editors.size === 0 && !quitting && !reopening) app.quit();
   });
   win.loadURL(d.url);
@@ -231,9 +181,7 @@ async function openProject(file: string, from?: BrowserWindow): Promise<void> {
   if (!kuma) throw new Error(kumaError ?? "kuma is not available");
 
   projects.checkOpenable(target);
-  // A stale or missing `ui/dist` is not a warning to read later: the editor window loads
-  // that bundle, and an old one fails on the shape of a newer project with an error that
-  // reads like a broken document. Say so before opening the window, not after.
+  // A stale or missing `ui/dist` is not a warning to read later.
   const uiProblem = uiBuildProblem(kuma.repo);
   if (uiProblem && !(await confirmStaleUi(uiProblem, from))) return;
   starting.add(target);
@@ -250,8 +198,7 @@ async function openProject(file: string, from?: BrowserWindow): Promise<void> {
     hideLauncher();
     rebuildMenu();
   } catch (e) {
-    // A project that cannot be opened stays in the list: the fix is usually elsewhere
-    // (a missing binary, a busy port), not "forget this project".
+    // A project that cannot be opened stays in the list.
     await ask({
       type: "error",
       title: "Cannot open project",
@@ -365,20 +312,17 @@ function rebuildMenu() {
         { role: "quit" },
       ],
     },
-    // Native roles: these are text editing, and must keep working inside the inspector's
-    // fields. Project undo is a different thing and lives in the Project menu.
+    // Native roles: these are text editing, and must keep working inside the inspector's fields.
     { label: "Edit", submenu: [{ role: "undo" }, { role: "redo" }, { type: "separator" }, { role: "cut" }, { role: "copy" }, { role: "paste" }, { role: "selectAll" }] },
     {
       label: "Project",
       submenu: [
-        // No accelerators: the editor already binds Ctrl+Z, Space and S in the page, where
-        // it can tell whether a text field has focus. A menu accelerator cannot, and would
-        // fire while typing.
+        // No accelerators: the editor already binds Ctrl+Z, Space and S in the page, where it can
+        // tell whether a text field has focus.
         { label: "Undo Edit", click: () => sendCommand("undo") },
         { label: "Redo Edit", click: () => sendCommand("redo") },
         { type: "separator" },
-        // The timeline's own clipboard, not the text one above: it copies a clip, and the
-        // paste lands at the playhead on the track last clicked.
+        // The timeline's own clipboard, not the text one above.
         { label: "Copy Clips", click: () => sendCommand("copy-clip") },
         { label: "Cut Clips", click: () => sendCommand("cut-clip") },
         { label: "Paste Clips", click: () => sendCommand("paste-clip") },
@@ -401,14 +345,8 @@ function rebuildMenu() {
     {
       label: "View",
       submenu: [
-        // The page owns the theme — it is one attribute and a `localStorage` key there,
-        // and the same dialog the top bar's button opens. Nothing about it lives here.
-        { label: "Theme…", click: () => sendCommand("theme") },
-        // No accelerators, for the reason Undo has none: the page binds the keys (⌘K, the
-        // backquote) where it can tell a text field has focus.
+        // No accelerators, for the reason Undo has none.
         { label: "Command Palette…", click: () => sendCommand("palette") },
-        { label: "Den", click: () => sendCommand("den") },
-        { label: "Power", click: () => sendCommand("power") },
         { type: "separator" },
         { role: "reload" },
         { role: "forceReload" },
@@ -479,8 +417,8 @@ function wireIpc() {
     kuma: kuma ? { bin: kuma.bin, repo: kuma.repo, version: kuma.version } : null,
     error: kumaError,
     warnings: kuma ? repoWarnings(kuma.repo, kuma.version) : [],
-    // Reported rather than done quietly: which templates a project sees is not something
-    // the shell should change behind the user's back without saying so.
+    // Reported rather than done quietly: which templates a project sees is not something the shell
+    // should change behind the user's back without saying so.
     libraryFallback: kuma ? libraryFallback(kuma.repo) : null,
     defaultParent: app.getPath("home"),
   }));
@@ -497,9 +435,9 @@ function wireIpc() {
     return recents.list();
   });
 
-  /** The daemons already running on this machine — a `kuma mcp` an agent started, a
-   *  `kuma serve` in a terminal, this shell's own — so the launcher can offer to open them.
-   *  One opened from here is attached to, never doubled (`daemon.start`). */
+  /** The daemons already running on this machine — a `kuma mcp` an agent started, a `kuma
+   *  serve` in a terminal, this shell's own — so the launcher can offer to open them. One
+   *  opened from here is attached to, never doubled (`daemon.start`). */
   ipcMain.handle("running:list", async () => {
     if (!kuma) return [];
     const open = new Map([...editors.values()].map((d) => [daemon.realpath(d.projectFile), d]));
@@ -541,14 +479,10 @@ function wireIpc() {
 
   // ---- editor-window calls ----
 
-  /** The editor window that called and the daemon behind it. Anything else throws, so a
-   *  renderer can only ever act on its own project — and past this point both are known
-   *  to exist, which is why nothing below re-checks them. */
-  /** The window that asked, and its project's daemon: an editor, or a panel popped out of
-   *  one (which acts for the same project). */
+  /** The editor window that called and the daemon behind it. */
   const editorOf = (e: Electron.IpcMainInvokeEvent): { win: BrowserWindow; daemon: Daemon } => {
     const win = BrowserWindow.fromWebContents(e.sender);
-    const daemon = win ? editors.get(win) ?? panelWindows.get(win)?.daemon : undefined;
+    const daemon = win ? editors.get(win) : undefined;
     if (!win || !daemon) throw new Error("not an editor window");
     return { win, daemon };
   };
@@ -583,8 +517,8 @@ function wireIpc() {
       ],
     });
     if (r.canceled) return [];
-    // Relative to the project root when the file is inside it, so the project stays
-    // portable; absolute otherwise, which `resolve_path` accepts unchanged.
+    // Relative to the project root when the file is inside it, so the project stays portable;
+    // absolute otherwise.
     const root = path.dirname(d.projectFile);
     return r.filePaths.map((p) => {
       const rel = path.relative(root, p);
@@ -616,16 +550,6 @@ function wireIpc() {
       case "close": win.close(); break;
     }
     return { maximized: win.isDestroyed() ? false : win.isMaximized() };
-  });
-
-  /** Pop a panel out of an editor window into one of its own. Only from an editor, and
-   *  only a panel's id: the page decides what a panel is. */
-  ipcMain.handle("window:panel", (e, id: string, size: { width: number; height: number }) => {
-    const win = BrowserWindow.fromWebContents(e.sender);
-    const d = win ? editors.get(win) : undefined;
-    if (!win || !d) throw new Error("not an editor window");
-    if (!/^[a-z]{1,24}$/.test(String(id))) throw new Error("not a panel");
-    panelWindowFor(win, d, String(id), { width: Number(size?.width), height: Number(size?.height) });
   });
 
   ipcMain.handle("window:state", (e) => {
@@ -662,11 +586,8 @@ if (!app.requestSingleInstanceLock()) {
       kumaError = (e as Error).message;
     }
     recents = new Recents(app.getPath("userData"));
-    // Everything an editor window loads comes from a daemon on loopback, so there is
-    // nothing worth keeping between runs — and a cache entry stored before the daemon
-    // sent `Cache-Control` keeps its invented freshness, which is how a rebuilt
-    // `ui/dist` could go on being ignored by a window that had already cached the old
-    // one. Dropping it at startup costs a few milliseconds and closes that off.
+    // Everything an editor window loads comes from a daemon on loopback, so there is nothing worth
+    // keeping between runs.
     session.defaultSession.clearCache().catch((e) => console.error("kuma: could not clear the cache:", e));
     serveLauncher();
     wireIpc();
@@ -687,9 +608,7 @@ if (!app.requestSingleInstanceLock()) {
     void openProject(file).catch(() => {});
   });
 
-  // Every daemon this shell started goes with it — that is the whole point of the shell
-  // owning them. `will-quit` rather than `window-all-closed`, so a closed last window
-  // that reopens the launcher does not take the app down with it.
+  // Every daemon this shell started goes with it.
   app.on("before-quit", () => {
     quitting = true;
   });

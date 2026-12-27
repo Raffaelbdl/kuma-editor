@@ -1,17 +1,4 @@
 //! The kuma ⇄ overlay contract, applied to an overlay's HTML.
-//!
-//! Both consumers of an overlay — the bake (hyperframes) and the live preview (an iframe in
-//! the editor) — must hand the overlay identical inputs, so this is the one place that
-//! builds them:
-//!
-//! * `window.kuma = { vars, fps, width, height, duration, speed, bake, clip }` in `<head>`;
-//! * `--var-<name>` CSS custom properties on `:root`;
-//! * the root composition's `data-duration`/`data-width`/`data-height` **rewritten in the
-//!   markup** (hyperframes sizes the render from the attribute as written, before any
-//!   script runs, and mounts children by their own `data-duration`);
-//! * the `@font-face` rules for the families `font` vars name, and those vars' custom
-//!   properties as quoted family names;
-//! * the page's `<html lang>`, when a `lang` var sets one.
 
 use kuma_core::Fps;
 use serde_json::{json, Map, Value};
@@ -27,17 +14,15 @@ pub struct Contract<'a> {
     /// True when rendering for export, false in the live preview.
     pub bake: bool,
     pub clip: Option<&'a str>,
-    /// Extra markup inserted at the top of `<head>` (the preview adds `<base>` and the
-    /// hyperframes runtime here).
+    /// Extra markup inserted at the top of `<head>` (the preview adds `<base>` and the hyperframes
+    /// runtime here).
     pub head_extra: &'a str,
     pub fonts: FontCss<'a>,
-    /// The page language a `lang` var sets (`OverlayManifest::lang`), written onto
-    /// `<html lang>`; `None` leaves the page's own.
+    /// The page language a `lang` var sets (`OverlayManifest::lang`), written onto `<html lang>`.
     pub lang: Option<&'a str>,
 }
 
-/// What the `font` vars bring: their faces' `@font-face` rules, and which vars they are,
-/// so their properties are written as quoted family names.
+/// What the `font` vars bring: their faces' `@font-face` rules, and which vars they are.
 #[derive(Debug, Default, Clone, Copy)]
 pub struct FontCss<'a> {
     pub faces: &'a str,
@@ -73,11 +58,10 @@ impl Contract<'_> {
         .to_string()
         .replace("</", "<\\/");
         let head = format!("{}<script id=\"kuma-inject\">window.kuma = {payload};</script>\n", self.head_extra);
-        // The script goes first so the overlay's own scripts see `window.kuma`; the vars
-        // go last so they win over any `:root { --var-… }` fallback in the overlay's CSS.
+        // The script goes first so the overlay's own scripts see `window.kuma`.
         let style = format!("<style id=\"kuma-vars\">{}:root {{ {css_vars} }}</style>\n", self.fonts.faces.replace('<', ""));
-        // Insert after the opening `<head …>` (else `<html …>`, else the doctype) so the
-        // document never drops into quirks mode, and the style before `</head>`.
+        // Insert after the opening `<head …>` (else `<html …>`, else the doctype) so the document
+        // never drops into quirks mode.
         let open_end = |name: &str| tags(&html).find(|t| t.name.eq_ignore_ascii_case(name)).map(|t| t.end);
         let at = open_end("head").or_else(|| open_end("html")).or_else(|| open_end("!doctype")).unwrap_or(0);
         let html = format!("{}\n{head}{}", &html[..at], &html[at..]);
@@ -88,8 +72,7 @@ impl Contract<'_> {
     }
 }
 
-/// Every var that becomes a custom property, under its property name: a point as its two
-/// axes, a list (cues) as none, since it has no CSS spelling.
+/// Every var that becomes a custom property, under its property name.
 fn scalars(vars: &Map<String, Value>) -> impl Iterator<Item = (String, &Value)> {
     vars.iter().flat_map(|(k, v)| match v {
         Value::Object(o) => o.iter().map(|(sub, x)| (format!("{k}-{sub}"), x)).collect::<Vec<_>>(),
@@ -110,19 +93,7 @@ fn css_safe(s: &str) -> String {
     s.replace([';', '{', '}', '<', '>', '\n'], " ")
 }
 
-/// A var's value as the right-hand side of its custom property. Values are user text and
-/// are kept as written, since a string var may hold a CSS value (a shadow, a quoted string
-/// for `content:`), except for what would run on past the end of the declaration:
-///
-/// - a quote whose string never closes, as in `Let's go`, which swallowed every var after
-///   it and rendered the overlay with nothing wrong reported;
-/// - a comment that never ends;
-/// - a backslash at the very end, which would escape the `;`;
-/// - `\r` and form feeds, which end a string as a newline does.
-///
-/// Each is escaped, so the value reads as the characters it holds and the declarations
-/// after it survive. Anything that could close the declaration or the block becomes a
-/// space, as it always has.
+/// A var's value as the right-hand side of its custom property.
 pub fn css_value(s: &str) -> String {
     let c: Vec<char> = css_safe(s).replace(['\r', '\x0c'], " ").chars().collect();
     // The index of the quote closing a string opened just before `from`, skipping escapes.
@@ -163,10 +134,8 @@ pub fn css_value(s: &str) -> String {
     out
 }
 
-/// The declarations `css_value` writes differently from how kuma wrote them before it
-/// repaired unclosed quotes, for the bake key. The key hashes the vars, not the document
-/// they are injected into, so these are what must move it; every other bake is the same
-/// document it always was, and stays cached. Empty for almost every overlay.
+/// The declarations `css_value` writes differently from how kuma wrote them before it repaired
+/// unclosed quotes, for the bake key.
 pub fn repaired_css(vars: &Map<String, Value>, font_vars: &[String]) -> String {
     scalars(vars)
         .filter(|(name, _)| !font_vars.contains(name))
@@ -186,9 +155,9 @@ pub(crate) struct Tag<'a> {
     end: usize,
 }
 
-/// Every `<…>` in document order, skipping text and the contents of `<script>`,
-/// `<style>` and comments so a selector or string mentioning `data-composition-id`
-/// cannot be mistaken for the root.
+/// Every `<…>` in document order, skipping text and the contents of `<script>`, `<style>` and
+/// comments so a selector or string mentioning `data-composition-id` cannot be mistaken for the
+/// root.
 pub(crate) fn tags(html: &str) -> impl Iterator<Item = Tag<'_>> {
     let mut pos = 0;
     std::iter::from_fn(move || {
@@ -217,10 +186,7 @@ pub(crate) fn tags(html: &str) -> impl Iterator<Item = Tag<'_>> {
     })
 }
 
-/// Rewrite the root composition's timing/size attributes, and stretch every direct child
-/// whose end coincided with the old root default (i.e. was meant to last "until the end")
-/// to the new end. Children that end earlier keep their timing; nested compositions and
-/// everything inside them are untouched.
+/// Rewrite the root composition's timing/size attributes.
 pub fn stamp_root(html: &str, duration: f64, width: u32, height: u32) -> String {
     let Some(root) = tags(html).find(|t| !t.name.starts_with('!') && attr_value_span(t.text, "data-composition-id").is_some()) else {
         return html.to_string();
@@ -266,9 +232,8 @@ pub fn stamp_root(html: &str, duration: f64, width: u32, height: u32) -> String 
     out
 }
 
-/// The page's `<html lang>` set to `lang`: the attribute replaced or added, or, on a page
-/// that never opens `<html>`, an `<html lang>` opened after the doctype, which is where the
-/// parser would have put the one it implies. Only a tag's characters are written.
+/// The page's `<html lang>` set to `lang`: the attribute replaced or added, or, on a page that
+/// never opens `<html>`, an `<html lang>` opened after the doctype.
 pub fn set_page_lang(html: &str, lang: &str) -> String {
     let lang: String = lang.chars().filter(|c| c.is_ascii_alphanumeric() || *c == '-').collect();
     if let Some(t) = tags(html).find(|t| t.name.eq_ignore_ascii_case("html")) {
@@ -306,8 +271,7 @@ pub(crate) fn is_void(name: &str, text: &str) -> bool {
         )
 }
 
-/// Byte span of the value of attribute `name` inside an opening tag (quoted or bare). A
-/// namespaced one (`xml:lang`) is another attribute.
+/// Byte span of the value of attribute `name` inside an opening tag (quoted or bare).
 pub(crate) fn attr_value_span(tag: &str, name: &str) -> Option<(usize, usize)> {
     let mut from = 0;
     while let Some(rel) = tag[from..].find(name) {
@@ -438,9 +402,7 @@ mod tests {
         assert!(!style.contains('<') && style.contains("--var-sub: x    body   display:none;"), "{style}");
     }
 
-    /// A lone apostrophe opened a CSS string that swallowed every declaration after it, so
-    /// an overlay rendered with its vars missing and no error. What cannot close is escaped;
-    /// what does close is a value someone wrote on purpose and is kept.
+    /// A lone apostrophe opened a CSS string that swallowed every declaration after it.
     #[test]
     fn a_quote_that_never_closes_cannot_swallow_the_vars_after_it() {
         for (given, written) in [
@@ -467,9 +429,8 @@ mod tests {
         assert!(html.contains(r"--var-a_title: Let\'s go; --var-b_color: #ff0000;"), "{html}");
     }
 
-    /// A `lang` var's value lands on `<html lang>`, replacing the page's own, or on an
-    /// `<html>` opened where the parser would have implied one; without one the page keeps
-    /// what it was written with.
+    /// A `lang` var's value lands on `<html lang>`, replacing the page's own, or on an `<html>`
+    /// opened where the parser would have implied one.
     #[test]
     fn a_lang_var_is_the_pages_language() {
         assert_eq!(set_page_lang(r#"<!doctype html><html lang="en"><head>"#, "ja"), r#"<!doctype html><html lang="ja"><head>"#);
@@ -483,8 +444,7 @@ mod tests {
         assert!(c(None).apply(page).starts_with("<!doctype html><html lang=\"en\"><head>"));
     }
 
-    /// Only a var the repair changed moves its bake key; every other bake is the same
-    /// document it was, and a font var is written as a family name, not by `css_value`.
+    /// Only a var the repair changed moves its bake key.
     #[test]
     fn only_a_repaired_var_needs_a_new_bake() {
         let repaired = |v: serde_json::Value, fonts: &[String]| repaired_css(v.as_object().unwrap(), fonts);

@@ -1,7 +1,4 @@
-//! Media files in the bin: adding them — one, a list, or what a folder holds, as one edit —
-//! correcting what was probed when a file changes on disk, and saying which entries the
-//! video does not use. Probing runs outside the edit lock; what to write is decided
-//! against the project as it is when the patch lands.
+//! Media files in the bin: adding them — one, a list, or what a folder holds.
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -19,20 +16,18 @@ use crate::state::{read, AppState};
 /// How to add what the paths name.
 #[derive(Debug, Clone, Default)]
 pub struct AddHow {
-    /// The entry's id. Only for a call that adds exactly one file; otherwise each id is
-    /// minted from its file's name.
+    /// The entry's id. Only for a call that adds exactly one file; otherwise each id is minted from
+    /// its file's name.
     pub id: Option<String>,
     /// The entry every new one is listed under.
     pub parent: Option<String>,
     /// Add what a folder's subfolders hold too.
     pub recursive: bool,
-    /// Pass over a folder rather than add what it holds: a person dropping one is not
-    /// asking for everything in it. An overlay folder named alone is still imported.
+    /// Pass over a folder rather than add what it holds.
     pub files_only: bool,
 }
 
-/// What an add did: the entries it made, in the order of the paths and then of the
-/// folders' names, and what a folder held that it passed over, with why.
+/// What an add did: the entries it made, in the order of the paths and then of the folders' names.
 #[derive(Debug, Clone, Default, Serialize)]
 pub struct Added {
     pub ids: Vec<String>,
@@ -47,18 +42,15 @@ pub struct Skipped {
     pub reason: String,
 }
 
-/// A file to add, as the project stores it, and whether it was named or found in a folder:
-/// a named file that cannot be added fails the call; one a folder held is skipped and said.
+/// A file to add, as the project stores it, and whether it was named or found in a folder: a named
+/// file that cannot be added fails the call.
 struct Candidate {
     abs: PathBuf,
     rel: String,
     found: bool,
 }
 
-/// Probe files and add them to the bin in one edit (one revision, one undo). A folder adds
-/// the media files in it by name, its subfolders' with `recursive`, and says what it passed
-/// over, files already in the bin included; a file named outright is added however often.
-/// One path naming an overlay folder (or its manifest) imports it.
+/// Probe files and add them to the bin in one edit (one revision, one undo).
 pub fn add(state: &AppState, paths: &[PathBuf], how: AddHow, base_revision: Option<u64>, origin: &str) -> anyhow::Result<Added> {
     anyhow::ensure!(!paths.is_empty(), "no path to add");
     if let [path] = paths {
@@ -92,8 +84,7 @@ pub fn add(state: &AppState, paths: &[PathBuf], how: AddHow, base_revision: Opti
     if how.id.is_some() && candidates.len() != 1 {
         anyhow::bail!("`id` names one entry, and this adds {}: leave it out and each id is minted from its file's name", candidates.len());
     }
-    // What a folder holds that the bin has already is not worth probing; checked again
-    // under the lock, against the project as it is then.
+    // What a folder holds that the bin has already is not worth probing.
     let already = |c: &Candidate, files: &HashMap<&str, &str>| files.get(c.rel.as_str()).filter(|_| c.found).map(|have| Skipped { path: c.rel.clone(), reason: format!("already in the bin as `{have}`") });
     {
         let project = read(&state.project);
@@ -192,9 +183,7 @@ fn files_in(p: &Project) -> HashMap<&str, &str> {
     }).collect()
 }
 
-/// A bin id from a file's stem: lowercase ASCII letters and digits, anything else `_` —
-/// the id a single add has always minted. Ids must start with a letter or `_`, so a stem
-/// that does not (`01 intro`) is prefixed with what the file is: `video_01_intro`.
+/// A bin id from a file's stem: lowercase ASCII letters and digits, anything else `_`.
 fn slug(stem: &str, kind: MediaKind) -> String {
     let s: String = stem.chars().map(|c| if c.is_ascii_alphanumeric() { c.to_ascii_lowercase() } else { '_' }).collect();
     if kuma_core::is_valid_id(&s) {
@@ -208,8 +197,7 @@ fn slug(stem: &str, kind: MediaKind) -> String {
     format!("{kind}_{s}")
 }
 
-/// Probe every file, a few at a time: ffprobe is a process per file, and a folder of sixty
-/// one after another is seconds of waiting on nothing. Results are in `paths`' order.
+/// Probe every file, a few at a time: ffprobe is a process per file.
 fn probe_all(paths: &[PathBuf]) -> Vec<Result<Probe, String>> {
     let workers = std::thread::available_parallelism().map_or(4, |n| n.get()).clamp(1, 8).min(paths.len());
     let next = AtomicUsize::new(0);
@@ -249,9 +237,8 @@ pub struct NotProbed {
     pub reason: String,
 }
 
-/// Probe file entries again (`bins`, or every one) and write only what changed, their
-/// `meta` and `kind`, as one undoable patch: for a file replaced on disk, which the
-/// document cannot notice by itself. A change that breaks a placement is refused whole.
+/// Probe file entries again (`bins`, or every one) and write only what changed, their `meta` and
+/// `kind`, as one undoable patch. A change that breaks a placement is refused whole.
 pub fn reprobe(state: &AppState, bins: Option<&[String]>, base_revision: Option<u64>, origin: &str) -> anyhow::Result<Reprobed> {
     let targets: Vec<(String, String)> = {
         let project = read(&state.project);
@@ -281,7 +268,7 @@ pub fn reprobe(state: &AppState, bins: Option<&[String]>, base_revision: Option<
     }
 
     // Looked at first against the snapshot, so a re-probe that finds nothing new writes no
-    // revision; decided again under the lock, against the project as it is then.
+    // revision.
     let differences = |p: &Project| -> anyhow::Result<(Vec<json_patch::PatchOperation>, Vec<Value>)> {
         let mut ops = Vec::new();
         let mut changed = Vec::new();

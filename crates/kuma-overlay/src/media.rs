@@ -101,19 +101,14 @@ pub fn probe(path: &Path) -> Result<Probe, String> {
     Ok(Probe { meta, kind, codec: video.and_then(|v| v.codec_name.clone()) })
 }
 
-/// Whether frames in pixel format `pix_fmt` carry an alpha channel, read from the name the
-/// way ffmpeg spells its formats. `pal8` is left out: its palette always has room for
-/// alpha, so the name cannot say whether a picture uses it. VP8/VP9 alpha travels beside
-/// the frames (`alpha_mode`), not in them, and is not seen here either.
+/// Whether frames in pixel format `pix_fmt` carry an alpha channel, read from the name the way
+/// ffmpeg spells its formats.
 pub fn has_alpha(pix_fmt: &str) -> bool {
     const ALPHA: &[&str] = &["rgba", "bgra", "argb", "abgr", "ya8", "ya16", "yuva", "gbrap", "ayuv", "vuya", "rgbaf", "rgba64", "bgra64"];
     ALPHA.iter().any(|a| pix_fmt.starts_with(a))
 }
 
-/// Extensions a folder is scanned for when media is added from one. By name, because
-/// ffprobe reads more than media — a `.txt` probes as a video (its `tty` demuxer) — and a
-/// folder of footage usually holds other things too. A file added by its own path is
-/// probed whatever it is called.
+/// Extensions a folder is scanned for when media is added from one.
 pub const MEDIA_EXTENSIONS: &[&str] = &[
     // video
     "mp4", "m4v", "mov", "mkv", "webm", "avi", "mpg", "mpeg", "mts", "m2ts", "ts", "mxf", "flv", "wmv", "ogv", "3gp",
@@ -128,9 +123,7 @@ pub fn is_media_name(path: &Path) -> bool {
     path.extension().is_some_and(|e| MEDIA_EXTENSIONS.contains(&e.to_string_lossy().to_ascii_lowercase().as_str()))
 }
 
-/// The rate to report, and whether the source is variable-rate: ffprobe's `r_frame_rate`
-/// when `avg_frame_rate` agrees with it to within 0.5%, else the average, flagged.
-/// `docs/decisions.md` ("Probed frame rate") has why.
+/// The rate to report, and whether the source is variable-rate.
 fn frame_rate(r: Option<&str>, avg: Option<&str>) -> (Option<Fps>, bool) {
     match (r.and_then(Fps::parse_ratio), avg.and_then(Fps::parse_ratio)) {
         (Some(r), Some(avg)) if (r.as_f64() - avg.as_f64()).abs() > r.as_f64() * 0.005 => (Some(avg), true),
@@ -165,8 +158,8 @@ pub fn rgb24(src: &Path) -> Result<Vec<u8>, String> {
 /// Peaks per second of source in a [`peaks`] waveform.
 pub const PEAK_RATE: u32 = 100;
 
-/// A waveform for the timeline: the loudest sample in each `1 / PEAK_RATE` s of `src`,
-/// mixed to mono, scaled to `0..=255`. Streamed, so an hour of audio is not held in memory.
+/// A waveform for the timeline: the loudest sample in each `1 / PEAK_RATE` s of `src`, mixed to
+/// mono, scaled to `0..=255`.
 pub fn peaks(src: &Path) -> Result<Vec<u8>, String> {
     use std::io::Read;
     const RATE: u32 = 8000;
@@ -204,8 +197,8 @@ pub fn peaks(src: &Path) -> Result<Vec<u8>, String> {
     Ok(out)
 }
 
-/// A [`filmstrip`]: `count` frames `width`×`height` side by side, the i-th taken from
-/// `(i + 0.5) * step` seconds into the source. A still is one frame and `step` 0.
+/// A [`filmstrip`]: `count` frames `width`×`height` side by side, the i-th taken from `(i + 0.5) *
+/// step` seconds into the source. A still is one frame and `step` 0.
 #[derive(Debug, Clone, Copy, PartialEq, serde::Serialize)]
 pub struct Strip {
     pub count: u32,
@@ -214,8 +207,8 @@ pub struct Strip {
     pub height: u32,
 }
 
-/// Frames along a video (or the one frame of a still) in one JPEG at `out`, for drawing
-/// the timeline's clips. About one frame every two seconds, at most 120.
+/// Frames along a video (or the one frame of a still) in one JPEG at `out`, for drawing the
+/// timeline's clips.
 pub fn filmstrip(src: &Path, meta: &MediaMeta, still: bool, out: &Path) -> Result<Strip, String> {
     const HEIGHT: u32 = 54;
     let aspect = match (meta.width, meta.height) {
@@ -233,15 +226,13 @@ pub fn filmstrip(src: &Path, meta: &MediaMeta, still: bool, out: &Path) -> Resul
         None => (1, 0.0),
     };
     let mut args: Vec<String> = Vec::new();
-    // A long file is read keyframes only: the strip is a sketch, and decoding an hour of
-    // footage to draw sixty stamps is the difference between a second and a minute.
+    // A long file is read keyframes only: the strip is a sketch.
     if duration.is_some_and(|d| d > 120.0) {
         args.extend(["-skip_frame", "nokey"].map(String::from));
     }
     args.extend(["-i".to_string(), src.to_string_lossy().into_owned()]);
     let scale = format!("scale={width}:{HEIGHT}");
-    // The first frame at or after the middle of each `step`-long stretch. `select` rather
-    // than `fps`, whose rounding drops the last one at the end of the file.
+    // The first frame at or after the middle of each `step`-long stretch.
     let vf = if count > 1 {
         let (o, s) = (step / 2.0, step);
         format!("select='gte(t,{o:.6})*(isnan(prev_selected_t)+gte(floor((t-{o:.6})/{s:.6}),floor((prev_selected_t-{o:.6})/{s:.6})+1))',{scale},tile={count}x1")

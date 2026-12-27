@@ -1,6 +1,6 @@
-//! Overlays (folders a project owns, which bin entries name) and blueprints (the same
-//! folders in the user's library). Every move between them is a copy, so editing a
-//! blueprint never re-styles a finished video. Undo leaves copied folders on disk.
+//! Overlays (folders a project owns, which bin entries name) and blueprints (the same folders in
+//! the user's library). Every move between them is a copy, so editing a blueprint never re-styles a
+//! finished video.
 
 use std::path::{Path, PathBuf};
 
@@ -33,8 +33,7 @@ pub fn resolve(state: &AppState, rel: &str) -> anyhow::Result<Resolved> {
     Ok(Resolved { dir, manifest })
 }
 
-/// A folder (or its `overlay.json`), relative or absolute: its canonical path, and the path
-/// an entry would store when it is inside the project.
+/// A folder (or its `overlay.json`), relative or absolute.
 fn locate(state: &AppState, given: &str) -> anyhow::Result<(PathBuf, Option<String>)> {
     let mut p = PathBuf::from(given);
     if p.file_name().is_some_and(|f| f == MANIFEST) {
@@ -66,8 +65,8 @@ fn free_folder(dir: &Path, base: &str) -> String {
     std::iter::once(base.to_string()).chain((2..).map(|n| format!("{base}-{n}"))).find(|n| !dir.join(n).exists()).unwrap_or_default()
 }
 
-/// Copy a blueprint into `overlays/<name>` (the blueprint id by default, suffixed when
-/// taken) and return that folder.
+/// Copy a blueprint into `overlays/<name>` (the blueprint id by default, suffixed when taken) and
+/// return that folder.
 pub fn copy_blueprint(state: &AppState, blueprint: &str, name: Option<&str>) -> anyhow::Result<String> {
     let src = state.find_blueprint(blueprint)?;
     let base = name.unwrap_or(blueprint);
@@ -131,8 +130,8 @@ pub fn import_overlay(state: &AppState, path: &str, how: Import, base_revision: 
     Ok((id, rev, warnings))
 }
 
-/// Give an entry its own copy of the folder it shares, beside the original and named
-/// after the entry. Returns the new folder.
+/// Give an entry its own copy of the folder it shares, beside the original and named after the
+/// entry.
 pub fn make_unique(state: &AppState, bin: &str, origin: &str) -> anyhow::Result<(String, u64)> {
     let (rel, _) = overlay_entry(&read(&state.project), bin)?;
     let src = folder(state, &rel)?;
@@ -147,8 +146,7 @@ pub fn make_unique(state: &AppState, bin: &str, origin: &str) -> anyhow::Result<
     Ok((new_rel, rev))
 }
 
-/// Save an overlay entry into the user library as blueprint `id`: its folder, with the
-/// entry's vars as the defaults. Refuses to replace a blueprint unless `force`.
+/// Save an overlay entry into the user library as blueprint `id`.
 pub fn save_blueprint(state: &AppState, bin: &str, id: &str, force: bool) -> anyhow::Result<PathBuf> {
     anyhow::ensure!(kuma_core::is_valid_id(id), "`{id}` must match [A-Za-z_][A-Za-z0-9_-]*");
     let (rel, vars) = overlay_entry(&read(&state.project), bin)?;

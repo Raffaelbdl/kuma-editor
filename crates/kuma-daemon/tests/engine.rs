@@ -1,6 +1,4 @@
-//! The preview engine itself, driven over its line protocol with real media: the picture
-//! and the sound are two graphs on two threads, and the sound is the clock. Skips (with a
-//! message) when the engine is not built or ffmpeg is missing.
+//! The preview engine itself, driven over its line protocol with real media.
 
 use std::io::{BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
@@ -18,7 +16,6 @@ enum Out {
     Frame(i64, Jpeg),
 }
 
-/// A frame's picture, kept for a test that looks at it; printed as its size.
 struct Jpeg(Vec<u8>);
 
 impl std::fmt::Debug for Jpeg {
@@ -42,7 +39,6 @@ impl Engine {
         Self::start_with(bin, &[("SDL_AUDIODRIVER", "dummy")])
     }
 
-    /// `audio` says, in SDL's own variables, where the sound goes.
     fn start_with(bin: &Path, audio: &[(&str, &str)]) -> Engine {
         let mut cmd = if headless() {
             let mut c = Command::new("xvfb-run");
@@ -90,7 +86,6 @@ impl Engine {
         self.stdin.flush().unwrap();
     }
 
-    /// Everything up to and including the first line starting with `prefix`.
     fn expect_line(&mut self, prefix: &str, within: Duration) -> Vec<(Instant, Out)> {
         let deadline = Instant::now() + within;
         let mut seen = Vec::new();
@@ -109,7 +104,6 @@ impl Engine {
         }
     }
 
-    /// Everything that arrives in the next `d`.
     fn drain(&mut self, d: Duration) -> Vec<(Instant, Out)> {
         let deadline = Instant::now() + d;
         let mut seen = Vec::new();
@@ -146,7 +140,6 @@ impl Drop for Engine {
     }
 }
 
-/// The built engine, or `None` (said) when it, a display or ffmpeg is missing: skip.
 fn engine_bin() -> Option<PathBuf> {
     let bin = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../engine/build/kuma-preview");
     if !bin.is_file() || (headless() && !preview::has_bin("xvfb-run")) || !preview::has_bin("ffmpeg") {
@@ -160,11 +153,8 @@ fn frames(msgs: &[(Instant, Out)]) -> Vec<(Instant, i64)> {
     msgs.iter().filter_map(|(at, m)| if let Out::Frame(f, _) = m { Some((*at, *f)) } else { None }).collect()
 }
 
-/// The frame every graph here is compiled at.
 const SIZE: (usize, usize) = (320, 180);
 
-/// A 30 fps project at `SIZE` with one entry, `clip`, placed by `track`, compiled as the
-/// preview compiles `streams` (with `bakes` for an overlay clip) and written to `name`.
 fn graph(root: &Path, name: &str, clip: serde_json::Value, track: serde_json::Value, streams: Streams, bakes: Option<(&str, kuma_mlt::OverlayBake)>) -> PathBuf {
     let p: kuma_core::Project = serde_json::from_value(json!({
         "fps": 30, "width": SIZE.0, "height": SIZE.1,
@@ -179,8 +169,6 @@ fn graph(root: &Path, name: &str, clip: serde_json::Value, track: serde_json::Va
     path
 }
 
-/// Two seconds of moving picture and a tone, compiled as the preview compiles it: a video
-/// graph, and an audio graph at each of two volumes.
 fn fixture(root: &Path) -> (PathBuf, PathBuf, PathBuf) {
     let args = ["-f", "lavfi", "-i", "testsrc2=size=320x180:rate=30:duration=2", "-f", "lavfi", "-i", "sine=frequency=440:duration=2"]
         .into_iter()
@@ -203,7 +191,6 @@ fn the_sound_paces_the_picture_and_a_reload_does_not_stop_it() {
     let (video, audio, quiet) = fixture(tmp.path());
     let mut e = Engine::start(&bin);
 
-    // Loading the picture shows the current frame; loading the sound shows nothing.
     e.send(&format!("load-video {}", video.display()));
     e.expect_line("ok loaded video frames=60", Duration::from_secs(20));
     e.frame(0);
@@ -214,7 +201,6 @@ fn the_sound_paces_the_picture_and_a_reload_does_not_stop_it() {
     e.send("seek 0");
     e.frame(0);
 
-    // Play through, swapping the sound's graph a third of the way in.
     e.send("play");
     let started = e.expect_line("ok play", Duration::from_secs(5)).last().unwrap().0;
     let mut msgs = e.drain(Duration::from_millis(700));
@@ -230,8 +216,8 @@ fn the_sound_paces_the_picture_and_a_reload_does_not_stop_it() {
     let numbers: Vec<i64> = shown.iter().map(|(_, f)| *f).collect();
     assert!(numbers.windows(2).all(|w| w[0] < w[1]), "frames out of order: {numbers:?}");
     assert!(numbers.len() >= 20 && *numbers.last().unwrap() >= 50, "too few frames reached the end: {numbers:?}");
-    // Two seconds of sound take two seconds to play, and the picture keeps to the sound:
-    // frame f is never shown before f/30 s of it has been heard.
+    // Two seconds of sound take two seconds to play, and the picture keeps to the sound: frame f is
+    // never shown before f/30 s of it has been heard.
     let took = ended - started;
     assert!(took >= Duration::from_millis(1700) && took <= Duration::from_secs(6), "two seconds played in {took:?}");
     for (at, f) in &shown {
@@ -239,7 +225,6 @@ fn the_sound_paces_the_picture_and_a_reload_does_not_stop_it() {
         assert!(*at + Duration::from_millis(100) >= due, "frame {f} shown {:?} before its time", due - *at);
     }
 
-    // Pause mid-play, then seek: the seek's frame is the last one, whatever was in flight.
     e.send("play");
     e.expect_line("ok play", Duration::from_secs(5));
     std::thread::sleep(Duration::from_millis(400));
@@ -249,7 +234,6 @@ fn the_sound_paces_the_picture_and_a_reload_does_not_stop_it() {
     assert_eq!(after.last(), Some(&12), "a stale frame landed after the seek: {after:?}");
 }
 
-/// A graph as slow to open as a long timeline: hundreds of producers, each opening its file.
 fn slow_graph(root: &Path) -> PathBuf {
     let media = root.join("clip.mp4");
     let producers: String = (0..300)
@@ -269,8 +253,6 @@ fn a_play_never_waits_behind_a_load() {
     let slow = slow_graph(tmp.path());
     let mut e = Engine::start(&bin);
 
-    // Before any timeline is in, a seek is kept and a play is held and said to be, not
-    // refused: the editor asks for both as soon as it connects, while the first load runs.
     e.send("seek 30");
     e.send(&format!("load-video {}", slow.display()));
     e.send("play");
@@ -286,8 +268,6 @@ fn a_play_never_waits_behind_a_load() {
     e.expect_line("ok loaded audio", Duration::from_secs(20));
     e.send("seek 0");
     e.frame(0);
-    // An edit reloads a graph, which takes seconds on a long timeline. Play answers at once,
-    // on the graph already held, and the new one is swapped in when it is open.
     e.send(&format!("load-audio {}", slow.display()));
     e.send("play");
     let before = e.expect_line("ok play", Duration::from_secs(5));
@@ -305,8 +285,6 @@ fn a_seek_overtaken_by_another_shows_nothing() {
     e.expect_line("ok loaded video", Duration::from_secs(20));
     e.frame(0);
 
-    // A drag: forty positions at once, faster than any of them renders. Only the ones not
-    // already overtaken are drawn, and the last is always where the drag stopped.
     let drag: String = (1..=40).map(|f| format!("seek {f}\n")).collect();
     e.stdin.write_all(drag.as_bytes()).unwrap();
     e.stdin.flush().unwrap();
@@ -315,7 +293,6 @@ fn a_seek_overtaken_by_another_shows_nothing() {
     assert!(shown.len() < 10, "stale positions were drawn: {shown:?}");
 }
 
-/// The grey level at the middle of a frame the engine sent.
 fn grey_at_centre(root: &Path, jpeg: &[u8]) -> i64 {
     let file = root.join("seen.jpg");
     std::fs::write(&file, jpeg).unwrap();
@@ -324,9 +301,6 @@ fn grey_at_centre(root: &Path, jpeg: &[u8]) -> i64 {
     rgb[((h / 2) * w + w / 2) * 3] as i64
 }
 
-/// A baked overlay seeks backwards as it seeks forwards: played past, gone back to and
-/// played again (*Animated bakes are read with `qimage`* in docs/decisions.md). Frame k of
-/// this bake is grey level 4k, so each frame the engine sends says which one it read.
 #[test]
 fn a_baked_overlay_seeks_backwards() {
     let Some(bin) = engine_bin() else { return };
@@ -351,10 +325,6 @@ fn a_baked_overlay_seeks_backwards() {
     }
 }
 
-/// What the engine hands the sound device when `graph` plays from `from` to its end, both
-/// channels interleaved, from the first sample that is not silence. SDL's `disk` driver
-/// writes it down; it is told to take twice as long as the sound lasts, so a busy machine
-/// does not run the ring dry. `None` (said) when this SDL has no such driver: skip.
 fn played(bin: &Path, root: &Path, graph: &Path, from: i64) -> Option<Vec<i16>> {
     let raw = root.join("played.raw");
     let _ = std::fs::remove_file(&raw);
@@ -373,7 +343,6 @@ fn played(bin: &Path, root: &Path, graph: &Path, from: i64) -> Option<Vec<i16>> 
     Some(from_first_sound(bytes.chunks_exact(2).map(|s| i16::from_ne_bytes([s[0], s[1]])).collect()))
 }
 
-/// The same from melt, mixed in float to the end and only then taken down to 16 bits.
 fn rendered(root: &Path, graph: &Path, from: usize) -> Vec<i16> {
     let wav = root.join("rendered.wav");
     let job = RenderJob {
@@ -390,22 +359,18 @@ fn rendered(root: &Path, graph: &Path, from: usize) -> Vec<i16> {
     from_first_sound(raw.chunks_exact(4).skip(from * 48000 / 30 * 2).map(sample).collect())
 }
 
-/// `s` without the silent stereo samples it starts with.
 fn from_first_sound(mut s: Vec<i16>) -> Vec<i16> {
     let first = s.chunks_exact(2).position(|c| c != [0, 0]).expect("only silence");
     s.split_off(first * 2)
 }
 
-/// The largest difference between what was played and what is rendered, over all of the
-/// latter's samples.
 fn furthest(played: &[i16], rendered: &[i16]) -> i32 {
     assert!(rendered.len() > 20_000 && played.len() >= rendered.len(), "{} samples played of {}", played.len(), rendered.len());
     played.iter().zip(rendered).map(|(a, b)| (*a as i32 - *b as i32).abs()).max().unwrap()
 }
 
-/// The preview sounds as the render does (*The preview mixes in float too* in
-/// docs/decisions.md): a master's gain may go far over full scale and the limiter after it
-/// still gets the whole wave, and a mix left over full scale is held there, never wrapped.
+/// The preview sounds as the render does: a master's gain may go far over full scale and the limiter after it still gets the whole wave, and
+/// a mix left over full scale is held there, never wrapped.
 #[test]
 fn a_hot_master_previews_as_it_renders() {
     let Some(bin) = engine_bin() else { return };
@@ -417,7 +382,6 @@ fn a_hot_master_previews_as_it_renders() {
     let root = tmp.path();
     let tone = "aevalsrc=0.5*sin(2*PI*440*t)|0.4*sin(2*PI*300*t):s=48000:d=1".to_string();
     kuma_overlay::media::ffmpeg(&["-f".into(), "lavfi".into(), "-i".into(), tone, "-c:a".into(), "pcm_f32le".into(), root.join("tone.wav").to_string_lossy().into_owned()]).expect("ffmpeg");
-    // Twelve decibels up: peaks at twice full scale.
     let master = |name: &str, effects: serde_json::Value| {
         let p: kuma_core::Project = serde_json::from_value(json!({
             "fps": 30, "width": SIZE.0, "height": SIZE.1,

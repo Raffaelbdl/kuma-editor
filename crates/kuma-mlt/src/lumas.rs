@@ -1,12 +1,10 @@
-//! Wipe patterns. Distro MLT packages often ship no luma files, so we generate the
-//! basic set as 8-bit PGM gradients on demand.
+//! Wipe patterns.
 
 use std::path::{Path, PathBuf};
 
 use kuma_core::{stays_inside, LUMAS};
 
-/// Resolve a luma name or project-relative path to a file, generating built-ins under
-/// `cache_dir`. Paths may not leave the project (the validator checks this too).
+/// Resolve a luma name or project-relative path to a file, generating built-ins under `cache_dir`.
 pub fn resolve(name: &str, root: &Path, cache_dir: &Path) -> std::io::Result<PathBuf> {
     let p = root.join(name);
     if stays_inside(name) && p.is_file() {
@@ -18,8 +16,7 @@ pub fn resolve(name: &str, root: &Path, cache_dir: &Path) -> std::io::Result<Pat
     Err(std::io::Error::new(std::io::ErrorKind::NotFound, format!("unknown luma `{name}`")))
 }
 
-/// The luma transition reveals B where the map is dark first, so a left wipe is a
-/// gradient that is 0 at the left edge and 255 at the right.
+/// The luma transition reveals B where the map is dark first.
 pub fn generate(name: &str, w: usize, h: usize) -> Vec<u8> {
     let mut out = format!("P5\n{w} {h}\n255\n").into_bytes();
     let (cx, cy) = ((w as f64 - 1.0) / 2.0, (h as f64 - 1.0) / 2.0);

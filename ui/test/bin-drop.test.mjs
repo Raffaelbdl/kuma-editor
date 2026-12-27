@@ -1,9 +1,4 @@
-// Files dropped from the desktop, in a real browser, with the shell's `pathForFile` stood
-// in for: a drop anywhere adds to the bin, on a folder into it, in one edit, passing over a
-// dropped folder; the bin
-// is framed while a file is over the window, grey until the drag says it carries files.
-//
-// Skips, loudly, without a browser, a binary, `ui/dist` or ffmpeg to make the media.
+// Files dropped from the desktop, in a real browser, with the shell's `pathForFile` stood in for.
 
 import { strict as assert } from "node:assert";
 import { spawnSync } from "node:child_process";
@@ -28,7 +23,6 @@ const why = missing() ?? (spawnSync("ffmpeg", ["-version"]).status === 0 ? null 
 describe("dropping files on the bin", { skip: why ? `skipping: ${why}` : false }, () => {
   let tmp, daemon, page;
 
-  /** Every media entry as `id>parent`, sorted. */
   const MEDIA = `fetch("/api/project").then(r => r.json()).then(p => Object.entries(p.bin)
     .filter(([, e]) => e.source.path).map(([id, e]) => id + ">" + (e.parent ?? "")).sort().join(" "))`;
   const REVISION = `fetch("/api/project").then(r => r.json()).then(p => p.revision)`;
@@ -36,8 +30,6 @@ describe("dropping files on the bin", { skip: why ? `skipping: ${why}` : false }
   const FOLDER_ROW = '.bin-row[title="Clips"]';
   const toasted = (text) => page.until(`[...document.querySelectorAll("#toasts .toast.err")].some(t => t.textContent.includes(${JSON.stringify(text)}))`);
 
-  /** Drag `names` in through the browser's own drag pipeline, over each of `over` in turn,
-   *  and drop on the last. Returns the hint's text and the lit row just before the drop. */
   const dragIn = async (names, ...over) => {
     const files = names.map((n) => path.join(tmp, n));
     const points = [];
@@ -52,7 +44,6 @@ describe("dropping files on the bin", { skip: why ? `skipping: ${why}` : false }
     return shown;
   };
 
-  /** A synthetic drag event on the timeline, carrying no types, as GNOME often sends. */
   const empty = (type) => page.eval(`document.querySelector("#timeline").dispatchEvent(new DragEvent("${type}", { bubbles: true, cancelable: true, dataTransfer: new DataTransfer() }))`);
 
   before(async () => {

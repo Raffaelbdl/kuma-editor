@@ -1,14 +1,4 @@
-// Does the editor composite an overlay over the stage, or paint over it? A dark
-// `color-scheme` on the root once stopped Chromium compositing the overlay iframes, so a
-// overlay's white canvas covered the video and nothing failed — only a real browser
-// drawing a real iframe can see that.
-//
-// The assertions are position-independent on purpose: half the overlay is red, so red
-// must reach the page and nothing on it may be white. Where the stage sits depends on the
-// window and the panel widths, and a test that had to know would break on every layout
-// change without ever finding a compositing fault.
-//
-// Skips, loudly, without a browser or `ui/dist` — as the render tests skip without melt.
+// Does the editor composite an overlay over the stage, or paint over it?
 
 import { strict as assert } from "node:assert";
 import { after, before, describe, it } from "node:test";
@@ -20,8 +10,6 @@ import path from "node:path";
 import { count, decodePng } from "./png.mjs";
 import { findBrowser, missing, startDaemon } from "./harness.mjs";
 
-/** A half-red, half-transparent overlay. The reset is inline so the fixture does not
- *  depend on a `_vendor/` being installed; what is under test is the compositing. */
 const TEMPLATE = `<!doctype html><html><head><style>
   html, body { margin: 0; width: 100%; height: 100%; background: transparent; }
   #root { position: absolute; inset: 0; }
@@ -76,18 +64,14 @@ describe("preview compositing", { skip: why ? `skipping: ${why}` : false }, () =
   it("draws the overlay", () => {
     const img = decodePng(fs.readFileSync(shot));
     const red = count(img, ([r, g, b]) => r > 170 && g < 80 && b < 80);
-    // Without this the next assertion would also pass on a page where the overlay never
-    // loaded at all, which is not the thing being checked.
+    // Without this the next assertion would also pass on a page where the overlay never loaded at
+    // all.
     assert.ok(red > 5000, `expected the overlay's red half on the stage, found ${red} red pixels`);
   });
 
   it("leaves the rest of the stage transparent", () => {
     const img = decodePng(fs.readFileSync(shot));
     const white = count(img, ([r, g, b]) => r > 240 && g > 240 && b > 240);
-    // An overlay declares no colour scheme, so it is a light-scheme document; give the
-    // embedder a dark one and Chromium stops compositing the iframe and paints that
-    // document's white canvas over the whole stage — tens of thousands of pixels. Text
-    // antialiasing contributes a few hundred at most.
     assert.ok(white < 2000, `${white} near-white pixels: the overlay iframe is painting over the stage`);
   });
 });

@@ -1,11 +1,5 @@
-// The render queue, end to end: the dialog asks the daemon for renders, the daemon runs
-// them one at a time, and Cancel stops the one encoding and the one waiting alike.
-//
-// Real melt against a real daemon — a queue is ordering between processes, which a
-// stand-in cannot show. The timeline is one long colour clip at a tiny size, so an encode
-// lasts long enough to be caught running and costs nothing to stop.
-//
-// Skips, loudly, without melt, a browser, a binary or `ui/dist`, as its neighbours do.
+// The render queue, end to end: the dialog asks the daemon for renders, the daemon runs them one at
+// a time.
 
 import { strict as assert } from "node:assert";
 import { spawnSync } from "node:child_process";
@@ -68,22 +62,18 @@ describe("the render queue", { skip: why ? `skipping: ${why}` : false }, () => {
 
     await page.until(`${status(first)} === "running" && ${row(first)}.textContent.includes("frame")`, 60_000);
     assert.equal(await page.eval(status(second)), "queued", "a second render waits for the first");
-    // The top bar counts rather than narrates.
     assert.equal(await page.eval(`document.querySelector("#topbar .status").textContent`), "1 running · 1 queued");
 
     await page.eval(cancel(first));
     await page.until(`${status(first)} === "cancelled"`, 20_000);
-    // Its turn comes as soon as the first is stopped.
     await page.until(`${status(second)} === "running"`, 20_000);
     await page.eval(cancel(second));
     await page.until(`${status(second)} === "cancelled"`, 20_000);
     await page.until(`document.querySelector("#topbar .status").textContent === "2 cancelled"`);
 
-    // Nothing half-written is left behind, and the daemon agrees with the rows.
     assert.deepEqual(fs.readdirSync(path.join(tmp, "renders")).filter((f) => f.endsWith(".mp4")), []);
     const jobs = await page.eval(`fetch("/api/jobs?kind=render").then(r => r.json()).then(j => j.jobs.map(x => [x.id, x.state]))`);
     assert.deepEqual(jobs, [[first, "cancelled"], [second, "cancelled"]]);
-    // The row names the file as a person would, not by its absolute path.
     assert.equal(await page.eval(`${row(second)}.querySelector(".job-path").textContent`), "renders/second.mp4");
     await page.eval(`${dialog}.querySelector(".queue-pane .modal-actions button:last-child").click()`);
     await page.until(`!${dialog}`);
@@ -99,13 +89,11 @@ describe("the render queue", { skip: why ? `skipping: ${why}` : false }, () => {
     await page.until(`!${warning}.hidden`);
     assert.equal(await page.eval(`${warning}.textContent`), "queue-draft.mp4 already exists. Rendering replaces it.");
 
-    // Another name clears it.
     await page.eval(`(() => { const o = ${dialog}.querySelector(".render-pane input"); o.value = "renders/fresh.mp4"; o.dispatchEvent(new Event("input")); })()`);
     await page.until(`${warning}.hidden`);
     await page.eval(`(() => { const o = ${dialog}.querySelector(".render-pane input"); o.value = ""; o.dispatchEvent(new Event("input")); })()`);
     await page.until(`!${warning}.hidden`);
 
-    // The click asks, and saying no queues nothing.
     await page.eval(`${dialog}.querySelector(".render-pane button.primary").click()`);
     const ask = `[...document.querySelectorAll("dialog.modal")].find(d => d.textContent.includes("Overwrite?"))`;
     await page.until(ask);
@@ -143,17 +131,14 @@ describe("the render queue", { skip: why ? `skipping: ${why}` : false }, () => {
     const pick = (preset) => `(() => { const p = ${dialog}.querySelector(".render-pane select:not([title])"); p.value = "${preset}"; p.dispatchEvent(new Event("change")); })()`;
     const set = (label, value, event) => `(() => { const i = ${field(label)}.querySelector("input, select"); i.value = "${value}"; i.dispatchEvent(new Event("${event}")); })()`;
 
-    // A preset this machine cannot run is listed greyed, and only such a one.
     const offered = await page.eval(`[...${dialog}.querySelectorAll(".render-pane select:not([title]) option")].map(o => [o.value, o.disabled])`);
     const presets = await page.eval(`fetch("/api/presets").then(r => r.json()).then(ps => ps.map(p => [p.id, !!p.unavailable]))`);
     assert.deepEqual(offered, presets);
 
-    // Folded by default; opening it shows the machine's threads as the placeholder.
     assert.equal(await page.eval(`${adv}.classList.contains("closed")`), true);
     await page.eval(`${adv}.querySelector(".disclose").click()`);
     await page.until(`!${adv}.classList.contains("closed") && /^\\d+ \\(default\\)$/.test(${field("Threads")}.querySelector("input").placeholder)`);
 
-    // ProRes has neither to change; draft has both, with its own values as the defaults.
     await page.eval(pick("prores-master"));
     await page.until(`${field("Quality")}.hidden && ${field("Speed")}.hidden && !${adv}.querySelector(".render-fixed").hidden`);
     await page.eval(pick("draft"));
@@ -170,7 +155,6 @@ describe("the render queue", { skip: why ? `skipping: ${why}` : false }, () => {
     await page.until(`${JOB_IDS}.length === 1`);
     const [id] = await page.eval(JOB_IDS);
 
-    // The daemon was asked for exactly those, and the queue says so.
     const params = await page.eval(`fetch("/api/jobs?kind=render").then(r => r.json()).then(j => j.jobs[0].params)`);
     assert.deepEqual([params.threads, params.quality, params.speed], [2, 30, "veryfast"]);
     assert.match(await page.eval(`${row(id)}.querySelector(".job-title").textContent`), /draft \(CRF 30 · veryfast · 2 threads\)$/);

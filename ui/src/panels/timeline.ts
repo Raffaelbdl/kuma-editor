@@ -20,17 +20,16 @@ const TRACK_H = 36;
 const FOLDED_H = 22;
 const MIN_H = 30;
 const MAX_H = 240;
-/** What a clip's box takes of its row's height: `.clip`'s 4px top and bottom, and its
- *  1px border — the pictures inside are drawn for what is left. */
+/** What a clip's box takes of its row's height: `.clip`'s 4px top and bottom, and its 1px
+ *  border. */
 const CLIP_CHROME = 10;
-/** Where heights and folds are kept: view state, this browser's, by track id (ids are
- *  unique across the project). Never the document — how tall a track is drawn is not
- *  something an agent or a render reads. */
+/** Where heights and folds are kept: view state, this browser's, by track id (ids are unique
+ *  across the project). Never the document — how tall a track is drawn is not something an
+ *  agent or a render reads. */
 const ROWS_KEY = "kuma.timeline.rows";
 interface Rows { h: Record<string, number>; folded: string[] }
 
-/** One clip travelling with a drag: where it started, and the ghost showing where it
- *  would land. */
+/** One clip travelling with a drag: where it started. */
 interface Member { clip: Clip; ti: number; start: number; end: number; ghost: HTMLDivElement }
 /** …and where its ghost came to rest, read off at the drop. */
 interface Landed { m: Member; start: number; end: number }
@@ -43,25 +42,20 @@ const clampZoom = (z: number) => Math.min(ZOOM_MAX, Math.max(ZOOM_MIN, z));
 export class Timeline {
   private root: HTMLDivElement;
   private playhead: HTMLDivElement | null = null;
-  /** A drag in progress. `block` is every clip moving with it, the one under the pointer
-   *  first, each with where it started and the ghost showing where it would land. A move's
-   *  block is the selection (already the group, if the clip is in one); a trim's is that
-   *  clip alone, because a block says *when* these clips play, not how long they are. */
+  /** A drag in progress. */
   private drag: null | {
     kind: "move" | "trim-l" | "trim-r"; startX: number;
     /** The dragged clip's source in-point, which a left trim moves with the edge. */
     in: number;
-    /** How many tracks the block has been dragged, applied to every member: one offset,
-     *  not one destination, since there is no single track two clips land on. */
+    /** How many tracks the block has been dragged, applied to every member. */
     shift: number;
     block: Member[];
-    /** Every edge of a clip outside the block, to snap to. Fixed for the drag — a block
-     *  never snaps to its own members, or it would stick to itself. */
+    /** Every edge of a clip outside the block, to snap to. Fixed for the drag — a block never
+     *  snaps to its own members, or it would stick to itself. */
     cuts: number[];
     /** The block's earliest start: it stops when *this* reaches 0, not the pressed clip. */
     floor: number;
-    /** The press held a multi-selection together. If it turns out to be a click, that
-     *  selection collapses to the clip that was pressed. */
+    /** The press held a multi-selection together. */
     keep: boolean;
   } = null;
 
@@ -87,9 +81,7 @@ export class Timeline {
       this.zoomInput.title = `Zoom: ${Math.round(s.zoom)} px a second (Ctrl + wheel zooms round the pointer)`;
     });
     host.appendChild(this.root);
-    // Only the project, the open sequence and the zoom rebuild the DOM; selection and
-    // playhead are cheap updates.
-    // Not while it is out of sight (den, another tab): it is thousands of elements.
+    // Only the project, the open sequence and the zoom rebuild the DOM.
     const render = panels.lazily("timeline", () => this.render());
     store.select((s) => [s.project, s.sequence, s.zoom], render.run);
     store.select((s) => [s.selection], () => {
@@ -98,8 +90,7 @@ export class Timeline {
       for (const x of this.root.querySelectorAll<HTMLElement>(".tl-xfade")) x.classList.toggle("selected", this.isSelected(x.dataset.track!, x.dataset.from!, x.dataset.to!));
     });
     store.select((s) => [s.playhead], (s) => this.movePlayhead(s.playhead));
-    // Toggled rather than rebuilt, like the selection: which track a paste lands on is a
-    // click away and has to show.
+    // Toggled rather than rebuilt, like the selection.
     store.select((s) => [s.track], (s) => {
       for (const row of this.root.querySelectorAll<HTMLElement>(".tl-track")) row.classList.toggle("focus", row.dataset.tid === s.track);
     });
@@ -126,8 +117,7 @@ export class Timeline {
     const s = store.state;
     const p = s.project;
     if (!p) return;
-    // A re-render (agent edit, undo) replaces the ghost's parent: drop the drag rather
-    // than commit against a clip that may have moved.
+    // A re-render (agent edit, undo) replaces the ghost's parent.
     this.drag = null;
     const width = Math.max(this.host.clientWidth, this.x(store.duration + 10));
     this.root.style.width = `${width}px`;
@@ -156,18 +146,15 @@ export class Timeline {
     // The same element every render: a rebuild mid-drag would drop the slider's grip.
     ruler.appendChild(this.cornerEl);
     this.root.appendChild(ruler);
-    // A marker's flag, the part you hold, is in the ruler; its line runs down the tracks,
-    // drawn after them so it lies over the clips.
+    // A marker's flag, the part you hold, is in the ruler.
     const lines = store.markers.map((m, i) => {
       const [flag, line] = this.markerEl(m, i);
       ruler.appendChild(flag);
       return line;
     });
 
-    // Overlays, then video, then audio: the order they composite in, top down, with audio
-    // — which composites in no order — out of the way at the bottom. Within a kind the
-    // array order is reversed, a later track being the one that composites over. Only the
-    // drawing is grouped; `data-ti` still names the document's own order.
+    // Overlays, then video, then audio: the order they composite in, top down, with audio — which
+    // composites in no order — out of the way at the bottom.
     const tracks = store.tracks.map((t, i) => ({ t, i })).sort((a, b) => LANE_ORDER[a.t.kind] - LANE_ORDER[b.t.kind] || b.i - a.i);
     for (const { t, i } of tracks) this.root.appendChild(this.trackEl(p, t, i));
     if (!store.tracks.length) {
@@ -182,8 +169,7 @@ export class Timeline {
     this.movePlayhead(s.playhead);
   }
 
-  /** The ruler's first cell, over the heads: the zoom, and a track to add. It stays put
-   *  while the timeline scrolls sideways (sticky), as the heads do. */
+  /** The ruler's first cell, over the heads: the zoom, and a track to add. */
   private corner(): HTMLDivElement {
     const corner = el("div", "tl-corner");
     corner.addEventListener("pointerdown", (e) => e.stopPropagation());
@@ -207,12 +193,7 @@ export class Timeline {
     return corner;
   }
 
-  /**
-   * A marker's flag and line. The flag is its comment, cut short, where the ruler can show it. Click goes there,
-   * a drag moves it, a double-click edits the comment and a right-click offers the rest.
-   * The comment is written for whoever reads the project next — an agent told "see the
-   * markers" reads exactly this text.
-   */
+  /** A marker's flag and line. */
   private markerEl(m: Marker, i: number): [HTMLDivElement, HTMLDivElement] {
     const flag = el("div", "tl-marker-flag", m.label.split("\n")[0]);
     const line = el("div", "tl-marker");
@@ -318,8 +299,8 @@ export class Timeline {
     this.render();
   }
 
-  /** The bottom edge of a track's head: drag it for a taller or shorter track, below the
-   *  least that still shows a clip's name and picture and it folds; double-click resets. */
+  /** The bottom edge of a track's head: drag it for a taller or shorter track, below the least
+   *  that still shows a clip's name and picture and it folds. */
   private resizer(row: HTMLElement, t: Track): HTMLDivElement {
     const grip = el("div", "tl-resize");
     grip.title = "Drag to resize this track — double-click to reset";
@@ -334,8 +315,8 @@ export class Timeline {
           h = Math.min(MAX_H, Math.max(FOLDED_H, from + dy));
           row.style.height = `${h}px`;
         },
-        // Redrawn at the new size (`setFold` renders): the clips' pictures are drawn for
-        // their height.
+        // Redrawn at the new size (`setFold` renders): the clips' pictures are drawn for their
+        // height.
         end: (moved) => {
           if (!moved) return;
           if (h >= MIN_H) this.rows.h[t.id] = Math.round(h);
@@ -350,18 +331,8 @@ export class Timeline {
     return grip;
   }
 
-  /**
-   * A transition, over the cut it joins: a double-click sets its length and a right-click
-   * offers the rest. Made from a clip's right-click ("Transition into the next clip").
-   *
-   * The clips stay butt-joined in the document — that is what keeps a transition one
-   * field for an agent — and the compiler overlaps them by reaching past their edit points
-   * into the *handles*: `from` plays on past its out point, `to` starts before its in
-   * point. Those frames are nowhere else on screen, so the transition draws them, faintly:
-   * the incoming clip's handle left of the cut, the outgoing clip's right of it. It reads
-   * as the overlap it is. Red when `from` runs out of source (the tail is black): the
-   * validator's warning, said where it happens.
-   */
+  /** A transition, over the cut it joins: a double-click sets its length and a right-click
+   *  offers the rest. */
   private isSelected(track: string, from: string, to: string) {
     const s = store.state.selection;
     return s?.kind === "transition" && s.track === track && s.from === from && s.to === to;
@@ -383,8 +354,7 @@ export class Timeline {
     if (!this.folded(t)) {
       const h = Math.round((this.heightOf(t) - CLIP_CHROME) / 2);
       const w = half * zoom;
-      /** `c`'s handle from source second `from`, `width` px of it — the rest is black,
-       *  as it will render. */
+      /** `c`'s handle from source second `from`, `width` px of it. */
       const handle = (c: Clip, from: number, side: "in" | "out", width: number) => {
         const item = binItem(p, c);
         if (!item || !isFileSource(item.source) || item.source.kind === "audio" || t.kind === "audio") return;
@@ -419,8 +389,7 @@ export class Timeline {
   private clipMenu(e: MouseEvent, t: Track, c: Clip) {
     e.preventDefault();
     e.stopPropagation();
-    // Right-clicking one of several selected acts on them all, as a key would; one outside
-    // the selection is selected first.
+    // Right-clicking one of several selected acts on them all, as a key would.
     if (!store.selectedClips.includes(c.id)) store.selectClips([c.id], t.id);
     const at = store.snap(this.t(e.clientX - this.root.getBoundingClientRect().left));
     const prev = t.clips.find((a) => joinedAfter(t, a)?.id === c.id);
@@ -487,11 +456,10 @@ export class Timeline {
     const hl = el("div", "handle l");
     const hr = el("div", "handle r");
     const title = el("div", "cname");
-    // A chain before the name, or the first surprise is three clips moving when you
-    // dragged one.
+    // A chain before the name, or the first surprise is three clips moving when you dragged one.
     if (c.group) title.appendChild(icon("link", 10));
-    // A clip muted on its own says so where its name is: the track's M is off, and a
-    // silent clip under an unlit M otherwise reads as a bug.
+    // A clip muted on its own says so where its name is: the track's M is off, and a silent clip
+    // under an unlit M otherwise reads as a bug.
     if (c.muted) {
       const badge = icon("volume-off", 10);
       badge.classList.add("mute-badge");
@@ -501,9 +469,7 @@ export class Timeline {
     const media = this.mediaEl(p, t, c, w);
     if (media) box.appendChild(media);
     box.append(title, el("div", "sub", String(sub)), hl, hr);
-    // Keyframed effects along the bottom of the clip, so an animated clip says so at a
-    // glance. A key can be dragged to another time here, or clicked to go there; its
-    // value is the inspector's.
+    // Keyframed effects along the bottom of the clip, so an animated clip says so at a glance.
     for (const k of keysOf(c)) {
       const lane = el("div", `kf-lane ${k.type}`);
       k.times.forEach((t, i) => {
@@ -535,21 +501,15 @@ export class Timeline {
     box.addEventListener("contextmenu", (e) => this.clipMenu(e, t, c));
     box.addEventListener("pointerdown", (e) => {
       e.stopPropagation();
-      // Right and middle buttons are not a press on the clip: a right-click keeps the
-      // selection its menu acts on.
+      // Right and middle buttons are not a press on the clip.
       if (e.button !== 0) return;
-      // Ctrl/Cmd or Shift builds a selection and does not drag: a drag begun on the
-      // modifier would pull one clip out of a group that looks joined. The track goes with
-      // it, so a copy and a paste with nothing else clicked land back where they came from.
+      // Ctrl/Cmd or Shift builds a selection and does not drag.
       if (e.ctrlKey || e.metaKey || e.shiftKey) {
         store.toggleClip(c.id, t.id);
         return;
       }
       const kind = e.target === hl ? "trim-l" : e.target === hr ? "trim-r" : "move";
-      // Pressing a clip that is already one of several selected **keeps** the selection:
-      // that is what makes dragging a multi-selection a gesture at all. Pressing one
-      // outside it selects that one first, as a click always did. A press that turns out
-      // to be a click and not a drag collapses to it on release — see `endDrag`.
+      // Pressing a clip that is already one of several selected **keeps** the selection.
       const keep = store.selectedClips.length > 1 && store.selectedClips.includes(c.id);
       if (keep) store.focusTrack(t.id);
       else store.selectClips([c.id], t.id);
@@ -577,8 +537,8 @@ export class Timeline {
       box.parentElement!.appendChild(g);
       return g;
     };
-    // The clip under the pointer comes first, so everything else can be measured against
-    // where *it* started.
+    // The clip under the pointer comes first, so everything else can be measured against where *it*
+    // started.
     const block = [{ clip, ti, start: clip.start, end: clip.end, ghost: ghostFor(el) }];
     if (kind === "move") {
       for (const id of store.selectedClips) {
@@ -598,9 +558,7 @@ export class Timeline {
     window.addEventListener("pointerup", up);
   }
 
-  /** Whether the whole block can move `n` tracks. Every member has to land on a track, and
-   *  on one of its own kind — an overlay clip on a video track is a document the daemon
-   *  refuses, and a block that left one member behind would not be a block. */
+  /** Whether the whole block can move `n` tracks. */
   private canShift(block: { ti: number }[], n: number): boolean {
     return block.every((m) => store.tracks[m.ti + n]?.kind === store.tracks[m.ti].kind);
   }
@@ -628,15 +586,10 @@ export class Timeline {
     const dt = (ev.clientX - d.startX) / store.state.zoom;
     const me = d.block[0];
     if (d.kind === "move") {
-      // Every member travels what the pressed clip does, so the block keeps its shape —
-      // held back so that the earliest of them stops at 0 rather than the one under the
-      // pointer, or the daemon would refuse the whole patch for a negative start.
+      // Every member travels what the pressed clip does, so the block keeps its shape.
       const delta = Math.max(-d.floor, this.snapT(me.start + dt, d.cuts) - me.start);
-      // Tracks move by the same rule as time: the row under the pointer says how far the
-      // *pressed* clip has travelled, and every member travels that far. Dropping a block
-      // "onto" a track is the question with no answer; how many tracks it has come is the
-      // one that has. Off the tracks entirely — over the ruler, past the edge — it keeps
-      // the offset it had rather than springing back.
+      // Tracks move by the same rule as time: the row under the pointer says how far the *pressed*
+      // clip has travelled.
       const row = (ev.target as HTMLElement | null)?.closest?.(".tl-track") as HTMLElement | null;
       const want = row ? Number(row.dataset.ti) - me.ti : d.shift;
       const shift = this.canShift(d.block, want) ? want : 0;
@@ -666,9 +619,7 @@ export class Timeline {
     for (const m of d.block) m.ghost.remove();
     const [mine] = landed;
     if (mine.start === me.start && mine.end === me.end && d.shift === 0) {
-      // A click, not a drag. The selection was held together in case this became one, so
-      // now it collapses to the clip that was pressed — otherwise there would be no way to
-      // get back to a single clip except by clicking empty space first.
+      // A click, not a drag.
       if (d.keep) store.selectClips([me.clip.id]);
       return;
     }
@@ -683,8 +634,7 @@ export class Timeline {
       if (!shifted) return;
       ops.push(...shifted);
     } else {
-      // The whole block in one patch: half a group having moved is not a state anyone
-      // asked for. A member that went away mid-drag is left out, not refused.
+      // The whole block in one patch: half a group having moved is not a state anyone asked for.
       for (const { m, start, end } of landed) {
         const p = store.clipPath(m.clip.id);
         if (p) ops.push({ op: "replace", path: `${p}/start`, value: start }, { op: "replace", path: `${p}/end`, value: end });
@@ -693,15 +643,7 @@ export class Timeline {
     await store.patch(ops, `${d.kind} ${landed.map((l) => l.m.clip.id).join(", ")}`);
   }
 
-  /**
-   * The patch for a block that changed track, every member by the same offset. Each
-   * affected track's clips are rewritten whole rather than moved one at a time: a remove
-   * renumbers the clips after it, and two members can trade tracks, so removes and adds
-   * would depend on their own order to come out right.
-   *
-   * Null when the document moved under the drag, which is one to abandon rather than guess
-   * at: a stale index would rewrite a track that has nothing to do with it.
-   */
+  /** The patch for a block that changed track, every member by the same offset. */
   private shiftOps(landed: Landed[], shift: number): PatchOp[] | null {
     const members = landed.map(({ m }) => m);
     if (!members.every((m) => store.findClip(m.clip.id)?.ti === m.ti) || !this.canShift(members, shift)) return null;
@@ -736,8 +678,8 @@ export class Timeline {
 /** Which lane a kind is drawn in, top to bottom. */
 const LANE_ORDER: Record<TrackKind, number> = { overlay: 0, video: 1, audio: 2 };
 
-/** A track's short code in its head: `ov` for an overlay track, `v1`/`a1` for the first
- *  video or audio track, counted the way they are drawn (the bottom one first). */
+/** A track's short code in its head: `ov` for an overlay track, `v1`/`a1` for the first video
+ *  or audio track, counted the way they are drawn (the bottom one first). */
 function kindCode(tracks: Track[], t: Track): string {
   if (t.kind === "overlay") return "ov";
   const same = tracks.filter((x) => x.kind === t.kind);

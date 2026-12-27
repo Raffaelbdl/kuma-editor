@@ -1,16 +1,4 @@
 // Icons, as inline SVG.
-//
-// The transport's glyphs used to be characters, and they never matched each other: `⏮` is
-// U+23EE, which has *emoji* presentation, so the browser reached past the UI font for the
-// colour emoji one and drew a bigger, differently weighted glyph beside a monochrome
-// triangle. No amount of CSS fixes that — which font drew a character is not ours to pick,
-// and it differs per machine. A shape is ours.
-//
-// So: paths in a 24×24 box, filled with `currentColor`, built as nodes rather than markup
-// (never `innerHTML`, for the reason `dom.ts` gives). There are only the ones something
-// uses. An icon pack — Lucide, Feather, Phosphor, all plain SVG and usable without a
-// framework — drops in behind `icon()` without touching a caller, and is worth the
-// dependency the day this wants a dozen.
 
 const NS = "http://www.w3.org/2000/svg";
 
@@ -34,12 +22,10 @@ const ICONS = {
     shape("rect", { x: 5, y: 11, width: 14, height: 10, rx: 1.5 }),
     shape("path", { d: "M8 11V8a4 4 0 0 1 7.6-1.7", fill: "none", stroke: "currentColor", "stroke-width": 2 }),
   ],
-  /** A keyframe: the diamond the strip and the clip draw keys with. Filled, an effect is
-   *  keyframed; outlined, it could be. */
+  /** A keyframe: the diamond the strip and the clip draw keys with. */
   key: [shape("polygon", { points: "12,3 21,12 12,21 3,12" })],
   "key-open": [shape("polygon", { points: "12,4.5 19.5,12 12,19.5 4.5,12", fill: "none", stroke: "currentColor", "stroke-width": 2.2, "stroke-linejoin": "round" })],
-  /** Two links of a chain: a clip that moves with others. Stroked rather than filled,
-   *  because a filled chain at 10px is a blob. */
+  /** Two links of a chain: a clip that moves with others. */
   /** Copy: one sheet over another. */
   copy: [
     shape("rect", { x: 9, y: 9, width: 11, height: 11, rx: 1.5, fill: "none", stroke: "currentColor", "stroke-width": 2 }),
@@ -49,8 +35,7 @@ const ICONS = {
     shape("path", { d: "M10 14a4 4 0 0 0 6 0l3-3a4 4 0 0 0-6-6l-1 1", fill: "none", stroke: "currentColor", "stroke-width": 2.4, "stroke-linecap": "round" }),
     shape("path", { d: "M14 10a4 4 0 0 0-6 0l-3 3a4 4 0 0 0 6 6l1-1", fill: "none", stroke: "currentColor", "stroke-width": 2.4, "stroke-linecap": "round" }),
   ],
-  /** A speaker with a cross after it: a clip muted on its own, while its track plays.
-   *  Stroked, like `link`, so it reads at the 10px a clip's name is drawn at. */
+  /** A speaker with a cross after it: a clip muted on its own, while its track plays. */
   "volume-off": [
     shape("path", { d: "M4 9h4l5-4v14l-5-4H4z", fill: "none", stroke: "currentColor", "stroke-width": 2.2, "stroke-linejoin": "round" }),
     shape("path", { d: "M16 9l5 6M21 9l-5 6", fill: "none", stroke: "currentColor", "stroke-width": 2.4, "stroke-linecap": "round" }),
@@ -67,8 +52,8 @@ const ICONS = {
 
 export type IconName = keyof typeof ICONS;
 
-/** An SVG element with its attributes — the namespaced `el`, for the icons here and the
- *  odd graph elsewhere. */
+/** An SVG element with its attributes — the namespaced `el`, for the icons here and the odd
+ *  graph elsewhere. */
 export function svgEl<K extends keyof SVGElementTagNameMap>(tag: K, attrs: Record<string, string | number> = {}): SVGElementTagNameMap[K] {
   const node = document.createElementNS(NS, tag);
   for (const [k, v] of Object.entries(attrs)) node.setAttribute(k, String(v));
@@ -77,8 +62,7 @@ export function svgEl<K extends keyof SVGElementTagNameMap>(tag: K, attrs: Recor
 
 /** One icon, `size` CSS pixels square, in the colour of the text around it. */
 export function icon(name: IconName, size = 14): SVGSVGElement {
-  // Decoration (`aria-hidden`): what the button does is in its `title`, and a screen
-  // reader reading "image" between them would only get in the way.
+  // Decoration (`aria-hidden`): what the button does is in its `title`.
   const svg = svgEl("svg", { viewBox: "0 0 24 24", width: size, height: size, fill: "currentColor", "aria-hidden": "true" });
   for (const [tag, attrs] of ICONS[name]) svg.appendChild(svgEl(tag as keyof SVGElementTagNameMap, attrs));
   return svg;

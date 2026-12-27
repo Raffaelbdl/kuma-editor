@@ -1,9 +1,5 @@
-//! MCP tools. Each tool is a thin call into the daemon API; the interesting one is
-//! `sample_frames`, which returns rendered frames as image content so the agent can look
-//! at the actual composite.
+//! MCP tools.
 
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use base64::Engine as _;
@@ -16,7 +12,6 @@ use rmcp::{schemars, tool, tool_handler, tool_router, ErrorData as McpError, Pee
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
-use crate::activity;
 use crate::client::{self, Client};
 
 /// What every agent sees. Clients truncate server instructions (Claude Code at 2048
@@ -113,9 +108,7 @@ impl KumaServer {
     }
 
     /// Start a background job, stamped as the agent's (`origin: "mcp: <tool>"`) with the
-    /// call asking for it (`call`): the daemon records that call in its activity for as long
-    /// as the job runs, so this call is not reported again when it answers. A transcript's
-    /// edit takes the same origin.
+    /// call asking for it (`call`), for the queue. A transcript's edit takes the same origin.
     async fn start_job(&self, path: &str, mut body: Value, ctx: &RequestContext<RoleServer>) -> Result<u64, McpError> {
         let asking = ctx.extensions.get::<Asking>();
         body["origin"] = json!(asking.map_or_else(|| "mcp".to_string(), |a| format!("mcp: {}", a.tool)));
@@ -124,9 +117,6 @@ impl KumaServer {
         }
         let v = self.client.post(path, &body).await.map_err(err)?;
         let id = v["job"].as_u64().ok_or_else(|| err(anyhow::anyhow!("daemon did not return a job id: {v}")))?;
-        if let Some(a) = asking {
-            a.started.store(true, Ordering::SeqCst);
-        }
         Ok(id)
     }
 
@@ -173,12 +163,11 @@ impl KumaServer {
 }
 
 /// The tool call being served, as `call_tool` leaves it in the request's extensions: what a
-/// job it starts is stamped with, and whether it started one.
+/// job it starts is stamped with.
 #[derive(Clone)]
 struct Asking {
     tool: String,
     client: Option<String>,
-    started: Arc<AtomicBool>,
 }
 
 /// What a waiting tool tells a client about a job, when the call carried a progress token:
@@ -356,8 +345,7 @@ pub struct ListBlueprints {
 
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
 pub struct LibraryArg {
-    /// The library's folder: absolute, or relative to the project. To remove, also the name
-    /// the project gives it (as `get_project` lists it in `libraries`).
+    /// The library's folder: absolute, or relative to the project.
     pub path: String,
 }
 
@@ -491,13 +479,6 @@ pub struct Rect {
 }
 
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
-pub struct PruneCache {
-    /// Delete every bake and sampled frame, not only unused ones. Only when the user asks.
-    #[serde(default)]
-    pub all: bool,
-}
-
-#[derive(Debug, Deserialize, schemars::JsonSchema)]
 pub struct Render {
     /// Export preset id (see `list_export_presets`). Default `youtube-1080p`.
     #[serde(default)]
@@ -600,41 +581,6 @@ pub struct MeasureAudio {
 }
 
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
-pub struct MeasureColor {
-    /// Bin id of the sequence to measure. The master when omitted; with `match`, the
-    /// clip's own sequence.
-    #[serde(default)]
-    pub sequence: Option<String>,
-    /// Moments to measure, seconds in that sequence (up to 32), pooled into `stats`.
-    /// Default: `t0`.
-    #[serde(default)]
-    pub times: Option<Vec<f64>>,
-    #[serde(default)]
-    pub t0: f64,
-    /// The region in composition pixels `{x, y, w, h}`: a face, a white wall, the sky.
-    /// The whole frame when omitted.
-    #[serde(default)]
-    pub region: Option<Rect>,
-    /// Measure with the overlays in the picture. Off by default.
-    #[serde(default)]
-    pub overlays: Option<bool>,
-    /// Solve a grade: `{clip, reference}`, where `reference` is `{"neutral": true}` (the
-    /// region is white or grey in life), `{"color": "#rrggbb"}`, or `{"t", "region"?,
-    /// "sequence"?}` (another moment of the video, as it shows now; the region defaults to
-    /// this one and the sequence to the clip's).
-    #[serde(default, rename = "match")]
-    pub matching: Option<Value>,
-    /// Also measure the same frames of another version, as `sample_frames` takes it:
-    /// `{"revision": N}` or `{"without": {"kinds"?, "clips"?}}`. Answers `before` beside the
-    /// measurement, so what an edit did to a region is numbers too.
-    #[serde(default)]
-    pub before: Option<Value>,
-    /// Seconds to wait before returning the job id instead (default 600).
-    #[serde(default)]
-    pub wait_seconds: Option<u64>,
-}
-
-#[derive(Debug, Deserialize, schemars::JsonSchema)]
 pub struct MeasureMedia {
     /// Bin id of a media entry (audio or video) to measure.
     #[serde(default)]
@@ -723,15 +669,6 @@ pub struct AddMedia {
     /// fps, audio — adding nothing: to decide what to add, or where a clip can read to.
     #[serde(default)]
     pub dry_run: Option<bool>,
-}
-
-#[derive(Debug, Deserialize, schemars::JsonSchema)]
-pub struct ReprobeMedia {
-    /// Bin ids of the media entries to probe again. Left out: every media file entry.
-    #[serde(default)]
-    pub bins: Option<Vec<String>>,
-    #[serde(default)]
-    pub base_revision: Option<u64>,
 }
 
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
@@ -880,12 +817,6 @@ impl KumaServer {
         self.post("/api/libraries", &json!({ "path": p.path, "origin": "mcp: add library" })).await
     }
 
-    #[tool(description = "Stop using one of this project's libraries, as one edit. Its folder is left as it is, and so are the overlays already copied from it — though one reading its `_vendor/` helpers or fonts needs it, which `check_overlay` and `validate_project` then report. The user's own library and KUMA_LIBRARY's are not a project's to remove.")]
-    async fn remove_library(&self, Parameters(p): Parameters<LibraryArg>) -> Result<CallToolResult, McpError> {
-        let out = self.client.post("/api/libraries/remove", &json!({ "path": p.path, "origin": "mcp: remove library" })).await.map_err(err)?;
-        Ok(ok_json(&json!({ "revision": out["revision"] })))
-    }
-
     #[tool(description = "Copy a design system into the project's `design-system/`, where you read it from: `DESIGN.md` says how the videos look and move, `tokens.css` holds the `:root` block overlays copy. Nothing applies it for you — it is a document, and following it is your edits to overlays and vars. Refused over the one the project carries unless `force`. Not an edit of the document.")]
     async fn apply_design_system(&self, Parameters(p): Parameters<ApplyDesignSystem>) -> Result<CallToolResult, McpError> {
         self.post(&format!("/api/design-systems/{}", p.id), &json!({ "force": p.force })).await
@@ -936,16 +867,6 @@ impl KumaServer {
         self.post("/api/bin", &body).await
     }
 
-    #[tool(description = "Read media entries' files again (`bins`, or every one) after a file was replaced on disk, and write what changed (`meta`, `kind`) as one undoable edit; nothing changed, nothing written. More in `timeline_guide`.")]
-    async fn reprobe_media(&self, Parameters(p): Parameters<ReprobeMedia>) -> Result<CallToolResult, McpError> {
-        self.post("/api/bin/reprobe", &json!({ "bins": p.bins, "base_revision": p.base_revision, "origin": "mcp: reprobe media" })).await
-    }
-
-    #[tool(description = "List bin entries the video does not use: `unplaced` (no clip anywhere places them) and `unreached` (placed only in sequences the master never reaches, with `placed_in`). Folders, the master and entries something is listed under (`parent`) are never listed, so removing every listed entry (with `apply_edits`) leaves the bin valid. Reads only.")]
-    async fn unused_entries(&self) -> Result<CallToolResult, McpError> {
-        self.get("/api/bin/unused").await
-    }
-
     #[tool(description = "Transcribe a media entry's audio with a local whisper.cpp model into `subtitles` overlay entries listed under it: cues in source seconds, an entry per stretch of about `split` s, cue edges on the pauses. `clip` also places them over that clip; `bin` makes the entries alone. Takes no base_revision. One runs at a time, the rest wait `queued`. More in `timeline_guide`.")]
     async fn transcribe(&self, Parameters(p): Parameters<Transcribe>, ctx: RequestContext<RoleServer>) -> Result<CallToolResult, McpError> {
         let body = json!({
@@ -987,8 +908,7 @@ impl KumaServer {
         let id = match p.job {
             Some(id) => id,
             None => {
-                // Several entries are compared on one sheet unless asked otherwise: one image,
-                // where each frame alone would be up to 32.
+                // Several entries are compared on one sheet unless asked otherwise.
                 let tile = p.tile.unwrap_or(p.entries.as_ref().is_some_and(|e| e.len() > 1));
                 let body = json!({
                     "t0": p.t0, "t1": p.t1, "count": p.count, "times": p.times, "tile": tile, "columns": p.columns,
@@ -1086,15 +1006,6 @@ impl KumaServer {
         self.job("/api/audio/measure", body, Duration::from_secs(p.wait_seconds.unwrap_or(600)), &ctx).await
     }
 
-    #[tool(description = "Measure the colour of a region (the whole frame by default) at some moments: levels, `exposure`, `balance` as the grade's own `temperature`/`tint`, saturation, clipping. With `match: {clip, reference}` it also solves that clip's `grade` to look like the reference and returns the `patch` for `apply_edits`. Nothing is stored. How to read it in `timeline_guide`.")]
-    async fn measure_color(&self, Parameters(p): Parameters<MeasureColor>, ctx: RequestContext<RoleServer>) -> Result<CallToolResult, McpError> {
-        let body = json!({
-            "sequence": p.sequence, "times": p.times, "t0": p.t0, "overlays": p.overlays.unwrap_or(false), "match": p.matching, "before": p.before,
-            "region": p.region,
-        });
-        self.job("/api/color/measure", body, Duration::from_secs(p.wait_seconds.unwrap_or(600)), &ctx).await
-    }
-
     #[tool(description = "Meter one source, a media entry (`bin`) or a file in the project (`path`), optionally over a `range` of its own seconds: loudness, loudness range, true peak, a loudness `curve`, and its quiet stretches, whose ends are where a take or a sentence starts. Nothing is stored. More in `timeline_guide`.")]
     async fn measure_media(&self, Parameters(p): Parameters<MeasureMedia>, ctx: RequestContext<RoleServer>) -> Result<CallToolResult, McpError> {
         let body = json!({ "bin": p.bin, "path": p.path, "range": p.range, "curve": p.curve, "step": p.step, "silence_db": p.silence_db, "silence_min": p.silence_min });
@@ -1111,11 +1022,6 @@ impl KumaServer {
     async fn normalize_audio(&self, Parameters(p): Parameters<NormalizeAudio>, ctx: RequestContext<RoleServer>) -> Result<CallToolResult, McpError> {
         let body = json!({ "bin": p.bin, "target": p.target });
         self.job("/api/audio/normalize", body, Duration::from_secs(p.wait_seconds.unwrap_or(600)), &ctx).await
-    }
-
-    #[tool(description = "Delete what the project's `.kuma/` cache no longer uses: superseded bakes, sampled frames, thumbnails of removed entries. sample_frames leaves PNGs behind, so prune after a long session. Returns what was freed and what is left.")]
-    async fn prune_cache(&self, Parameters(p): Parameters<PruneCache>, ctx: RequestContext<RoleServer>) -> Result<CallToolResult, McpError> {
-        self.job("/api/cache/prune", json!({ "all": p.all }), Duration::from_secs(3600), &ctx).await
     }
 
     #[tool(description = "A background job's state (queued, running, done, failed, cancelled), percent, message and result; with `wait_seconds`, waits up to that long. Without `id`, lists the jobs and who asked for each (`asked_by.author`: `agent` is you). More in `timeline_guide`.")]
@@ -1150,23 +1056,13 @@ impl KumaServer {
 
 #[tool_handler(router = self.tool_router)]
 impl ServerHandler for KumaServer {
-    /// Every tool, through the router, and told when this server is an old build. For the
-    /// editor's activity feed, a call that starts a job stamps the job with itself
-    /// ([`KumaServer::start_job`]) and the daemon follows it from there; any other call is
-    /// reported once it has answered, naming the revision it made, and that report is not
-    /// waited on. Nothing is sent before a call runs, so nothing is left to finish: a call
-    /// the client cancels is a job that runs on, or nothing reported at all.
+    /// Every tool, through the router, and told when this server is an old build. The call is
+    /// kept beside the request, so a job it starts can say who asked ([`KumaServer::start_job`]).
     async fn call_tool(&self, request: CallToolRequestParams, mut context: RequestContext<RoleServer>) -> Result<CallToolResponse, McpError> {
         let tool = request.name.to_string();
         let client = context.peer.peer_info().map(|i| i.client_info.name.clone());
-        let (args, started_at) = (activity::trim_args(request.arguments.as_ref()), activity::now_ms());
-        let started = Arc::new(AtomicBool::new(false));
-        context.extensions.insert(Asking { tool: tool.clone(), client: client.clone(), started: started.clone() });
+        context.extensions.insert(Asking { tool, client });
         let response = self.tool_router.call(ToolCallContext::new(self, request, context)).await;
-        if !started.load(Ordering::SeqCst) {
-            let (reporter, report) = (self.client.clone(), activity::call(&tool, client.as_deref(), args, started_at, &response));
-            tokio::spawn(async move { reporter.report(&report).await });
-        }
         if self.build.replaced() { noted(response, REBUILT) } else { response }
     }
 

@@ -1,8 +1,5 @@
-// Picking a region of the picture: drag a rectangle over the preview's frame, in
-// composition pixels — what `measure_color` and `sample_frames` take. A sheet over the frame
-// takes the drag, so nothing under it (a live overlay, the frame's own handlers) sees it;
-// Escape, or a drag too small to measure, picks nothing. View state only: a pick is not an
-// edit, and it leaves nothing behind.
+// Picking a region of the picture: drag a rectangle over the preview's frame, in composition
+// pixels.
 
 import { el } from "./dom";
 import { store, toast } from "./store";
@@ -50,8 +47,8 @@ export function pickRegion(what: string): Promise<Region | null> {
 
     sheet.addEventListener("pointerdown", (e) => {
       e.preventDefault();
-      // Keeps the drag when it leaves the sheet; a pointer the browser does not know (a
-      // scripted one) has nothing to capture, and the sheet covers the frame anyway.
+      // Keeps the drag when it leaves the sheet; a pointer the browser does not know (a scripted
+      // one) has nothing to capture.
       try { sheet.setPointerCapture(e.pointerId); } catch { /* nothing to capture */ }
       from = at(e);
     });

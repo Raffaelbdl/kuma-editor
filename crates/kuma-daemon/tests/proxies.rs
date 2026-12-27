@@ -1,6 +1,4 @@
-//! Proxies, made the way the preview at ½ asks for them: in the background, one file at a
-//! time, only for footage that is slow to seek, every frame a keyframe. Skips (with a
-//! message) without ffmpeg.
+//! Proxies, made the way the preview at ½ asks for them.
 
 use std::path::Path;
 use std::sync::Arc;
@@ -37,8 +35,6 @@ fn fixture() -> Option<(Arc<AppState>, tempfile::TempDir)> {
         return None;
     }
     let dir = tempfile::tempdir().unwrap();
-    // Phone-like: H.264 with a keyframe every 60 frames and B-frames. An all-intra codec at
-    // the same size, and a long-GOP file no bigger than 720p.
     ffmpeg(dir.path(), "phone.mp4", "1920x1080", &["-c:v", "libx264", "-preset", "ultrafast", "-g", "60", "-pix_fmt", "yuv420p"]);
     ffmpeg(dir.path(), "intra.mov", "1920x1080", &["-c:v", "mjpeg", "-q:v", "8"]);
     ffmpeg(dir.path(), "small.mp4", "1280x720", &["-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p"]);
@@ -49,7 +45,6 @@ fn fixture() -> Option<(Arc<AppState>, tempfile::TempDir)> {
     Some((Arc::new(AppState::load(config).unwrap()), dir))
 }
 
-/// Wait until `n` proxy jobs have run and none is still going.
 fn settle(state: &AppState, n: usize) {
     let deadline = Instant::now() + Duration::from_secs(120);
     loop {
@@ -70,15 +65,12 @@ fn probe(path: &Path, entries: &str) -> String {
 #[test]
 fn only_footage_slow_to_seek_gets_a_proxy_every_frame_a_keyframe() {
     let Some((state, _dir)) = fixture() else { return };
-    // Jobs run on the runtime's blocking threads, as in the daemon.
     let rt = tokio::runtime::Runtime::new().unwrap();
     let _rt = rt.enter();
-    // At full nothing is made: the preview decodes the media.
     *state.preview.scale.lock().unwrap() = 1.0;
     proxies::make_next(&state);
     assert!(state.jobs.list(Some("proxy")).is_empty(), "a proxy was made for the preview at full");
 
-    // At ½ one job looks at each video in turn, each starting the next.
     *state.preview.scale.lock().unwrap() = 0.5;
     proxies::make_next(&state);
     settle(&state, 3);
@@ -97,11 +89,9 @@ fn only_footage_slow_to_seek_gets_a_proxy_every_frame_a_keyframe() {
     assert_eq!((frames.as_str(), keys.as_str()), ("60", "60"), "every frame a keyframe");
     assert_eq!(probe(proxy, "-show_entries stream=nb_frames -select_streams a"), "", "no sound: the sound reads the media");
 
-    // Nothing more to do, and the next compile starts nothing.
     proxies::make_next(&state);
     assert_eq!(state.jobs.list(Some("proxy")).len(), 3);
 
-    // A prune keeps what the bin uses; a file that changed makes its proxy a stale one.
     let pruned = kuma_daemon::cache::prune(&state, false, &|_, _| {}).unwrap();
     assert_eq!(pruned.freed.proxies.entries, 0);
     assert_eq!(pruned.kept.proxies.entries, 3, "one proxy and two markers");

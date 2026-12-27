@@ -1,15 +1,4 @@
 //! Proxies: small copies of heavy footage that the preview's picture decodes at ½.
-//!
-//! Phone and camera footage (long-GOP H.264/HEVC) stores a whole picture only every few
-//! seconds, so showing any one frame means decoding from the last of them — 2–3 s a seek on
-//! 4K HEVC, measured. A proxy is the same footage at the size the preview at ½ shows it,
-//! every frame a keyframe, so a seek decodes one small frame.
-//!
-//! A proxy is cache, never document: named by what it was made from ([`key`]), made by a
-//! `proxy` job in the background one file at a time, and read only by the preview's picture
-//! at ½ (`CompileOptions::proxies`) — never by the sound, a render, a sample or the preview
-//! at full. A file that does not need one gets a `.none` marker instead, so it is probed
-//! once. Until its proxy is there a file is decoded as it is.
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Component, Path, PathBuf};
@@ -31,8 +20,7 @@ const VERSION: &str = "kuma-proxy-v1";
 /// Below this many pixels a file decodes fast enough as it is: 720p.
 const SMALL: u64 = 1280 * 720;
 
-/// Codecs whose every frame is a keyframe already: a seek decodes one frame, so a proxy
-/// would only cost space.
+/// Codecs whose every frame is a keyframe already.
 const INTRA: &[&str] = &[
     "prores", "dnxhd", "mjpeg", "jpeg2000", "png", "rawvideo", "qtrle", "ffv1", "utvideo", "huffyuv", "ffvhuff", "cfhd", "v210", "v410", "r210", "magicyuv",
     "hap", "gif", "tiff", "bmp", "dpx", "exr",
@@ -58,10 +46,8 @@ pub fn target(project: &Project) -> (u32, u32) {
     (half(project.width), half(project.height))
 }
 
-/// The key of `file`'s proxy for `target`: the file as it is now (its path, length and
-/// modification time — reading gigabytes to hash them is out of the question) and how the
-/// proxy is made. `None` when the file is not there. A file under `root`, the project's
-/// folder, goes by its path there, so moving the project keeps its proxies.
+/// The key of `file`'s proxy for `target`: the file as it is now (its path, length and modification
+/// time — reading gigabytes to hash them is out of the question) and how the proxy is made.
 pub fn key(file: &Path, root: &Path, target: (u32, u32)) -> Option<String> {
     let inside = file.strip_prefix(root).ok().filter(|p| !p.components().any(|c| c == Component::ParentDir));
     key_as(file, inside.unwrap_or(file), target)
@@ -94,9 +80,8 @@ fn lookup(dir: &Path, key: &str) -> Cached {
     }
 }
 
-/// Rename what the cache holds under `file`'s absolute path, as keys were made before they
-/// went by the path in the project, to `key`: a proxy already made is not made again, and a
-/// prune, which looks here too, knows it. The key looked up after this is the only one.
+/// Rename what the cache holds under `file`'s absolute path, as keys were made before they went by
+/// the path in the project, to `key`.
 fn adopt(dir: &Path, file: &Path, key: &str, target: (u32, u32)) {
     if !matches!(lookup(dir, key), Cached::Unknown) {
         return;
@@ -129,8 +114,7 @@ fn videos<'p>(state: &'p AppState, project: &'p Project, target: (u32, u32)) -> 
 pub struct Scan {
     /// The proxies to decode, by entry.
     pub ready: HashMap<BinId, PathBuf>,
-    /// The files not looked at yet, those a sequence places first: they are what the
-    /// preview shows.
+    /// The files not looked at yet, those a sequence places first: they are what the preview shows.
     missing: Vec<Video>,
     target: (u32, u32),
 }
@@ -168,9 +152,8 @@ pub fn make_next(state: &Arc<AppState>) {
     start(state, scan);
 }
 
-/// Start a `proxy` job for the first file `scan` found nothing for, unless one is running,
-/// the preview is at full (which reads no proxies), or ffmpeg is missing. Each job starts
-/// the next as it ends, so the cache fills whether or not an editor is open.
+/// Start a `proxy` job for the first file `scan` found nothing for, unless one is running, the
+/// preview is at full (which reads no proxies), or ffmpeg is missing.
 pub fn start(state: &Arc<AppState>, scan: Scan) {
     if *lock(&state.preview.scale) >= 1.0 || !tools() {
         return;
@@ -236,10 +219,9 @@ fn needs_none(probe: &Probe, target: (u32, u32)) -> Option<&'static str> {
     }
 }
 
-/// Encode the proxy: the first video stream, no sound (the sound graph reads the media),
-/// fitted inside `target` as the preview fits the file into the frame, at a constant
-/// rate, every frame a keyframe. Quality 28 was measured at about 4 Mbit/s at 540p, 8% of a
-/// phone's 4K. Run at low priority: the preview engine is what the person is waiting on.
+/// Encode the proxy: the first video stream, no sound (the sound graph reads the media), fitted
+/// inside `target` as the preview fits the file into the frame, at a constant rate, every frame a
+/// keyframe.
 fn encode(file: &Path, out: &Path, probe: &Probe, target: (u32, u32), progress: &dyn Fn(u8, &str), cancel: &AtomicBool) -> anyhow::Result<()> {
     let (tw, th) = target;
     let fit = format!("min(1,min({tw}/iw,{th}/ih))");
@@ -301,8 +283,7 @@ mod tests {
         ids
     }
 
-    /// Proxies made under absolute paths are kept, through a prune and then a move of the
-    /// project; a file outside it goes by its absolute path.
+    /// Proxies made under absolute paths are kept, through a prune and then a move of the project.
     #[test]
     fn proxies_survive_the_new_key_a_prune_and_a_move() {
         let tmp = tempfile::tempdir().unwrap();

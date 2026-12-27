@@ -1,11 +1,4 @@
-//! Loudness of a mix, read by ffmpeg's EBU R128 meter (`ebur128`): the whole, any part of
-//! it, where it peaks and where it is silent.
-//!
-//! One pass of the meter logs every 100 ms: the momentary loudness (the 400 ms ending
-//! there), the short-term loudness (3 s) and the true peak of those 100 ms. The integrated
-//! loudness of a part is computed from the momentary values the way BS.1770 gates it, since
-//! those are its 400 ms blocks at a 100 ms hop; the log prints them to 0.1 dB, which
-//! costs a part a few hundredths of a LU. The whole comes from the meter's own summary.
+//! Loudness of a mix, read by ffmpeg's EBU R128 meter (`ebur128`).
 
 use std::path::Path;
 use std::process::Command;
@@ -51,8 +44,7 @@ pub fn scan(wav: &Path) -> Result<Scan, String> {
     parse(&log).map_err(|why| unreadable(wav, &why, &log))
 }
 
-/// Why `file` could not be measured, with the end of ffmpeg's log: past the summary come
-/// about a dozen lines of ffmpeg closing.
+/// Why `file` could not be measured, with the end of ffmpeg's log.
 fn unreadable(file: &Path, why: &str, log: &str) -> String {
     format!("ffmpeg's ebur128 printed nothing this version of kuma can read for {}: {why}. Its log ends:\n{}", file.display(), tail(log, 30))
 }
@@ -62,13 +54,8 @@ fn tail(log: &str, n: usize) -> String {
     lines[lines.len().saturating_sub(n)..].join("\n")
 }
 
-/// The meter's log: a line per step, `t: 2.5 TARGET:-23 LUFS M: -21.7 S:-120.7 I: … FTPK:
-/// -20.4 -20.4 dBFS TPK: …`, then a summary with `I:`, `LRA:` and the true `Peak:`.
-///
-/// ffmpeg prints a step in several pieces, and another of its threads can print between two
-/// of them, which cuts the line. What is missing of a step is taken from the one before:
-/// dropping it would shift every later value of `Scan::curve`. The error says what could not
-/// be read: no summary, or most of the steps.
+/// The meter's log: a line per step, `t: 2.5 TARGET:-23 LUFS M: -21.7 S:-120.7 I: … FTPK: -20.4
+/// -20.4 dBFS TPK: …`, then a summary with `I:`, `LRA:` and the true `Peak:`.
 pub fn parse(log: &str) -> Result<Scan, String> {
     // The number after `key`, and every number after it up to `unit`.
     fn after<'a>(line: &'a str, key: &str) -> Option<&'a str> {
@@ -122,9 +109,7 @@ pub fn parse(log: &str) -> Result<Scan, String> {
     })
 }
 
-/// Where a source is quiet: every sample under `db` dBFS for at least `min` seconds, as
-/// ffmpeg's `silencedetect` reads it. The absolute gate above finds only digital silence,
-/// which a recording never has; a pause in speech is about -35 dB for 0.15 s or more.
+/// Where a source is quiet: every sample under `db` dBFS for at least `min` seconds.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Quiet {
     pub db: f64,
@@ -143,8 +128,7 @@ impl Quiet {
     }
 }
 
-/// A source file measured over a stretch of it: its loudness and where it is quiet, both
-/// in the file's own seconds.
+/// A source file measured over a stretch of it.
 #[derive(Debug, Clone, Default)]
 pub struct Measured {
     pub scan: Scan,
@@ -152,10 +136,8 @@ pub struct Measured {
     pub silences: Vec<(f64, f64)>,
 }
 
-/// Meter `file` over `range` (its own seconds; all of it when `None`) and find where it is
-/// quiet, in one ffmpeg pass: `ebur128` passes the sound on to `silencedetect`. Times come
-/// back in the file's seconds. `progress` hears how many seconds of the range are done, and
-/// `cancel` stops ffmpeg: a long recording takes a while to decode.
+/// Meter `file` over `range` (its own seconds; all of it when `None`) and find where it is quiet,
+/// in one ffmpeg pass.
 pub fn measure(file: &Path, range: Option<(f64, f64)>, quiet: Quiet, cancel: &AtomicBool, progress: &dyn Fn(f64)) -> Result<Measured, String> {
     let filters = format!("{EBUR128},{}", quiet.filter());
     let log = run_ffmpeg(file, range, &filters, cancel, &|line| {
@@ -188,17 +170,13 @@ fn clock(s: &str) -> Option<f64> {
     s.split(':').try_fold(0.0, |acc, part| Some(acc * 60.0 + part.parse::<f64>().ok()?))
 }
 
-/// ffmpeg reading the audio of `file` (over `range`) through `filters`, discarding the
-/// result: its log, every line of which `on_line` also hears as it comes.
+/// ffmpeg reading the audio of `file` (over `range`) through `filters`, discarding the result.
 fn run_ffmpeg(file: &Path, range: Option<(f64, f64)>, filters: &str, cancel: &AtomicBool, on_line: &dyn Fn(&str)) -> Result<String, String> {
     let mut cmd = Command::new("ffmpeg");
-    // `-nostats`: the progress line comes from another thread and can land in the middle of
-    // one of the meter's (the last one is printed all the same, which `silences` reads).
-    // `-nostdin`: ffmpeg takes what it finds there as keys, and `-` lowers the log level
-    // until the meter is silent. Under `kuma mcp` stdin is the agent's messages.
+    // `-nostats`: the progress line comes from another thread and can land in the middle of one of
+    // the meter's (the last one is printed all the same, which `silences` reads).
     cmd.args(["-hide_banner", "-nostdin", "-nostats", "-v", "verbose"]);
-    // Before `-i`, so ffmpeg seeks rather than decoding up to the start, and the filters'
-    // clocks start at 0 there.
+    // Before `-i`, so ffmpeg seeks rather than decoding up to the start.
     if let Some((a, b)) = range {
         cmd.args(["-ss", &a.to_string(), "-t", &(b - a).to_string()]);
     }
@@ -220,7 +198,6 @@ fn run_ffmpeg(file: &Path, range: Option<(f64, f64)>, filters: &str, cancel: &At
 }
 
 /// `silencedetect`'s log: `silence_start: 1.2` then `silence_end: 1.6 | silence_duration: 0.4`.
-/// A stretch the log leaves open runs to `end`.
 pub fn parse_silences(log: &str, end: f64) -> Vec<(f64, f64)> {
     let value = |line: &str, key: &str| -> Option<f64> { line.split_once(key)?.1.split_whitespace().next()?.parse().ok() };
     let mut out = Vec::new();
@@ -240,16 +217,14 @@ pub fn parse_silences(log: &str, end: f64) -> Vec<(f64, f64)> {
 }
 
 impl Scan {
-    /// One value every `step` seconds from the first step on (`step` a multiple of
-    /// [`STEP`]): the short-term loudness, or the momentary one. Value `i` is the window
-    /// ending at `steps[0].t - STEP + (i + 1) · step`.
+    /// One value every `step` seconds from the first step on (`step` a multiple of [`STEP`]).
     pub fn curve(&self, step: f64, momentary: bool) -> Vec<f64> {
         let every = ((step / STEP).round() as usize).max(1);
         self.steps.iter().skip(every - 1).step_by(every).map(|s| if momentary { s.momentary } else { s.short_term }).collect()
     }
 
-    /// The integrated loudness of `[from, to)` seconds: its 400 ms blocks, gated as BS.1770
-    /// gates them. `None` for a part too short to hold a block, or silent.
+    /// The integrated loudness of `[from, to)` seconds: its 400 ms blocks, gated as BS.1770 gates
+    /// them. `None` for a part too short to hold a block, or silent.
     pub fn integrated_over(&self, from: f64, to: f64) -> Option<f64> {
         let blocks: Vec<f64> = self.steps.iter().filter(|s| s.t - BLOCK >= from - 1e-6 && s.t <= to + 1e-6).map(|s| s.momentary).filter(|&m| m > SILENT_LUFS).collect();
         let energy = |l: f64| 10f64.powf((l + 0.691) / 10.0);
@@ -263,8 +238,8 @@ impl Scan {
         self.steps.iter().filter(|s| s.t - STEP >= from - 1e-6 && s.t <= to + 1e-6).map(|s| s.true_peak).fold(f64::NEG_INFINITY, f64::max)
     }
 
-    /// The loudest moments: the steps with the highest true peaks, at least `apart` seconds
-    /// from each other, loudest first.
+    /// The loudest moments: the steps with the highest true peaks, at least `apart` seconds from
+    /// each other, loudest first.
     pub fn hottest(&self, n: usize, apart: f64) -> Vec<Step> {
         let mut by_peak: Vec<&Step> = self.steps.iter().filter(|s| s.true_peak.is_finite()).collect();
         by_peak.sort_by(|a, b| b.true_peak.total_cmp(&a.true_peak).then(a.t.total_cmp(&b.t)));
@@ -280,9 +255,7 @@ impl Scan {
         out
     }
 
-    /// Stretches of at least `min` seconds where nothing reaches the absolute gate, as
-    /// `(start, end)`. A step's momentary loudness is the 400 ms ending at it, so a run of
-    /// silent steps from `a` to `b` is silence from `a − 0.4` to `b`.
+    /// Stretches of at least `min` seconds where nothing reaches the absolute gate.
     pub fn silences(&self, min: f64) -> Vec<(f64, f64)> {
         let silent = |s: &Step| s.momentary <= SILENT_LUFS;
         self.steps
@@ -304,8 +277,8 @@ mod tests {
 
     const SUMMARY: &str = "[Parsed_ebur128_0 @ 0x5] Summary:\n\n  Integrated loudness:\n    I:         -21.9 LUFS\n    Threshold: -32.1 LUFS\n\n  Loudness range:\n    LRA:         1.6 LU\n    Threshold: -42.5 LUFS\n    LRA low:   -23.5 LUFS\n    LRA high:  -21.9 LUFS\n\n  Sample peak:\n    Peak:      -20.6 dBFS\n\n  True peak:\n    Peak:      -20.4 dBFS\n";
 
-    /// A second of tone at -20 LUFS (the last 300 ms at -24), a second of silence, then half
-    /// a second at -40.
+    /// A second of tone at -20 LUFS (the last 300 ms at -24), a second of silence, then half a
+    /// second at -40.
     fn scan() -> Scan {
         let mut log = String::from("Stream mapping: …\n    Peak:      -99.0 dBFS\n");
         for i in 1..=25 {
@@ -335,8 +308,8 @@ mod tests {
         assert_eq!(parse(&silent).unwrap().integrated, None);
     }
 
-    /// As ffmpeg 8 printed them: a progress line landing inside a step's cuts it, before its
-    /// peaks or between two channels. The step stays, so the ones after keep their place.
+    /// As ffmpeg 8 printed them: a progress line landing inside a step's cuts it, before its peaks
+    /// or between two channels.
     #[test]
     fn a_step_cut_by_another_line_costs_neither_the_measure_nor_the_later_steps_their_place() {
         let mut log = String::new();
@@ -365,16 +338,14 @@ mod tests {
         assert!(said.contains("a.wav: it has no summary") && said.ends_with("first\nlast"), "{said}");
     }
 
-    /// Gating is BS.1770's: silence never counts, and blocks 10 LU under the rest do not
-    /// either, so a quiet tail does not drag a part down.
+    /// Gating is BS.1770's: silence never counts, and blocks 10 LU under the rest do not either.
     #[test]
     fn a_part_is_gated_like_the_whole() {
         let s = scan();
         let near = |a: Option<f64>, b: f64| a.is_some_and(|a| (a - b).abs() < 0.05);
         assert!(near(s.integrated_over(0.0, 1.0), -20.0), "{:?}", s.integrated_over(0.0, 1.0));
         assert!(near(s.integrated_over(2.0, 2.5), -40.0), "{:?}", s.integrated_over(2.0, 2.5));
-        // Together, the -40 blocks are more than 10 LU under the rest and do not count:
-        // -20.87, the -20 and -24 blocks alone, where counting them gives -22.6.
+        // Together, the -40 blocks are more than 10 LU under the rest and do not count.
         assert!(near(s.integrated_over(0.0, 2.5), -20.87), "{:?}", s.integrated_over(0.0, 2.5));
         assert_eq!(s.integrated_over(1.4, 2.0), None, "silence");
         assert_eq!(s.integrated_over(0.0, 0.3), None, "shorter than a block");

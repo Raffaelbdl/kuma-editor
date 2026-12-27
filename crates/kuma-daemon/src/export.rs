@@ -1,18 +1,4 @@
-//! The text a video is published with: its subtitles as SRT, and its chapters as the
-//! timestamps YouTube reads out of a description. Both are of one sequence — the master
-//! unless one is named, as for a render — and both are read off the document alone, so
-//! what is open in the editor never changes what is exported.
-//!
-//! Subtitles are not a model concept (`docs/decisions.md`, *Subtitles and vertical*): a
-//! transcript is the `cues` var of an overlay entry, in source seconds, and what puts a cue
-//! on the video is a clip placing that entry, possibly inside a sequence that is placed in
-//! turn. So the SRT is what the picture would show, when it would show it: every line the
-//! template draws, mapped through every placement that reaches the sequence and cut to
-//! what each placement shows of it.
-//!
-//! Chapters are the sequence's clips that place another sequence, the same ones
-//! `measure_audio` measures one by one ([`crate::jobs::chapters`]). Markers are not
-//! chapters: they are a person's comments on the cut, and would publish review notes.
+//! The text a video is published with: its subtitles as SRT.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::PathBuf;
@@ -24,9 +10,8 @@ use serde_json::{json, Map, Value};
 use crate::jobs::Section;
 use crate::state::{read, AppState};
 
-/// The longest pause, in seconds, a line of the `subtitles` blueprint spans: a longer one
-/// starts a new line, and a shorter one keeps the line up until the next. The template's
-/// own `GAP`, restated because the SRT must time lines the way the picture does.
+/// The longest pause, in seconds, a line of the `subtitles` blueprint spans. The template's own
+/// `GAP`, restated because the SRT must time lines the way the picture does.
 pub const LINE_GAP: f64 = 0.8;
 
 #[derive(Debug, Clone, Default, Deserialize, Serialize)]
@@ -37,8 +22,8 @@ pub struct SubtitlesRequest {
     /// Only these subtitles entries (bin ids). Every one the sequence reaches when absent.
     #[serde(default)]
     pub entries: Option<Vec<String>>,
-    /// Group this many cues into a line instead of each entry's own `words_per_line`, for
-    /// captions longer than the lines drawn on the picture.
+    /// Group this many cues into a line instead of each entry's own `words_per_line`, for captions
+    /// longer than the lines drawn on the picture.
     #[serde(default)]
     pub words_per_line: Option<u32>,
     #[serde(flatten)]
@@ -61,8 +46,7 @@ pub struct Output {
     #[serde(default)]
     pub output: Option<PathBuf>,
     /// Write the file, at `output` or beside the renders (`renders/<name>.srt`,
-    /// `renders/<name>-chapters.txt`). Without it the text comes back in the answer and
-    /// nothing is written.
+    /// `renders/<name>-chapters.txt`).
     #[serde(default)]
     pub write: bool,
 }
@@ -74,8 +58,6 @@ pub struct Captions {
     /// Source seconds at the clip's first frame: the template's own time is `source − offset`.
     pub offset: f64,
     /// Cues per line, and lines held across short pauses, as the `subtitles` blueprint does.
-    /// `None` for a template that does not group (no `words_per_line` var): each cue is
-    /// shown for its own window.
     pub words_per_line: Option<usize>,
 }
 
@@ -92,9 +74,8 @@ impl Captions {
         })
     }
 
-    /// The lines drawn by a clip whose template runs `duration` seconds, in the template's
-    /// own time: the blueprint's grouping, step for step (`library/blueprints/subtitles`).
-    /// `per` overrides the entry's own `words_per_line`.
+    /// The lines drawn by a clip whose template runs `duration` seconds, in the template's own
+    /// time.
     pub fn lines(&self, duration: f64, per: Option<usize>) -> Vec<Line> {
         let words = self
             .cues
@@ -121,8 +102,8 @@ impl Captions {
                 _ => lines.push(Line { start, end, text: text.to_string(), words: 1 }),
             }
         }
-        // A line stays up until the next one starts when the pause between them is short,
-        // so the text never blinks between words; and nothing is drawn outside the clip.
+        // A line stays up until the next one starts when the pause between them is short, so the
+        // text never blinks between words.
         for i in 0..lines.len() {
             let next = lines.get(i + 1).map(|n| n.start);
             let l = &mut lines[i];
@@ -147,16 +128,15 @@ pub struct Line {
     words: usize,
 }
 
-/// A clip that shows an overlay entry somewhere in a sequence's time, nesting included:
-/// how the overlay's own time maps onto the root's, and the stretch of the root it shows.
+/// A clip that shows an overlay entry somewhere in a sequence's time, nesting included.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Placement<'p> {
     pub clip: &'p Clip,
     /// Root time = `scale` × overlay time + `shift`. Negative for a reversed clip.
     pub scale: f64,
     pub shift: f64,
-    /// `[from, to)` of the root's time this placement shows: its own clip, cut to every
-    /// clip on the way that places the sequence holding it.
+    /// `[from, to)` of the root's time this placement shows: its own clip, cut to every clip on the
+    /// way that places the sequence holding it.
     pub from: f64,
     pub to: f64,
     /// How long the overlay's own time runs: the clip's length × |speed|.
@@ -178,10 +158,8 @@ impl Placement<'_> {
     }
 }
 
-/// Every clip placing an overlay entry that `root` shows, through every sequence it nests
-/// and however often each is placed, in the order the tracks hold them. Hidden tracks are
-/// included and say so: hiding keeps an overlay out of the picture, which is exactly how a
-/// person keeps captions for an SRT alone.
+/// Every clip placing an overlay entry that `root` shows, through every sequence it nests and
+/// however often each is placed, in the order the tracks hold them.
 pub fn overlay_placements<'p>(project: &'p Project, root: &str) -> Vec<Placement<'p>> {
     let mut out = Vec::new();
     if let Some((root, _)) = project.bin.get_key_value(root) {
@@ -213,8 +191,8 @@ fn walk<'p>(p: &'p Project, seq: &'p str, map: (f64, f64), window: (f64, f64), h
                     let s = c.speed;
                     walk(p, id, (a / s, a * (c.start - c.source_in / s) + b), (from, to), hidden, path, out);
                 }
-                // Overlay time `t` is at `start + t / speed`, or for a reversed clip
-                // `end − t / |speed|`; an overlay has no `in`.
+                // Overlay time `t` is at `start + t / speed`, or for a reversed clip `end − t /
+                // |speed|`.
                 Some((_, item)) if item.is_overlay() => {
                     let s = c.speed;
                     let shift = a * if s > 0.0 { c.start } else { c.end } + b;
@@ -237,9 +215,7 @@ pub struct Subtitle {
     pub clip: String,
 }
 
-/// The subtitles `root` shows, in its own seconds and in time order: each entry's lines
-/// drawn as each placement draws them (its own length bounds what it groups), then mapped
-/// onto the root and cut to what the placement shows. `per` overrides `words_per_line`.
+/// The subtitles `root` shows, in its own seconds and in time order.
 pub fn subtitles_on(placements: &[Placement], captions: &BTreeMap<String, Captions>, per: Option<usize>) -> Vec<Subtitle> {
     let mut out: Vec<Subtitle> = placements
         .iter()
@@ -266,10 +242,7 @@ pub fn srt_time(t: f64) -> String {
     format!("{:02}:{:02}:{:02},{:03}", ms / 3_600_000, ms / 60_000 % 60, ms / 1000 % 60, ms % 1000)
 }
 
-/// SubRip text: cues numbered from 1, each `start --> end` and its text, a blank line
-/// after each. A cue that rounds to no time at all, or has no text, is left out rather than
-/// numbered; a blank line inside a text would end its cue, so blank lines are dropped.
-/// The text, and how many cues it holds.
+/// SubRip text: cues numbered from 1, each `start --> end` and its text, a blank line after each.
 pub fn srt(subs: &[Subtitle]) -> (String, usize) {
     let mut out = String::new();
     let mut n = 0;
@@ -300,8 +273,8 @@ pub struct Chapter {
 pub const MIN_CHAPTERS: usize = 3;
 pub const MIN_CHAPTER_SECONDS: u64 = 10;
 
-/// Whole seconds a timestamp names: rounded down, so a chapter link lands on its cut and
-/// never after its first word. A hair under a second counts as that second.
+/// Whole seconds a timestamp names: rounded down, so a chapter link lands on its cut and never
+/// after its first word.
 fn whole_seconds(t: f64) -> u64 {
     (t.max(0.0) + 1e-6).floor() as u64
 }
@@ -316,10 +289,8 @@ pub fn timestamp(secs: u64) -> String {
     }
 }
 
-/// A description's chapter lines, `M:SS Title`, from a sequence's sections and its length,
-/// and what keeps YouTube from reading them as chapters: the first not at 0:00, fewer than
-/// three, or one shorter than ten seconds. The text is written whatever they say; fixing
-/// the cut is the person's call.
+/// A description's chapter lines, `M:SS Title`, from a sequence's sections and its length, and what
+/// keeps YouTube from reading them as chapters.
 pub fn youtube_chapters(sections: &[Section], duration: f64) -> (String, Vec<Chapter>, Vec<String>) {
     let chapters: Vec<Chapter> = sections
         .iter()
@@ -346,9 +317,9 @@ pub fn youtube_chapters(sections: &[Section], duration: f64) -> (String, Vec<Cha
     (text, chapters, warnings)
 }
 
-/// The answer for an export: the `text` when it is not to be written, else written — at
-/// `output`, or beside the renders and named as they are (`suffix`) — and its `path`
-/// (relative to the project when inside it). Replaced whole, so a reader never sees half a file.
+/// The answer for an export: the `text` when it is not to be written, else written — at `output`,
+/// or beside the renders and named as they are (`suffix`) — and its `path` (relative to the project
+/// when inside it). Replaced whole, so a reader never sees half a file.
 fn answer(state: &AppState, mut out: Value, to: &Output, project: &Project, sequence: &str, suffix: &str, text: String) -> anyhow::Result<Value> {
     if !to.write && to.output.is_none() {
         out["text"] = json!(text);
@@ -361,17 +332,13 @@ fn answer(state: &AppState, mut out: Value, to: &Output, project: &Project, sequ
     Ok(out)
 }
 
-/// Export `req.sequence`'s subtitles (the master's by default) as SRT: returned, or
-/// written. Warns about what will not be in it — a subtitles entry nothing the sequence
-/// reaches places, an overlay folder that cannot be read — and about what may surprise:
-/// cues from hidden tracks, two entries speaking at once.
+/// Export `req.sequence`'s subtitles (the master's by default) as SRT: returned, or written.
 pub fn subtitles(state: &AppState, req: &SubtitlesRequest) -> anyhow::Result<Value> {
     let project = read(&state.project).clone();
     let sequence = project.sequence_or_master(req.sequence.as_deref()).map_err(|e| anyhow::anyhow!(e))?.clone();
     let mut warnings = Vec::new();
 
-    // Each overlay folder's manifest, read once: entries may share one. A folder that
-    // cannot be read is only worth a word when the sequence shows its entry.
+    // Each overlay folder's manifest, read once: entries may share one.
     let shown = overlay_placements(&project, &sequence);
     let placed: BTreeSet<&str> = shown.iter().map(Placement::entry).collect();
     let mut manifests: HashMap<&str, Result<OverlayManifest, String>> = HashMap::new();
@@ -423,8 +390,8 @@ pub fn subtitles(state: &AppState, req: &SubtitlesRequest) -> anyhow::Result<Val
     answer(state, out, &req.to, &project, &sequence, ".srt", text)
 }
 
-/// Two entries' subtitles on screen at once — two languages, or a transcript placed twice —
-/// each pair once, where it first happens. YouTube shows both, stacked.
+/// Two entries' subtitles on screen at once — two languages, or a transcript placed twice — each
+/// pair once, where it first happens.
 fn overlaps(subs: &[Subtitle]) -> Vec<String> {
     let mut said = BTreeSet::new();
     let mut out = Vec::new();
@@ -443,9 +410,8 @@ fn overlaps(subs: &[Subtitle]) -> Vec<String> {
     out
 }
 
-/// Export `req.sequence`'s chapters (the master's by default) as YouTube description
-/// timestamps: returned, or written. Warns, never refuses, when YouTube would not read
-/// them as chapters.
+/// Export `req.sequence`'s chapters (the master's by default) as YouTube description timestamps.
+/// Warns, never refuses, when YouTube would not read them as chapters.
 pub fn chapters(state: &AppState, req: &ChaptersRequest) -> anyhow::Result<Value> {
     let project = read(&state.project).clone();
     let sequence = project.sequence_or_master(req.sequence.as_deref()).map_err(|e| anyhow::anyhow!(e))?.clone();
@@ -491,8 +457,7 @@ mod tests {
         subtitles_on(&overlay_placements(p, root), &captions, None).into_iter().map(|s| (round(s.start), round(s.end), s.text)).collect()
     }
 
-    /// A transcript placed in a nested sequence comes out in the master's seconds: shifted
-    /// by where the sequence is placed, and by where its clip starts in that sequence.
+    /// A transcript placed in a nested sequence comes out in the master's seconds.
     #[test]
     fn a_nested_transcript_is_timed_in_the_master() {
         let p = project(json!({
@@ -506,9 +471,8 @@ mod tests {
         assert_eq!(subs_of(&p, "part", &[("subs", plain(vec![cue(1.0, 2.5, "Hello")]))]), vec![(3.0, 4.5, "Hello".into())]);
     }
 
-    /// A placement that starts into its sequence (`in`) and stops before its end shows only
-    /// that stretch: a cue before it is gone, one after it too, and one across either edge
-    /// is cut to it.
+    /// A placement that starts into its sequence (`in`) and stops before its end shows only that
+    /// stretch.
     #[test]
     fn a_cut_placement_shows_only_what_it_plays() {
         let p = project(json!({
@@ -524,8 +488,7 @@ mod tests {
         );
     }
 
-    /// A cue straddling a cut between two placements of one sequence is split: each side
-    /// shows the part it plays, at its own place in the master.
+    /// A cue straddling a cut between two placements of one sequence is split.
     #[test]
     fn a_cue_across_a_cut_is_shown_by_both_sides() {
         let p = project(json!({
@@ -544,8 +507,7 @@ mod tests {
         );
     }
 
-    /// One sequence placed twice shows its subtitles twice; and an overlay clip's own speed
-    /// and offset, as a transcript aligned to a sped-up clip has them, are honoured.
+    /// One sequence placed twice shows its subtitles twice.
     #[test]
     fn two_placements_show_it_twice_and_speed_and_offset_apply() {
         let p = project(json!({
@@ -574,9 +536,7 @@ mod tests {
         assert_eq!(subs_of(&p, "main", &[("subs", plain(vec![cue(0.0, 1.0, "first")]))]), vec![(13.0, 14.0, "first".into())]);
     }
 
-    /// Lines are grouped as the blueprint groups them: `words_per_line` cues, a new line
-    /// after a long pause, a line held until the next across a short one, nothing outside
-    /// the clip. Cues before the clip's own zero are dropped before grouping, as there.
+    /// Lines are grouped as the blueprint groups them.
     #[test]
     fn lines_group_as_the_blueprint_draws_them() {
         let c = Captions {

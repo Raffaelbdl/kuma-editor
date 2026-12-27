@@ -1,21 +1,14 @@
-//! Golden-file test: the compiler's output for a reference project must not drift
-//! unintentionally. Regenerate with `UPDATE_GOLDEN=1 cargo test -p kuma-mlt`.
+//! Golden-file test: the compiler's output for a reference project must not drift unintentionally.
 
 use std::path::PathBuf;
 
 use kuma_core::Project;
 use kuma_mlt::{compile, CompileError, CompileOptions, OverlayBake, UnbakedPolicy};
 
-/// Read through `parse_project`, as the daemon does — so the fixture stays the version 1
-/// document it was written as, and the golden file being unchanged by the upgrade is the
-/// proof that the upgrade changes nothing about what is rendered.
 fn reference_project() -> Project {
     kuma_core::parse_project(include_str!("fixtures/reference.kuma.json")).unwrap()
 }
 
-/// Options for a project at `/proj`, which need not exist: everything the compiler writes (a
-/// grade's LUT, a wipe's luma) goes to a temporary cache of the test's own, since `/proj`
-/// cannot be created on most machines. Keep the directory alive while compiling.
 fn options() -> (CompileOptions, tempfile::TempDir) {
     let cache = tempfile::tempdir().unwrap();
     let mut opts = CompileOptions::new("/proj");
@@ -33,8 +26,6 @@ fn reference_project_matches_golden_and_the_dtd() {
     let (mut opts, _cache) = options();
     opts.bakes.insert("o_c1".into(), bake("/proj/.kuma/bakes/abc/frame_%06d.png", false));
     opts.bakes.insert("o_c2".into(), bake("/proj/.kuma/bakes/def/frame_000001.png", true));
-    // A grade's LUT is written under the cache, a temporary directory; the golden file says
-    // where relative to it.
     let xml = compile(&p, &opts).unwrap().replace(&*opts.cache_dir.to_string_lossy(), "$CACHE");
 
     let golden_path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/reference.mlt");
@@ -44,8 +35,6 @@ fn reference_project_matches_golden_and_the_dtd() {
     let golden = std::fs::read_to_string(&golden_path).expect("golden file exists (run with UPDATE_GOLDEN=1)");
     assert_eq!(xml, golden, "compiler output drifted from tests/fixtures/reference.mlt");
 
-    // Validate what was just compiled, not what is on disk. The DTD shipped with MLT 7.22
-    // has a syntax error in `properties`; we keep a fixed copy.
     let dtd = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/mlt-xml.dtd");
     let tmp = tempfile::NamedTempFile::new().unwrap();
     std::fs::write(tmp.path(), &xml).unwrap();
@@ -56,11 +45,8 @@ fn reference_project_matches_golden_and_the_dtd() {
     }
 }
 
-/// A track that gives the graph nothing is left out: a hidden overlay track is neither
-/// composited nor baked, so it compiles with no bake even when every overlay must have one.
-/// A hidden track with sound keeps its sound (`hide="video"`), and so does what it plays.
-/// The daemon's bake set follows the same rule (`Project::track_streams`): it once skipped
-/// hidden tracks the compiler still emitted, and every render of such a project failed.
+/// A track that gives the graph nothing is left out: a hidden overlay track is neither composited
+/// nor baked, so it compiles with no bake even when every overlay must have one.
 #[test]
 fn a_hidden_track_gives_only_its_sound() {
     let p: Project = serde_json::from_value(serde_json::json!({
@@ -78,7 +64,6 @@ fn a_hidden_track_gives_only_its_sound() {
     let xml = compile(&p, &opts).expect("no bake is needed for an overlay nothing shows");
     assert!(!xml.contains("clip_oh"), "{xml}");
 
-    // The reference's `mus` track plays `screen`'s sound: hidden, it is still heard.
     let mut p = reference_project();
     let Some(kuma_core::BinSource::Sequence(main)) = p.bin.get_mut("main").map(|i| &mut i.source) else { panic!("no master") };
     for t in &mut main.tracks {

@@ -1,8 +1,5 @@
-// Render and Queue are two buttons onto one dialog's two tabs, and the queue says what
-// each job works on, whoever started it: here a sample asked of the daemon directly, as
-// an agent or the CLI does.
-//
-// Skips, loudly, without a browser, a binary or `ui/dist`.
+// Render and Queue are two buttons onto one dialog's two tabs, and the queue says what each job
+// works on, whoever started it.
 
 import { strict as assert } from "node:assert";
 import { after, before, describe, it } from "node:test";

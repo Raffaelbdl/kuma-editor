@@ -1,14 +1,4 @@
 // The bin and the blueprints: two panels on one body.
-//
-// **Bin** (`b`) is what this project can place on a track: media files, configured overlays,
-// colours, sequences and folders, one row each, as a tree by `parent`. **Blueprints** (`p`)
-// is where you shop — reusable overlays in the user's libraries, a folder for each library;
-// adding one copies it into this project.
-//
-// They were tabs in this panel; they are two panels now, each its own instance of this
-// class, so they can sit side by side in the dock (`panelhost.ts`). They still answer
-// different questions ("what is in this video" against "what could be"). Each one's tools
-// go in the head of whatever holds it.
 
 import { api } from "../api";
 import { desktop, dropMedia, pickAndAddMedia } from "../desktop";
@@ -42,8 +32,7 @@ export class Library {
     this.filter.onkeydown = (e) => { if (e.key === "Escape") { this.filter.value = ""; this.render(); this.filter.blur(); } };
   }
 
-  /** Right-click makes something new where the pointer is: inside a folder row, beside any
-   *  other row, at the top level below them. The bin's, so not over the Blueprints tab. */
+  /** Right-click makes something new where the pointer is. */
   private newMenu(e: MouseEvent) {
     const p = store.state.project;
     if (!p || this.list !== "bin" || !this.host.contains(e.target as Node) || (e.target as HTMLElement).closest("input, textarea, select")) return;
@@ -51,21 +40,19 @@ export class Library {
     const id = (e.target as HTMLElement).closest<HTMLElement>(".bin-row")?.dataset.sel?.replace(/^bin:/, "");
     const parent = id ? (isFolderSource(p.bin[id]?.source) ? id : parentOf(p, id)) : null;
     const where = parent ? p.bin[parent]?.name || parent : null;
-    // A media row also offers to read its file again, for a file replaced on disk: the
-    // document cannot notice that by itself, and correcting it is one edit you ask for.
+    // A media row also offers to read its file again, for a file replaced on disk.
     const media: MenuItem[] = id && p.bin[id] && isFileSource(p.bin[id].source) ? [{ label: "Reload from file", title: "Probe the file again and update its duration, size and kind", run: () => void reloadMedia(id) }, "separator"] : [];
     showMenu([...media, { heading: where ? `New in ${where}` : "New" }, ...newItems(parent)], e.clientX, e.clientY);
   }
 
   /** Files from the desktop, dropped anywhere in the window, join the bin at the top level
-   *  unless a folder row claimed them (`defaultPrevented`). While one is over the window the
-   *  bin is framed — grey until the drag says it carries files, since it may land empty. */
+   *  unless a folder row claimed them (`defaultPrevented`). */
   private acceptFiles() {
     const label = el("span");
     const hint = el("div", "bin-drop-hint");
     hint.append(label);
-    // Enters and leaves are counted for every drag, in the capture phase, and hiding waits
-    // for a `dragover` that does not come: a drag from the desktop can leave while inside.
+    // Enters and leaves are counted for every drag, in the capture phase, and hiding waits for a
+    // `dragover` that does not come.
     let depth = 0;
     let pending = 0;
     const hide = () => { depth = 0; clearTimeout(pending); hint.remove(); };
@@ -106,8 +93,7 @@ export class Library {
   /** Which libraries are folded in the Blueprints panel, by path. */
   private foldedLibraries = new Set<string>();
 
-  /** The list, which scrolls under the tabs and the toolbar. Kept across a rebuild with
-   *  where it was scrolled to, or every agent edit would throw you back to the top. */
+  /** The list, which scrolls under the tabs and the toolbar. */
   private body: HTMLDivElement = el("div", "lib-body");
 
   private render() {
@@ -139,15 +125,13 @@ export class Library {
   private renderBin(p: Project, tools: HTMLElement) {
     const create = tool("plus", "New — a title, an overlay from a blueprint, a sequence or a folder (or right-click in the bin)", () => menuBelow(create, newItems(null)));
     tools.append(create, tool("folder-plus", "New folder", () => void promptNewFolder(null)));
-    // The shell's picker is the way in; a browser tab has none (see *Adding media by path*
-    // in `docs/decisions.md`).
+    // A browser tab has no file picker that gives a path.
     if (desktop()) tools.appendChild(tool("import", "Import media files…", () => void pickAndAddMedia()));
 
     if (!Object.keys(p.bin).length) this.body.appendChild(el("p", "muted", "Empty. Add media or a title with the buttons above, or drop files here."));
     const list = el("div", "bin-list");
-    // One grouping pass, then a walk: an entry's children (a transcript under its media,
-    // a folder's contents) sit under it, indented, behind a caret. Cycle-safe because
-    // the validator refuses a ring.
+    // One grouping pass, then a walk: an entry's children (a transcript under its media, a folder's
+    // contents) sit under it, indented, behind a caret.
     const kids = childrenMap(p);
     // A filter keeps the rows that match and the folders on the way to them, unfolded.
     const q = this.filter.value.trim().toLowerCase();
@@ -185,8 +169,7 @@ export class Library {
     if (!store.state.blueprints.length) {
       this.body.appendChild(el("p", "muted", "No blueprints found. Run `kuma library` to install the starter set, use a library of them in this project with the folder button above, or save an overlay from the bin as one."));
     }
-    // A folder per library, in the order they are read. One whose blueprints were all
-    // shadowed, or that has none, is shown only if the project names it, so it can be taken off.
+    // A folder per library, in the order they are read.
     const byLibrary = new Map<string, BlueprintInfo[]>();
     for (const b of blueprints) {
       const own = byLibrary.get(b.library);
@@ -200,8 +183,7 @@ export class Library {
     }
   }
 
-  /** One library's folder: a row that folds it, then its blueprints. Name, kind and the two
-   *  ways in; clicking a card shows the details in the inspector. */
+  /** One library's folder: a row that folds it, then its blueprints. */
   private libraryGroup(lib: LibraryInfo, blueprints: BlueprintInfo[], filtering: boolean) {
     const folded = !filtering && this.foldedLibraries.has(lib.path);
     const toggle = () => { folded ? this.foldedLibraries.delete(lib.path) : this.foldedLibraries.add(lib.path); this.render(); };
@@ -231,8 +213,8 @@ export class Library {
   }
 }
 
-/** Probe a media entry's file again and say what changed. The daemon writes the change
- *  (one undoable edit) or nothing, and refuses a kind change that breaks a placement. */
+/** Probe a media entry's file again and say what changed. The daemon writes the change (one
+ *  undoable edit) or nothing, and refuses a kind change that breaks a placement. */
 async function reloadMedia(id: string) {
   try {
     const r = await api.reprobe([id]);
@@ -250,13 +232,7 @@ function tool(name: IconName, title: string, run: () => void): HTMLButtonElement
   return button(icon(name, 15), run, title, "icon tool");
 }
 
-/**
- * One bin entry as a single row: caret slot, name and kind, nothing else.
- *
- * Everything that used to be on the card — the path, the vars, how long a sequence is,
- * the actions — is the entry's own detail, and detail belongs in the inspector now that
- * selecting an entry opens it there. A bin of twenty things should read as a list.
- */
+/** One bin entry as a single row: caret slot, name and kind, nothing else. */
 function binRow(p: Project, id: string, item: BinItem, caret: HTMLElement | undefined, siblings: [string, BinItem][]): HTMLDivElement {
   const kind = itemKind(item);
   const entry = el("div", "bin-row");
@@ -266,20 +242,15 @@ function binRow(p: Project, id: string, item: BinItem, caret: HTMLElement | unde
   entry.draggable = true;
   entry.title = item.name || id;
   // Every row has the caret slot, so names line up whether or not there is one to show.
-  // A kind is a square of its colour, not a word: the colour is the one its clips wear.
   const square = el("span", `kind-sq ${kind}`);
   square.title = kind;
   entry.append(caret ?? el("span", "caret"), square, el("span", "bin-name", item.name || id), el("span", "bin-open", entry.classList.contains("open") ? "open" : ""));
   entry.onclick = () => store.selectItem("bin", id);
-  // Double-clicking opens the thing in its own editor, whatever kind of thing it is: a
-  // sequence is a timeline, an overlay is a composition on the workbench, and a picture,
-  // a video or a sound plays in the viewer.
+  // Double-clicking opens the thing in its own editor, whatever kind of thing it is.
   if (isSequenceSource(item.source)) entry.ondblclick = () => store.openSequence(id);
   if (isEntryTab(p, id)) entry.ondblclick = () => store.openEntry(id);
   entry.ondragstart = (e) => setDragPayload(e, { bin: id });
-  // A drop on the row's upper or lower part reorders around it; the middle of a folder
-  // row drops into the folder. Any entry can be a parent, but only a folder is offered
-  // as a drop target: dropping media on media is more often a slip.
+  // A drop on the row's upper or lower part reorders around it.
   const folder = isFolderSource(item.source);
   dropTarget(entry, folder ? id : undefined, (e) => {
     const box = entry.getBoundingClientRect();
@@ -295,10 +266,7 @@ function binRow(p: Project, id: string, item: BinItem, caret: HTMLElement | unde
 /** Where a drop on `node` would put the dragged row. */
 interface DropSpot { parent: string | null; before: string | null; zone?: "before" | "after" | "into" }
 
-/** Make `node` accept a dragged bin row, showing which spot the pointer means. The rule
- *  lives in `moveBinItem`; this only stops the drop reaching an enclosing target. Files
- *  from the desktop are taken only where there is a `folder` to add them to, and are
- *  claimed rather than stopped, so the window's own handler knows to leave them. */
+/** Make `node` accept a dragged bin row, showing which spot the pointer means. */
 function dropTarget(node: HTMLElement, folder: string | undefined, spot: (e: DragEvent) => DropSpot) {
   const clear = () => node.classList.remove("drop", "drop-before", "drop-after");
   node.ondragover = (e) => {

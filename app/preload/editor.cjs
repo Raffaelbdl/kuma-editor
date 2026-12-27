@@ -1,7 +1,4 @@
-// Preload for an editor window. The page is remote content (the daemon serves it), so
-// this bridge is deliberately tiny: which project the window shows, menu commands, a
-// native file picker and revealing a folder. Nothing here can reach another project —
-// the main process resolves every path against the window's own project root.
+// Preload for an editor window.
 
 const { contextBridge, ipcRenderer, webUtils } = require("electron");
 
@@ -39,8 +36,8 @@ contextBridge.exposeInMainWorld("kumaApp", {
     return () => ipcRenderer.off("kuma:command", h);
   },
 
-  // The window draws its own title bar, so the page needs the menu names, a way to drop
-  // the real (native) submenu under one, and the window buttons.
+  // The window draws its own title bar, so the page needs the menu names, a way to drop the real
+  // (native) submenu under one.
   menuLabels: () => ipcRenderer.invoke("menu:labels"),
   popupMenu: (label, x, y) => ipcRenderer.invoke("menu:popup", String(label), Number(x), Number(y)),
   onMenuChanged: (fn) => {
@@ -49,8 +46,6 @@ contextBridge.exposeInMainWorld("kumaApp", {
     return () => ipcRenderer.off("kuma:menu", h);
   },
   windowControl: (action) => ipcRenderer.invoke("window:control", String(action)),
-  /** Open one of this editor's panels in a frameless window of its own. */
-  openPanel: (id, size) => ipcRenderer.invoke("window:panel", String(id), { width: Number(size?.width), height: Number(size?.height) }),
   windowState: () => ipcRenderer.invoke("window:state"),
   onWindowState: (fn) => {
     const h = (_e, state) => fn(state);

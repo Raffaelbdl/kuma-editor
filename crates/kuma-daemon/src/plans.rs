@@ -1,11 +1,4 @@
 //! A plan: a whole project document that a script wrote, made the project in one edit.
-//!
-//! This is the loop agents built for themselves out of `kuma diff` and `apply_edits`
-//! (`docs/decisions.md`, *Field report: the edit loop agents built around MCP*), as one
-//! call: diff against the live document under the edit lock, validate, apply, and keep the
-//! plan as the base of the next diff, so a rebuild leaves what a person changed in the
-//! editor since. Nothing here is a second way to edit: the patch is applied, validated,
-//! recorded and undone like any other.
 
 use std::path::{Path, PathBuf};
 
@@ -17,14 +10,14 @@ use crate::{jobs, AppState};
 /// What to apply, and how.
 #[derive(Debug, Clone, Default, Deserialize, Serialize)]
 pub struct PlanRequest {
-    /// The plan, a project document in a file inside the project (relative to it, or
-    /// absolute under it), e.g. `build/plan.json`.
+    /// The plan, a project document in a file inside the project (relative to it, or absolute under
+    /// it), e.g. `build/plan.json`.
     pub path: String,
     /// Leave bin entries the plan does not have, rather than remove them.
     #[serde(default)]
     pub keep: bool,
-    /// Make the project exactly the plan: a two-way diff, ignoring the plan last applied
-    /// from this path, so what was changed in the editor since goes back too.
+    /// Make the project exactly the plan: a two-way diff, ignoring the plan last applied from this
+    /// path.
     #[serde(default)]
     pub exact: bool,
     /// Work out what would change and change nothing; the patch is in the answer.
@@ -41,17 +34,16 @@ pub struct PlanRequest {
 /// What a plan did.
 #[derive(Debug, Serialize)]
 pub struct Applied {
-    /// The project's revision afterwards: unchanged when there was nothing to do, or on a
-    /// dry run.
+    /// The project's revision afterwards: unchanged when there was nothing to do, or on a dry run.
     pub revision: u64,
     pub ops: usize,
     /// Whether a revision was made.
     pub applied: bool,
-    /// What the diff was against: `last-applied` (the plan last applied from this path, so
-    /// the editor's changes since stay) or `none` (two-way: the project becomes the plan).
+    /// What the diff was against: `last-applied` (the plan last applied from this path, so the
+    /// editor's changes since stay) or `none` (two-way: the project becomes the plan).
     pub base: &'static str,
-    /// Places both the plan and someone in the editor changed since the base, left as the
-    /// editor has them.
+    /// Places both the plan and someone in the editor changed since the base, left as the editor
+    /// has them.
     pub kept: Vec<String>,
     /// Bin entries the patch removes because the plan lacks them (`keep` leaves them).
     pub removed: Vec<String>,
@@ -64,16 +56,13 @@ pub struct Applied {
 }
 
 /// Where the plan last applied from `rel` (a path relative to the project) is kept: under
-/// `.kuma/plans/`, by project file then by the plan's path, never pruned — it is what tells
-/// the script's changes from a person's, and nothing makes it again.
+/// `.kuma/plans/`, by project file then by the plan's path, never pruned.
 pub fn base_file(state: &AppState, rel: &str) -> PathBuf {
     let name = rel.replace(['/', '\\'], "__");
     state.config.cache_dir().join("plans").join(state.config.project_file.file_name().unwrap_or_default()).join(name)
 }
 
-/// Apply the plan `req` names. A refused edit comes back as the [`kuma_core::EditError`]
-/// inside the error (stale, invalid), for a caller to downcast; anything before it (no such
-/// file, not a project document) as itself.
+/// Apply the plan `req` names.
 pub fn apply(state: &AppState, req: &PlanRequest) -> anyhow::Result<Applied> {
     use anyhow::Context;
     let file = jobs::resolve_in_project(state, &req.path)?;
@@ -84,9 +73,7 @@ pub fn apply(state: &AppState, req: &PlanRequest) -> anyhow::Result<Applied> {
     let base_name = if base.is_some() { "last-applied" } else { "none" };
     let diff = |p: &kuma_core::Project| kuma_core::diff(p, base.as_deref(), &wanted, req.keep).with_context(|| format!("`{}` is not a project document", req.path));
 
-    // Looked at first without the edit lock: a dry run, and a plan with nothing to do, make
-    // no revision. One that changes something is applied under the lock, diffed again only
-    // if an edit landed in between, so that edit is merged, never overwritten.
+    // Looked at first without the edit lock: a dry run.
     let (first, revision) = {
         let live = crate::state::read(&state.project);
         (diff(&live)?, live.revision)
@@ -112,8 +99,6 @@ pub fn apply(state: &AppState, req: &PlanRequest) -> anyhow::Result<Applied> {
         d.next_base
     };
     // Only once it is the project (or already was): a plan refused leaves the base as it was.
-    // The base is the plan except where `kept` held the editor's value, which keeps the old
-    // base's, so that conflict is reported again rather than read as agreement.
     let next_base = serde_json::to_string(&next_base).context("serialising the base")?;
     if base.as_deref() != Some(next_base.as_str()) {
         jobs::write_atomic(&base_path, next_base.as_bytes())?;

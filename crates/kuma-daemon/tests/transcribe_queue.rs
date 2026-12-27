@@ -1,6 +1,4 @@
-//! Transcriptions run one at a time, first come first served, and wait for no render nor a
-//! render for them. One waiting can be cancelled; one running cannot, and says so. Alone in
-//! its file: it sets the environment the daemon finds whisper by.
+//! Transcriptions run one at a time, first come first served.
 
 use std::io::{Read as _, Write as _};
 use std::path::{Path, PathBuf};
@@ -11,8 +9,6 @@ use kuma_daemon::jobs::{self, CancelError, Job, JobState};
 use kuma_daemon::{serve, AppState, Config, Libraries};
 use serde_json::{json, Value};
 
-/// Stand-in for whisper-cli: logs its start (naming the language, which says whose run it
-/// is) and its end, and runs until the test writes `<script>.go-<language>`.
 const FAKE_WHISPER: &str = r#"#!/bin/sh
 while [ $# -gt 0 ]; do
   case "$1" in --help) exit 0 ;; -of) base=$2; shift ;; -l) lang=$2; shift ;; esac
@@ -25,7 +21,6 @@ printf 'end %s\n' "$lang" >> "$0.log"
 printf '{ "transcription": [ { "offsets": { "from": 0, "to": 900 }, "text": " Hello" } ] }' > "$base.json"
 "#;
 
-/// Ask for a transcription over HTTP, as every client does: the job's id.
 fn ask(addr: &str, body: Value) -> u64 {
     let body = body.to_string();
     let mut s = std::net::TcpStream::connect(addr).unwrap();
@@ -48,7 +43,6 @@ fn wait_for(state: &AppState, id: u64, what: &str, done: impl Fn(&Job) -> bool) 
     }
 }
 
-/// The runs so far, once there are `n` lines of them.
 fn log(path: &Path, n: usize) -> Vec<String> {
     let start = Instant::now();
     loop {
@@ -86,12 +80,10 @@ async fn transcriptions_run_one_at_a_time_and_a_waiting_one_cancels() {
     let go = |lang: &str| std::fs::write(fake.with_extension(format!("go-{lang}")), "").unwrap();
     let talk = |lang: &str| {
         let id = ask(&addr, json!({ "bin": "talk", "language": lang }));
-        // Its place in the queue is taken on its own thread.
         std::thread::sleep(Duration::from_millis(100));
         id
     };
 
-    // A render holds its own lane throughout.
     let (release, held) = mpsc::channel::<()>();
     let s2 = state.clone();
     let render = jobs::spawn_cancellable(state.clone(), "render", Value::Null, None, move |progress, cancel| {
@@ -109,7 +101,6 @@ async fn transcriptions_run_one_at_a_time_and_a_waiting_one_cancels() {
     let shown = |id| state.jobs.get(id).map(|j| (j.state, j.cancellable)).unwrap();
     assert_eq!((shown(a), shown(b), shown(c)), ((JobState::Running, false), (JobState::Queued, true), (JobState::Queued, true)));
 
-    // One that cannot work says so now, not when its turn comes.
     let bad = ask(&addr, json!({ "bin": "nowhere" }));
     let refused = wait_for(&state, bad, "failed", |j| j.state.is_final());
     assert_eq!((refused.state, refused.message.as_str()), (JobState::Failed, "no bin entry `nowhere`"));
@@ -118,7 +109,6 @@ async fn transcriptions_run_one_at_a_time_and_a_waiting_one_cancels() {
     jobs::cancel(&state, b).unwrap();
     assert_eq!(wait_for(&state, b, "ended", |j| j.state.is_final()).state, JobState::Cancelled);
 
-    // Two waiting: they run in the order they were asked for.
     let d = talk("de");
     go("de");
     go("fr");

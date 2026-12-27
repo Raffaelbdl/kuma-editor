@@ -1,11 +1,5 @@
-// Power's dock, in a real browser with real pointer input: panels dragged by their tabs
-// into another group, beside one, beside the frame; a seam dragged; a panel closed and
-// called back by its letter; and the arrangement kept across a reload.
-//
-// The groups are read back as `tabs | tabs`, in the order the dock draws them, the panel in
-// front marked `*` — the whole answer to "what is where" in one string.
-//
-// Skips, loudly, without a browser, a binary or `ui/dist`, as its neighbours do.
+// The dock, in a real browser with real pointer input: panels dragged by their tabs into another
+// group, beside one, beside the frame; a seam dragged.
 
 import { strict as assert } from "node:assert";
 import { after, before, describe, it } from "node:test";
@@ -28,7 +22,6 @@ describe("the dock", { skip: why ? `skipping: ${why}` : false }, () => {
   const GROUPS = `[...document.querySelectorAll(".dock-group:not([hidden])")].map(g => [...g.querySelectorAll(".dock-tab")].map(t => t.dataset.panel + (t.classList.contains("on") ? "*" : "")).join("+")).join(" | ")`;
   const box = (sel) => page.eval(`(() => { const r = document.querySelector(${JSON.stringify(sel)}).getBoundingClientRect(); return [r.left, r.top, r.width, r.height]; })()`);
   const key = (k) => page.eval(`(window.dispatchEvent(new KeyboardEvent("keydown", { key: ${JSON.stringify(k)}, bubbles: true })), true)`);
-  /** Press at `from`, move there in steps, let go: a drag the page cannot tell from a hand's. */
   const drag = async ([x0, y0], [x1, y1]) => {
     await page.mouse("mouseMoved", x0, y0);
     await page.mouse("mousePressed", x0, y0);
@@ -45,7 +38,6 @@ describe("the dock", { skip: why ? `skipping: ${why}` : false }, () => {
     daemon = await startDaemon(projectFile);
     page = await driver(daemon.url);
     await page.until(`!!document.querySelector(".dock-tab")`);
-    // Whatever an earlier run left in this origin's storage, start from the default.
     await page.eval(`(localStorage.clear(), location.reload(), true)`);
     await page.until(`!!document.querySelector(".dock-tab")`);
   });
@@ -57,15 +49,14 @@ describe("the dock", { skip: why ? `skipping: ${why}` : false }, () => {
   });
 
   it("starts as power always was: the side panels as tabs, the inspector, the timeline", async () => {
-    assert.equal(await page.eval(GROUPS), "bin*+blueprints+fonts+markers+history+scopes+queue | inspector* | timeline*");
+    assert.equal(await page.eval(GROUPS), "bin*+blueprints+fonts+markers+history+queue | inspector* | timeline*");
   });
 
   it("holds still until the panels are let move, from the foot of the rail", async () => {
-    // Locked, the default: a drag is only a press on the tab, which shows it.
     const [x, y, w, h] = await group("timeline");
     await drag(await tab("queue"), [x + w / 2, y + h / 2]);
     await new Promise((r) => setTimeout(r, 300));
-    assert.equal(await page.eval(GROUPS), "bin+blueprints+fonts+markers+history+scopes+queue* | inspector* | timeline*");
+    assert.equal(await page.eval(GROUPS), "bin+blueprints+fonts+markers+history+queue* | inspector* | timeline*");
     assert.equal(await page.eval(`!!document.querySelector("#app.dock-locked")`), true);
     await page.eval(`document.querySelector("#rail .rail-key.lock").click()`);
     await page.until(`!document.querySelector("#app.dock-locked") && document.querySelector("#rail .rail-key.lock.free")`);
@@ -76,14 +67,13 @@ describe("the dock", { skip: why ? `skipping: ${why}` : false }, () => {
   it("joins a group when a tab is dropped on its middle", async () => {
     const [x, y, w, h] = await group("timeline");
     await drag(await tab("queue"), [x + w / 2, y + h / 2]);
-    await page.until(`${GROUPS} === "bin*+blueprints+fonts+markers+history+scopes | inspector* | timeline+queue*"`);
+    await page.until(`${GROUPS} === "bin*+blueprints+fonts+markers+history | inspector* | timeline+queue*"`);
   });
 
   it("splits a group when a tab is dropped on its edge", async () => {
     const [x, y, w, h] = await group("inspector");
     await drag(await tab("history"), [x + w / 2, y + h - 8]);
-    await page.until(`${GROUPS} === "bin*+blueprints+fonts+markers+scopes | inspector* | history* | timeline+queue*"`);
-    // Under the inspector, sharing its column: both on screen, one above the other.
+    await page.until(`${GROUPS} === "bin*+blueprints+fonts+markers | inspector* | history* | timeline+queue*"`);
     const [, iy, , ih] = await group("inspector");
     const [, hy, , hh] = await group("history");
     assert.ok(ih > 40 && hh > 40, `both have room: ${ih}, ${hh}`);
@@ -93,7 +83,7 @@ describe("the dock", { skip: why ? `skipping: ${why}` : false }, () => {
   it("goes beside the frame when dropped on the frame's edge", async () => {
     const [x, y, , h] = await box("#center");
     await drag(await tab("markers"), [x + 12, y + h / 2]);
-    await page.until(`${GROUPS} === "bin*+blueprints+fonts+scopes | markers* | inspector* | history* | timeline+queue*"`);
+    await page.until(`${GROUPS} === "bin*+blueprints+fonts | markers* | inspector* | history* | timeline+queue*"`);
     const [px, , pw] = await group("markers");
     const [cx] = await box("#center");
     assert.ok(px + pw <= cx + 2, "markers is left of the frame");
@@ -109,23 +99,49 @@ describe("the dock", { skip: why ? `skipping: ${why}` : false }, () => {
 
   it("comes back where it was closed from, by its letter", async () => {
     await page.eval(`document.querySelector('.dock-group:has(.dock-tab[data-panel="inspector"]) .dock-head button[title^="Close"]').click()`);
-    await page.until(`${GROUPS} === "bin*+blueprints+fonts+scopes | markers* | history* | timeline+queue*"`);
+    await page.until(`${GROUPS} === "bin*+blueprints+fonts | markers* | history* | timeline+queue*"`);
     await key("i");
     await page.until(`${GROUPS}.includes("inspector*")`);
-    // Its group was gone, so it goes beside the frame on the right, where it lives.
     const [ix] = await group("inspector");
     const [cx, , cw] = await box("#center");
     assert.ok(ix >= cx + cw - 2, "the inspector is right of the frame");
   });
 
-  it("docks a floating panel dragged by its title bar onto a group", async () => {
-    // The agent has no place in the dock to start with: its letter floats it.
-    await key("a");
-    await page.until(`!!document.querySelector('.panel.floating[data-panel="agent"]')`);
-    const [hx, hy] = await box('.panel.floating[data-panel="agent"] .panel-head');
-    const [x, y, w, h] = await group("timeline");
-    await drag([hx + 70, hy + 14], [x + w / 2, y + h / 2]);
-    await page.until(`!document.querySelector('.panel.floating[data-panel="agent"]') && ${GROUPS}.includes("timeline+queue+agent*")`);
+  it("changes nothing when a tab is dropped off the dock", async () => {
+    const before = await page.eval(GROUPS);
+    const [x, y, w] = await box("#topbar");
+    await drag(await tab("queue"), [x + w / 2, y + 10]);
+    assert.equal(await page.eval(GROUPS), before);
+    assert.equal(await page.eval(`!!document.querySelector(".dock-ghost, #dock-drop")`), false);
+  });
+
+  it("drops a panel this build no longer has from a stored arrangement", async () => {
+    await page.eval(`(() => {
+      const t = JSON.parse(localStorage.getItem("kuma.dock"));
+      const group = (n) => n.kind === "group" ? n : (n.children ?? []).map(group).find(Boolean);
+      const g = group(t);
+      g.tabs.push("agent", "scopes");
+      g.active = "agent";
+      localStorage.setItem("kuma.dock", JSON.stringify(t));
+      location.reload();
+      return true;
+    })()`);
+    await page.until(`document.readyState === "complete" && !!document.querySelector(".dock-tab")`);
+    assert.equal(await page.eval(`!!document.querySelector('[data-panel="agent"], [data-panel="scopes"]')`), false);
+    assert.ok((await page.eval(GROUPS)).startsWith("bin*+blueprints+fonts"));
+  });
+
+  it("docks a panel an older build left floating, once", async () => {
+    const before = await page.eval(GROUPS);
+    await page.eval(`(() => {
+      const drop = (n) => n.kind === "group" ? { ...n, tabs: n.tabs.filter((t) => t !== "inspector") } : n.children ? { ...n, children: n.children.map(drop) } : n;
+      localStorage.setItem("kuma.dock", JSON.stringify(drop(JSON.parse(localStorage.getItem("kuma.dock")))));
+      localStorage.setItem("kuma.panels.power", JSON.stringify({ open: ["inspector", "scopes"], geom: {} }));
+      window.old = true; location.reload(); return true;
+    })()`);
+    await page.until(`!window.old && !!document.querySelector('.dock-tab.on[data-panel="inspector"]')`);
+    assert.equal(await page.eval(`localStorage.getItem("kuma.panels.power")`), null);
+    assert.equal((await page.eval(GROUPS)).split("inspector").length, before.split("inspector").length);
   });
 
   it("keeps the arrangement across a reload, and the rail brings a tab to the front", async () => {

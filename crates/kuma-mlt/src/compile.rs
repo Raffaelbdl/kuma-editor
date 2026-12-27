@@ -29,17 +29,10 @@
 //! </playlist>
 //! ```
 //!
-//! The wrapper is what keeps one tractor shareable, and it starts at its own zero, so the
-//! lane cuts it at `0..len-1` — see [`Plan::entry`]. A nested sequence's background is
-//! transparent, not black, so its gaps show the tracks underneath; only the master gets an
-//! opaque base. Speed on a sequence clip is refused by the validator. `docs/decisions.md`
-//! records why each of those is the shape it is, and what was measured to settle it.
-//!
-//! A sequence's own effects (its mix: gain, limiter, auto-level) hang on the root's
-//! tractor, and for a nested one on a playlist per placement over the whole tractor
-//! (`clip_c1_seq`), since a stateful filter on the shared tractor would be shared by every
-//! placement. A frozen clip's wrapper is a tractor of its sound and its held frame — see
-//! [`emit_clip_producer`].
+//! The wrapper starts at its own zero, so the lane cuts it at `0..len-1` (see [`Plan::entry`]). A
+//! nested sequence's background is transparent; only the master's is opaque. A sequence's own effects
+//! hang on the root's tractor, or on a playlist per placement (`clip_c1_seq`): a stateful filter must
+//! not be shared by two placements.
 
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
@@ -78,20 +71,11 @@ pub struct CompileOptions {
     pub unbaked: UnbakedPolicy,
     /// Override the output size (preview at half resolution). Transforms scale with it.
     pub size: Option<(u32, u32)>,
-    /// Which sequence to compile as the root. `None` means the project's master — what a
-    /// render always wants. The preview sets it to whichever sequence is open.
+    /// Which sequence to compile as the root.
     pub sequence: Option<BinId>,
-    /// The preview compiles the picture and the sound as two half graphs. Each must play
-    /// exactly what the full graph plays of its stream, which `tests/render.rs` checks
-    /// frame by frame and sample by sample.
+    /// The preview compiles the picture and the sound as two half graphs.
     pub streams: Streams,
-    /// Where camera logs are found, lowest precedence first (`camera::find`): the libraries'
-    /// `logs/`, then the project's own, which is all `new` knows of.
-    pub logs: Vec<PathBuf>,
-    /// Decode proxies rather than the media: the preview at ½. An entry's own `proxy` comes
-    /// first, then these, the daemon's generated ones by bin id; any other file is decoded
-    /// as it is. Only the picture's graph reads them — the sound always comes from the
-    /// media — and `None` (a render, the preview at full) reads no proxy at all.
+    /// Decode proxies rather than the media: the preview at ½.
     pub proxies: Option<HashMap<BinId, PathBuf>>,
 }
 
@@ -100,7 +84,6 @@ impl CompileOptions {
         let root = root.into();
         CompileOptions {
             cache_dir: root.join(".kuma").join("cache"),
-            logs: vec![root.join("logs")],
             root,
             bakes: HashMap::new(),
             unbaked: UnbakedPolicy::Skip,
@@ -118,8 +101,8 @@ pub enum CompileError {
     Invalid(Vec<Issue>),
     #[error("overlay clip `{0}` has no bake")]
     Unbaked(ClipId),
-    /// Anything else: an empty timeline, a missing luma, or a frame plan the validator
-    /// should have rejected.
+    /// Anything else: an empty timeline, a missing luma, or a frame plan the validator should have
+    /// rejected.
     #[error("{0}")]
     Internal(String),
 }
@@ -134,8 +117,8 @@ pub fn compile(project: &Project, opts: &CompileOptions) -> Result<String, Compi
     if project.seq(&root).is_none() {
         return Err(CompileError::Internal(format!("`{root}` is not a sequence in this project")));
     }
-    // Innermost first, so every reference below points at a tractor already written. The
-    // validator refuses cycles, so this only fails on a document it never saw.
+    // Innermost first, so every reference below points at a tractor already written. The validator
+    // refuses cycles, so this only fails on a document it never saw.
     let order = project.compile_order(&root).map_err(|ring| CompileError::Internal(format!("sequence cycle: {}", ring.join(" → "))))?;
     let duration = project.seq_duration(&root);
     if duration <= 0.0 {
@@ -185,9 +168,7 @@ pub fn compile(project: &Project, opts: &CompileOptions) -> Result<String, Compi
 }
 
 /// One timeline: a background, its tracks' producers and playlists, then the tractor that
-/// composites them. The root is the bottom of the render, so it gets an opaque black base
-/// and the name the document points at; a nested sequence gets a transparent one, so it
-/// composites over whatever it was laid on like any other clip.
+/// composites them.
 fn emit_sequence(ctx: &Ctx, seq_id: &str, seq: &Sequence, is_root: bool, w: &mut XmlWriter) -> Result<(), CompileError> {
     let total = ctx.fps.length(seq.duration());
     let (tractor_id, bg, bg_pl) = if is_root {
@@ -221,8 +202,7 @@ fn emit_sequence(ctx: &Ctx, seq_id: &str, seq: &Sequence, is_root: bool, w: &mut
     }
     w.close("multitrack");
     for (i, ct) in compiled_tracks.iter().enumerate() {
-        // Every track composites against track 0, the background: for the whole timeline,
-        // or over one span of it.
+        // Every track composites against track 0, the background.
         let against_background = |w: &mut XmlWriter, id: String, service: &str, span: Option<(i64, i64)>| {
             let mut attrs = vec![("id", id)];
             if let Some((from, to)) = span {
@@ -242,9 +222,7 @@ fn emit_sequence(ctx: &Ctx, seq_id: &str, seq: &Sequence, is_root: bool, w: &mut
             w.close("transition");
         }
         if ct.has_video {
-            // qtblend reads `compositing` as a plain integer, so a mode that changes is one
-            // transition per span, each active only over its own frames. They tile the
-            // timeline, so every frame is composited exactly once.
+            // qtblend reads `compositing` as a plain integer.
             let spans = blend_spans(&ct.blends, total);
             let tiled = spans.len() > 1;
             for (n, (from, to, mode)) in spans.into_iter().enumerate() {
@@ -257,10 +235,7 @@ fn emit_sequence(ctx: &Ctx, seq_id: &str, seq: &Sequence, is_root: bool, w: &mut
             }
         }
     }
-    // The sequence's own effects, on its mix — after the transitions, so they act on the
-    // tractor's output. Only the root's go here: nothing but the consumer plays the root,
-    // while a nested sequence's tractor is shared by its placements, so each placement
-    // carries its own copy of them (`emit_sequence_effects`).
+    // The sequence's own effects, on its mix — after the transitions.
     if is_root {
         emit_effects(ctx, w, &mut Host::new("tractor", "main_tractor"), &Span { id: "main_tractor".into(), f_in: 0, f_out: total - 1, pre: 0, post: 0 }, seq.effects.iter(), 1.0);
     }
@@ -275,9 +250,7 @@ struct Ctx<'a> {
     pw: u32,
     ph: u32,
     scale: f64,
-    /// Every grade this graph applies, by [`grade_key`], and the LUT it compiled to —
-    /// `None` for one that changes nothing. Written before anything is emitted, so a LUT
-    /// that will not read fails the compile rather than a filter.
+    /// Every grade this graph applies, by [`grade_key`], and the LUT it compiled to.
     luts: HashMap<String, Option<PathBuf>>,
 }
 
@@ -296,7 +269,7 @@ fn grade_luts(project: &Project, order: &[BinId], opts: &CompileOptions) -> Resu
     for g in clips.flat_map(|c| project.effects_on(c)).filter_map(Effect::as_grade) {
         for g in luts::parts(g) {
             if let std::collections::hash_map::Entry::Vacant(slot) = luts.entry(grade_key(&g)) {
-                slot.insert(luts::resolve(&g, &opts.root, &opts.logs, &opts.cache_dir).map_err(|e| CompileError::Internal(format!("grade: {e}")))?);
+                slot.insert(luts::resolve(&g, &opts.root, &opts.cache_dir).map_err(|e| CompileError::Internal(format!("grade: {e}")))?);
             }
         }
     }
@@ -304,8 +277,8 @@ fn grade_luts(project: &Project, order: &[BinId], opts: &CompileOptions) -> Resu
 }
 
 impl Ctx<'_> {
-    /// The validator rejects unknown bin ids, but a project loaded from disk is only
-    /// validated on edit, so never index the map.
+    /// The validator rejects unknown bin ids, but a project loaded from disk is only validated on
+    /// edit, so never index the map.
     fn item(&self, clip: &Clip) -> Result<&BinItem, CompileError> {
         self.project.item(clip).ok_or_else(|| CompileError::Internal(format!("clip `{}`: unknown bin entry `{}`", clip.id, clip.bin)))
     }
@@ -327,8 +300,7 @@ enum Item {
 }
 
 impl Item {
-    /// A cut of `producer` over `in_..=out` whose last `short` frames are a blank: MLT cuts
-    /// an entry that asks past its source's end short, which would move everything after it.
+    /// A cut of `producer` over `in_..=out` whose last `short` frames are a blank.
     fn padded_cut(producer: &str, in_: i64, out: i64, short: i64) -> impl Iterator<Item = Item> {
         let entry = (out - short >= in_).then(|| Item::Entry { producer: producer.to_string(), in_, out: out - short });
         entry.into_iter().chain((short > 0).then_some(Item::Blank(short)))
@@ -342,8 +314,8 @@ impl Item {
     }
 }
 
-/// How a dissolve extends a clip: frames added before (as the `to` side) and after (as
-/// the `from` side) its own range.
+/// How a dissolve extends a clip: frames added before (as the `to` side) and after (as the `from`
+/// side) its own range.
 #[derive(Default, Clone, Copy)]
 struct Ext {
     before: i64,
@@ -358,32 +330,24 @@ struct Plan<'a> {
     /// Timeline in/out (inclusive), including any transition extension.
     tl_in: i64,
     tl_out: i64,
-    /// Producer in/out (inclusive), including any transition extension: the cut into the
-    /// thing this clip plays.
+    /// Producer in/out (inclusive), including any transition extension.
     p_in: i64,
     p_out: i64,
-    /// True when this clip is emitted as a wrapper that has already made the cut (a
-    /// sequence placement, or any frozen clip), rather than a producer the lane cuts
-    /// directly. A wrapper starts at its own zero, which is the whole of what
-    /// [`Plan::entry`] decides.
+    /// True when this clip is emitted as a wrapper that has already made the cut (a sequence
+    /// placement, or any frozen clip), rather than a producer the lane cuts directly.
     wrapped: bool,
-    /// Frames at the end of `p_in..=p_out` that the source does not have: emitted as a
-    /// blank rather than asked for, since MLT would cut the entry short and move every
-    /// later clip on the lane.
+    /// Frames at the end of `p_in..=p_out` that the source does not have.
     short: i64,
     /// The producer frame a freeze holds, if the clip has one.
     held: Option<i64>,
-    /// Frames added before/after the clip's own range for a dissolve. Effects are
-    /// measured from the clip's own start, so keyframes are offset by `pre`.
+    /// Frames added before/after the clip's own range for a dissolve.
     pre: i64,
     post: i64,
     producer_id: String,
 }
 
 impl Plan<'_> {
-    /// The range to ask this clip's element for: what the lane playlist's entry cuts, and
-    /// what its filters span. Derived rather than stored, so no site can reach for the
-    /// wrong one of two ranges that are the same length at different offsets.
+    /// The range to ask this clip's element for: what the lane playlist's entry cuts.
     fn entry(&self) -> (i64, i64) {
         if self.wrapped { (0, self.p_out - self.p_in) } else { (self.p_in, self.p_out) }
     }
@@ -393,9 +357,7 @@ fn compile_track(ctx: &Ctx, track: &Track, total: i64, w: &mut XmlWriter) -> Res
     let fps = ctx.fps;
     let tid = &track.id;
     let streams = ctx.opts.streams;
-    // What this track contributes to the graph being compiled; one that gives nothing (a
-    // hidden overlay track, every overlay track in the sound's half) is left out. For a
-    // sequence clip the audio question costs a walk of what it nests.
+    // What this track contributes to the graph being compiled.
     let (has_video, has_audio) = ctx.project.track_streams(track, streams);
     if !has_video && !has_audio {
         return Ok(None);
@@ -425,8 +387,8 @@ fn compile_track(ctx: &Ctx, track: &Track, total: i64, w: &mut XmlWriter) -> Res
             }
         }
         let e = ext.get(clip.id.as_str()).copied().unwrap_or_default();
-        // Lane 0 is the default; a clip only takes the other lane to overlap the clip it
-        // dissolves from.
+        // Lane 0 is the default; a clip only takes the other lane to overlap the clip it dissolves
+        // from.
         let lane = if e.is_to { 1 - prev_lane } else { 0 };
         prev_lane = lane;
 
@@ -437,8 +399,7 @@ fn compile_track(ctx: &Ctx, track: &Track, total: i64, w: &mut XmlWriter) -> Res
 
         // Stills, colours and overlays are generated to fit and start at their own zero.
         let (p_in, p_out) = if item.is_timed_media() {
-            // Producer time is warped by the speed; the handle is already in source time,
-            // so it is subtracted after the warp.
+            // Producer time is warped by the speed; the handle is already in source time.
             let sin = fps.frame(clip.source_in / clip.speed.abs()) - e.before;
             if sin < 0 {
                 return Err(CompileError::Internal(format!("clip `{}` has no handle before its in point", clip.id)));
@@ -447,9 +408,7 @@ fn compile_track(ctx: &Ctx, track: &Track, total: i64, w: &mut XmlWriter) -> Res
         } else {
             (0, len - 1)
         };
-        // What the source has. MLT cuts an entry that asks for more down to what there is,
-        // which would shorten the lane and pull every later clip on it earlier, so the
-        // frames past the end are asked of nobody: they are padded with a blank instead.
+        // What the source has.
         let have = ctx.project.source_frames(clip);
         let short = have.map_or(0, |h| p_out + 1 - h).clamp(0, len);
         // A generated source starts at its own zero, `pre` frames before the clip.
@@ -558,27 +517,19 @@ fn compile_track(ctx: &Ctx, track: &Track, total: i64, w: &mut XmlWriter) -> Res
     Ok(Some(CompiledTrack { id: tid.clone(), producer_id, hide, has_video, has_audio, blends }))
 }
 
-/// One clip's element: the producer the lane cuts, or — for a sequence placement or a
-/// frozen clip — a wrapper that makes the cut itself and starts at its own zero.
-///
-/// A freeze is a wrapper of its own, a tractor of two tracks over the clip's source: the
-/// clip's own cut with its picture hidden (the sound running on), and the held frame
-/// repeated with its sound hidden. Not MLT's `freeze` filter, which reads the "original
-/// producer" and so held black for a sequence and deadlocked on a still. The clip's
-/// filters go on the tractor, so they act on the held frame and keep moving.
-///
-/// Returns the id to cut, which is not always `producer_id`: see [`mask_start`].
+/// One clip's element: the producer the lane cuts, or — for a sequence placement or a frozen clip —
+/// a wrapper that makes the cut itself and starts at its own zero.
 fn emit_clip_producer(ctx: &Ctx, p: &Plan, w: &mut XmlWriter) -> Result<String, CompileError> {
     let clip = p.clip;
     let len = p.p_out - p.p_in + 1;
     let item = ctx.item(clip)?;
-    // What the cut is made into: this clip's own producer, a sequence's tractor, or a
-    // copy of the sequence carrying the sequence's own effects.
+    // What the cut is made into: this clip's own producer, a sequence's tractor, or a copy of the
+    // sequence carrying the sequence's own effects.
     let source = match &item.source {
         BinSource::Sequence(seq) => emit_sequence_effects(ctx, p, &clip.bin, seq, w),
         _ => {
-            // A frozen clip's producer is its source and nothing more: the filters go on
-            // the wrapper.
+            // A frozen clip's producer is its source and nothing more: the filters go on the
+            // wrapper.
             let id = if p.held.is_some() { format!("{}_src", p.producer_id) } else { p.producer_id.clone() };
             emit_source(ctx, p, &id, w)?
         }
@@ -594,16 +545,14 @@ fn emit_clip_producer(ctx: &Ctx, p: &Plan, w: &mut XmlWriter) -> Result<String, 
         w.close("playlist");
         w.open("tractor", &[("id", p.producer_id.clone()), ("in", "0".into()), ("out", (len - 1).to_string())]);
         w.open("multitrack", &[]);
-        // No transition: a tractor shows its topmost track's picture and plays the sound of
-        // the one that has any, which with each hiding the other is exactly the two halves.
+        // No transition: a tractor shows its topmost track's picture and plays the sound of the one
+        // that has any.
         w.empty("track", &[("producer", sound), ("hide", "video".into())]);
         w.empty("track", &[("producer", held), ("hide", "audio".into())]);
         w.close("multitrack");
         Ok(emit_filters(ctx, p, "tractor", w))
     } else if item.is_sequence() {
-        // A sequence is already a producer (its tractor), emitted once for the whole
-        // document. This placement is a playlist that cuts it and hangs its own filters,
-        // so a second placement of the same sequence is unaffected by them.
+        // A sequence is already a producer (its tractor), emitted once for the whole document.
         w.open("playlist", &[("id", p.producer_id.clone())]);
         cut(w);
         Ok(emit_filters(ctx, p, "playlist", w))
@@ -612,9 +561,8 @@ fn emit_clip_producer(ctx: &Ctx, p: &Plan, w: &mut XmlWriter) -> Result<String, 
     }
 }
 
-/// What a placement of sequence `id` cuts: its tractor, or, when the sequence has effects
-/// for this graph, a playlist of the whole tractor carrying them, one per placement, since
-/// a limiter or an auto-level keeps state that two placements sharing one would interleave.
+/// What a placement of sequence `id` cuts: its tractor, or, when the sequence has effects for this
+/// graph, a playlist of the whole tractor carrying them, one per placement.
 fn emit_sequence_effects(ctx: &Ctx, p: &Plan, id: &str, seq: &Sequence, w: &mut XmlWriter) -> String {
     let tractor = format!("seq_{id}");
     if !seq.effects.iter().any(|e| e.streams().meets(ctx.opts.streams)) {
@@ -629,13 +577,11 @@ fn emit_sequence_effects(ctx: &Ctx, p: &Plan, id: &str, seq: &Sequence, w: &mut 
     own
 }
 
-/// The producer for a clip's file, colour or overlay, as `id`: with the clip's filters,
-/// unless it is the source of a wrapper that carries them. Returns the id to cut.
+/// The producer for a clip's file, colour or overlay, as `id`.
 fn emit_source(ctx: &Ctx, p: &Plan, id: &str, w: &mut XmlWriter) -> Result<String, CompileError> {
     let clip = p.clip;
     let len = p.p_out - p.p_in + 1;
-    // The producer spans 0..=p_out; the playlist entry cuts it to p_in..=p_out. Putting
-    // `in` on the producer too would clamp its playtime and freeze the clip on one frame.
+    // The producer spans 0..=p_out; the playlist entry cuts it to p_in..=p_out.
     let base = [("id", id.to_string()), ("in", "0".into()), ("out", p.p_out.to_string())];
     let finish = |w: &mut XmlWriter, tag: &'static str| {
         if p.wrapped {
@@ -656,8 +602,7 @@ fn emit_source(ctx: &Ctx, p: &Plan, id: &str, w: &mut XmlWriter) -> Result<Strin
             let path = stand_in.unwrap_or_else(|| resource_path(&ctx.opts.root, media));
             let warped = (clip.speed - 1.0).abs() > 1e-9;
             let still = *kind == MediaKind::Image;
-            // Plain media goes through a `chain` (MLT 7 avformat with link filters);
-            // stills and time-warped media are classic producers.
+            // Plain media goes through a `chain` (MLT 7 avformat with link filters).
             let tag = if still || warped { "producer" } else { "chain" };
             w.open(tag, &base);
             if still {
@@ -695,8 +640,7 @@ fn emit_source(ctx: &Ctx, p: &Plan, id: &str, w: &mut XmlWriter) -> Result<Strin
                 w.property("mlt_service", "pixbuf");
                 w.property("ttl", "1");
             } else {
-                // One file per frame (`ttl`), numbered from 1 as the baker names them
-                // (`begin`). Not `avformat`: docs/decisions.md, *Animated bakes are read with `qimage`*.
+                // One file per frame (`ttl`), numbered from 1 as the baker names them (`begin`).
                 w.property("mlt_service", "qimage");
                 w.property("ttl", "1");
                 w.property("begin", "1");
@@ -718,9 +662,7 @@ fn open_color(w: &mut XmlWriter, attrs: &[(&str, String)], resource: &str, lengt
     w.property("mlt_image_format", "rgba");
 }
 
-/// What effects are emitted against: the element whose id names the filters, the frames
-/// they span, and how many of those are dissolve handle before and after the owner's own
-/// range — which is where keyframe time and fades count from.
+/// What effects are emitted against: the element whose id names the filters, the frames they span.
 #[derive(Clone)]
 struct Span {
     id: String,
@@ -734,8 +676,8 @@ struct Span {
 struct Host {
     tag: &'static str,
     id: String,
-    /// It carries a masked effect already, which is all it can take ([`mask_start`]). Never
-    /// on a sequence's own effects, which are all sound: only a clip's element is wrapped.
+    /// It carries a masked effect already, which is all it can take ([`mask_start`]). Never on a
+    /// sequence's own effects, which are all sound: only a clip's element is wrapped.
     masked: bool,
 }
 
@@ -744,9 +686,8 @@ impl Host {
         Host { tag, id: id.to_string(), masked: false }
     }
 
-    /// Close this element and open a tractor over it, numbered as it is, for the filters
-    /// that follow: a tractor gives a frame of its own, with the picture, sound and alpha of
-    /// the one inside.
+    /// Close this element and open a tractor over it, numbered as it is, for the filters that
+    /// follow.
     fn wrap(&mut self, w: &mut XmlWriter, id: String, out: i64) {
         w.close(self.tag);
         w.open("tractor", &[("id", id.clone()), ("in", "0".into()), ("out", out.to_string())]);
@@ -757,28 +698,22 @@ impl Host {
     }
 }
 
-/// A clip's filters: a sequence placement's mute, then its entry's stage, then its own. They
-/// go on the clip's element, open as a `tag`; this closes it and returns the id the lane cuts.
+/// A clip's filters: a sequence placement's mute, then its entry's stage, then its own.
 fn emit_filters(ctx: &Ctx, p: &Plan, tag: &'static str, w: &mut XmlWriter) -> String {
     let clip = p.clip;
     let mut host = Host::new(tag, &p.producer_id);
     let (f_in, f_out) = p.entry();
     let span = Span { id: p.producer_id.clone(), f_in, f_out, pre: p.pre, post: p.post };
     if ctx.opts.streams.audio() && clip.muted && ctx.item(clip).is_ok_and(|i| i.is_sequence()) {
-        // A sequence has no decoder to switch off, the way `audio_index=-1` does for a
-        // media file, so muting one is a filter. `MUTE_DB` rather than the `db(0)` floor:
-        // that is -60 dB, which is quiet but audible against silence, and it has to stay
-        // where it is for volume ramps to interpolate.
+        // A sequence has no decoder to switch off, the way `audio_index=-1` does for a media file.
         w.open("filter", &[("id", format!("{}_mute", p.producer_id)), ("in", f_in.to_string()), ("out", f_out.to_string())]);
         w.property("mlt_service", "volume");
         w.property("level", MUTE_DB.to_string());
         w.close("filter");
     }
 
-    // Two stages, each with its own gain: the entry's — what the source is, its grade or
-    // its sound chain, the entry's volume folded into that chain's `volume` or else first,
-    // so before its limiter — then the clip's, with the clip's volume the same way. An
-    // entry with no effects and a volume of 1 has no stage.
+    // Two stages, each with its own gain: the entry's — what the source is, its grade or its sound
+    // chain, the entry's volume folded into that chain's `volume` or else first.
     if let Some(item) = ctx.project.item(clip).filter(|i| !i.effects.is_empty() || i.volume != 1.0) {
         emit_effects(ctx, w, &mut host, &Span { id: format!("{}_entry", span.id), ..span.clone() }, item.effects.iter(), item.volume);
     }
@@ -787,16 +722,14 @@ fn emit_filters(ctx: &Ctx, p: &Plan, tag: &'static str, w: &mut XmlWriter) -> St
     host.id
 }
 
-/// `effects` as filters over `span`, those of them this graph carries, after a static
-/// `volume` filter for `fader` — a linear gain, folded into a `volume` effect when there is
-/// one, so a clip's own volume and the effect are one filter.
+/// `effects` as filters over `span`, those of them this graph carries, after a static `volume`
+/// filter for `fader`.
 fn emit_effects<'e>(ctx: &Ctx, w: &mut XmlWriter, host: &mut Host, span: &Span, effects: impl Iterator<Item = &'e Effect> + Clone, fader: f64) {
     let fps = ctx.fps;
     let n = std::cell::Cell::new(0usize);
     let (f_in, f_out) = (span.f_in, span.f_out);
     let len = f_out - f_in + 1;
-    // Open a `<filter>` with a unique id over an explicit frame range; the caller adds
-    // properties and closes it.
+    // Open a `<filter>` with a unique id over an explicit frame range.
     let open_at = |w: &mut XmlWriter, name: &str, service: &str, in_: i64, out: i64| {
         n.set(n.get() + 1);
         w.open("filter", &[("id", format!("{}_{name}{}", span.id, n.get())), ("in", in_.to_string()), ("out", out.to_string())]);
@@ -821,9 +754,7 @@ fn emit_effects<'e>(ctx: &Ctx, w: &mut XmlWriter, host: &mut Host, span: &Span, 
                     rect_str(ctx, k.or("x", *x), k.or("y", *y), k.or("scale", *scale), k.or("opacity", *opacity))
                 }));
                 w.property("rotation", anim(keyframes, &at, num(*rotation), |k| num(k.or("rotation", *rotation))));
-                // qtblend turns about the rect's top-left corner unless told otherwise, and
-                // the preview turns about the centre. Written only when it ever turns, so a
-                // transform that does not compiles as it did.
+                // qtblend turns about the rect's top-left corner unless told otherwise.
                 if *rotation != 0.0 || keyframes.iter().any(|k| k.or("rotation", *rotation) != 0.0) {
                     w.property("rotate_center", "1");
                 }
@@ -834,8 +765,8 @@ fn emit_effects<'e>(ctx: &Ctx, w: &mut XmlWriter, host: &mut Host, span: &Span, 
                 w.property("rect", anim(keyframes, &at, crop_rect(*left, *right, *top, *bottom), |k| {
                     crop_rect(k.or("left", *left), k.or("right", *right), k.or("top", *top), k.or("bottom", *bottom))
                 }));
-                // Written only when it is ever non-zero: qtcrop with `radius` set rounds
-                // even a zero radius through a slower path.
+                // Written only when it is ever non-zero: qtcrop with `radius` set rounds even a
+                // zero radius through a slower path.
                 if *radius > 0.0 || keyframes.iter().any(|k| k.or("radius", *radius) > 0.0) {
                     w.property("radius", anim(keyframes, &at, num(*radius), |k| num(k.or("radius", *radius))));
                 }
@@ -848,7 +779,7 @@ fn emit_effects<'e>(ctx: &Ctx, w: &mut XmlWriter, host: &mut Host, span: &Span, 
                 let sigma = |r: f64| num((r * ctx.scale / 2.0).max(0.01));
                 let sigma = anim(keyframes, &at, sigma(*radius), |k| sigma(k.or("radius", *radius)));
                 // Both axes, written out: MLT's avfilter wrapper does not leave `sigmaV` at
-                // ffmpeg's "same as sigma", so without it the blur is horizontal only.
+                // ffmpeg's "same as sigma".
                 w.property("av.sigma", &sigma);
                 w.property("av.sigmaV", sigma);
                 w.property("av.steps", "2");
@@ -865,10 +796,9 @@ fn emit_effects<'e>(ctx: &Ctx, w: &mut XmlWriter, host: &mut Host, span: &Span, 
                 mask_apply(w, &open, mask.as_ref());
             }
             Effect::Grade(g) => {
-                // A grade is one LUT, computed by kuma (`luts.rs`), or a keyed one's parts
-                // with its light moving as a gain per channel before the last of them
-                // (`Grade::keyed_parts`). A grade that changes nothing is no filter at all,
-                // and needs no mask.
+                // A grade is one LUT, computed by kuma (`luts.rs`), or a keyed one's parts with its
+                // light moving as a gain per channel before the last of them
+                // (`Grade::keyed_parts`).
                 let keyed = !g.keyframes.is_empty();
                 let paths: Vec<Option<&PathBuf>> = luts::parts(g).iter().map(|p| ctx.luts.get(&grade_key(p)).and_then(Option::as_ref)).collect();
                 if !keyed && paths.iter().all(Option::is_none) {
@@ -902,10 +832,7 @@ fn emit_effects<'e>(ctx: &Ctx, w: &mut XmlWriter, host: &mut Host, span: &Span, 
                 mask_apply(w, &open, g.mask.as_ref());
             }
             Effect::Fade { fade_in, fade_out } | Effect::AudioFade { fade_in, fade_out } => {
-                // Fades span the clip's own range, not the dissolve handles. The picture
-                // ramps its alpha. The sound ramps MLT's `volume` from `gain` to `end`
-                // across the filter's own range, in linear amplitude — true silence at the
-                // silent end, where a `level` ramp in dB would stop at the -60 dB floor.
+                // Fades span the clip's own range, not the dissolve handles.
                 let sound = matches!(e, Effect::AudioFade { .. });
                 let (name, service) = if sound { ("afade", "volume") } else { ("fade", "brightness") };
                 let ramp = |w: &mut XmlWriter, from: &str, to: &str| {
@@ -919,11 +846,7 @@ fn emit_effects<'e>(ctx: &Ctx, w: &mut XmlWriter, host: &mut Host, span: &Span, 
                 };
                 let (own_in, own_out) = (f_in + span.pre, f_out - span.post);
                 let own_len = own_out - own_in + 1;
-                // At least two frames. A one-frame fade on a clip whose range starts at
-                // frame 0 is a filter at `in="0" out="0"`, which MLT reads as no range at
-                // all: a 0.05 s fade-in silenced 93 s of music. A ramp needs two frames
-                // anyway, and one frame of it drew the same frame 0 at 0 as two do. Only a
-                // one-frame clip is left with one, and there the whole clip is that frame.
+                // At least two frames.
                 let length = |secs: f64| fps.length(secs).max(2).min(own_len);
                 if *fade_in > 0.0 {
                     let fi = length(*fade_in);
@@ -938,8 +861,8 @@ fn emit_effects<'e>(ctx: &Ctx, w: &mut XmlWriter, host: &mut Host, span: &Span, 
             }
             Effect::Volume { gain, keyframes } => {
                 open(w, "vol", "volume");
-                // The clip's own volume folded in, so the placement's fader and this gain
-                // are one filter; a key without `gain` holds the static one.
+                // The clip's own volume folded in, so the placement's fader and this gain are one
+                // filter.
                 w.property("level", anim(keyframes, &at, num(db(gain * fader)), |k| num(db(k.or("gain", *gain) * fader))));
                 w.close("filter");
             }
@@ -948,8 +871,7 @@ fn emit_effects<'e>(ctx: &Ctx, w: &mut XmlWriter, host: &mut Host, span: &Span, 
                 w.property("av.limit", num(10f64.powf(ceiling / 20.0)));
                 w.property("av.attack", num(*attack));
                 w.property("av.release", num(*release));
-                // ffmpeg's default levels what it limited back up to the ceiling; making
-                // the sound louder is the gain stage's job, in front of this.
+                // ffmpeg's default levels what it limited back up to the ceiling.
                 w.property("av.level", "0");
                 w.close("filter");
             }
@@ -968,8 +890,7 @@ fn emit_effects<'e>(ctx: &Ctx, w: &mut XmlWriter, host: &mut Host, span: &Span, 
                 w.close("filter");
             }
             Effect::Eq { bands } => {
-                // A peaking band per filter, width in octaves. ffmpeg's `equalizer` is a
-                // biquad, so the bands cost nothing in latency.
+                // A peaking band per filter, width in octaves. ffmpeg's `equalizer` is a biquad.
                 for b in bands {
                     open(w, "eq", "avfilter.equalizer");
                     w.property("av.f", num(b.freq));
@@ -1003,11 +924,8 @@ fn emit_effects<'e>(ctx: &Ctx, w: &mut XmlWriter, host: &mut Host, span: &Span, 
     }
 }
 
-/// An animated property: the static value when there are no keys, else one
-/// `frame{op}value` per key. `value_of` says what the property is *at* a key, and is where
-/// "a parameter the key leaves out means the static value" is spelled out, once per
-/// property. The operator is the key's own ease, and MLT reads it as how this key reaches
-/// the next: `=` a straight line, `|=` a hold, `~=` a curve through the neighbours.
+/// An animated property: the static value when there are no keys, else one `frame{op}value` per
+/// key.
 fn anim(keys: &[Keyframe], at: &dyn Fn(f64) -> i64, stat: String, value_of: impl Fn(&Keyframe) -> String) -> String {
     if keys.is_empty() {
         return stat;
@@ -1029,12 +947,8 @@ fn crop_rect(left: f64, right: f64, top: f64, bottom: f64) -> String {
     format!("{}%/{}%:{}%x{}%", num(left * 100.0), num(top * 100.0), num((1.0 - left - right) * 100.0), num((1.0 - top - bottom) * 100.0))
 }
 
-/// Where a masked effect starts: `mask_start` keeps the frame as it is and cuts the shape
-/// out of a copy with `rotoscoping`, which the effect then works on. Nothing without a mask.
-///
-/// MLT (7.36) keeps the first copy it takes of a frame and never another, so a second pair
-/// on the same element would be laid over the first pair's: each masked effect after the
-/// first goes on a tractor of its own, whose frame has none yet.
+/// Where a masked effect starts: `mask_start` keeps the frame as it is and cuts the shape out of a
+/// copy with `rotoscoping`.
 fn mask_start(w: &mut XmlWriter, host: &mut Host, span: &Span, open: &dyn Fn(&mut XmlWriter, &str, &str), at: &dyn Fn(f64) -> i64, ctx: &Ctx, mask: Option<&Mask>) {
     let Some(m) = mask else { return };
     if host.masked {
@@ -1044,13 +958,11 @@ fn mask_start(w: &mut XmlWriter, host: &mut Host, span: &Span, open: &dyn Fn(&mu
     open(w, "mask", "mask_start");
     w.property("filter", "rotoscoping");
     w.property("filter.mode", "alpha");
-    // The shape within the alpha the frame already has, so a masked effect on a picture
-    // with holes leaves them.
+    // The shape within the alpha the frame already has.
     w.property("filter.alpha_operation", "min");
     let (width, height) = (ctx.project.width as f64, ctx.project.height as f64);
-    // A moving mask is a spline per key, by frame, which `rotoscoping` moves between in
-    // straight lines — as the mask's keys say it does. The frames are the element's own, not
-    // counted from the filter's `in` as every MLT animation's are.
+    // A moving mask is a spline per key, by frame, which `rotoscoping` moves between in straight
+    // lines.
     let spline = if m.keyframes.is_empty() {
         mask_spline(m, width, height)
     } else {
@@ -1061,9 +973,8 @@ fn mask_start(w: &mut XmlWriter, host: &mut Host, span: &Span, open: &dyn Fn(&mu
     if m.invert {
         w.property("filter.invert", "1");
     }
-    // `rotoscoping` blurs the matte: three passes of a box `feather` wide spread the edge
-    // over about four times that, centred on the shape's edge — measured, and what the
-    // live preview draws.
+    // `rotoscoping` blurs the matte: three passes of a box `feather` wide spread the edge over
+    // about four times that, centred on the shape's edge.
     let feather = (m.feather * ctx.scale / 4.0).round();
     if m.feather > 0.0 {
         w.property("filter.feather", num(feather.max(1.0)));
@@ -1082,15 +993,13 @@ fn mask_apply(w: &mut XmlWriter, open: &dyn Fn(&mut XmlWriter, &str, &str), mask
     w.close("filter");
 }
 
-/// `mask`'s shape as the Bézier spline `rotoscoping` reads — `[handle, point, handle]` per
-/// point, in fractions of the frame: a rectangle's corners, or an ellipse as four arcs (the
-/// handles a third of the way along each, scaled by the circle constant).
+/// `mask`'s shape as the Bézier spline `rotoscoping` reads.
 fn mask_spline(m: &Mask, width: f64, height: f64) -> String {
     let (rx, ry) = (m.w / 2.0, m.h / 2.0);
     let (cx, cy) = (m.x + rx, m.y + ry);
     let (sin, cos) = m.rotation.to_radians().sin_cos();
-    // Composition pixels about the centre → turned (clockwise on screen, y being down) →
-    // a fraction of the frame.
+    // Composition pixels about the centre → turned (clockwise on screen, y being down) → a fraction
+    // of the frame.
     let at = |x: f64, y: f64| format!("[{},{}]", num((cx + x * cos - y * sin) / width), num((cy + x * sin + y * cos) / height));
     let k = 0.552_284_749_830_793_6;
     let points: Vec<[(f64, f64); 3]> = match m.shape {
@@ -1116,9 +1025,7 @@ fn rect_str(ctx: &Ctx, x: f64, y: f64, scale: f64, opacity: f64) -> String {
 }
 
 /// The compositing mode over `0..total` as inclusive spans of one Qt mode each, tiling the
-/// timeline. A clip's mode is reset to normal after it ends unless another blended clip
-/// covers that frame. Not an animation string: qtblend reads `compositing` as an integer,
-/// and `0|=14` parses as 0, which rendered every blend mode as normal.
+/// timeline.
 fn blend_spans(blends: &[(i64, i64, BlendMode)], total: i64) -> Vec<(i64, i64, i32)> {
     let mut kf: BTreeMap<i64, i32> = BTreeMap::new();
     kf.insert(0, 0);
@@ -1155,8 +1062,6 @@ fn qt_mode(m: BlendMode) -> i32 {
 }
 
 /// Level for a muted clip: far enough below the `db` floor to reach digital silence.
-/// Measured — `volume` at -60 dB still reads -87 dB out of the encoder, -200 reads -91,
-/// which is the floor a fully silent file gives.
 const MUTE_DB: i32 = -200;
 
 fn db(gain: f64) -> f64 {
@@ -1204,8 +1109,7 @@ mod tests {
         assert_eq!(blend_spans(&[], 450), [(0, 449, 0)]);
         assert_eq!(blend_spans(&[(0, 449, BlendMode::Screen)], 450), [(0, 449, 14)]);
         assert_eq!(blend_spans(&[(60, 239, BlendMode::Screen)], 450), [(0, 59, 0), (60, 239, 14), (240, 449, 0)]);
-        // A dissolve overlaps two blended clips: no reset inside the second one, and one
-        // span for both when the mode is the same.
+        // A dissolve overlaps two blended clips: no reset inside the second one.
         let s = blend_spans(&[(0, 164, BlendMode::Screen), (135, 239, BlendMode::Screen)], 450);
         assert_eq!(s, [(0, 239, 14), (240, 449, 0)]);
         let s = blend_spans(&[(0, 164, BlendMode::Screen), (135, 239, BlendMode::SoftLight)], 450);
@@ -1221,8 +1125,8 @@ mod tests {
         serde_json::from_value(v).unwrap()
     }
 
-    /// A keyframe's `ease` is the operator MLT reads it with, and it governs the segment
-    /// that *follows* the key — which is why the last one's never shows up as anything.
+    /// A keyframe's `ease` is the operator MLT reads it with, and it governs the segment that
+    /// *follows* the key — which is why the last one's never shows up as anything.
     #[test]
     fn keyframe_ease_is_the_mlt_operator() {
         let p = project(json!({
@@ -1247,8 +1151,7 @@ mod tests {
         assert!(xml.contains(r#"<property name="level">0|=0;60=0</property>"#), "{xml}");
     }
 
-    /// Every keyframed kind animates through the same helper, so each MLT property it owns
-    /// gets one `frame{op}value` per key with the statics filling in what a key leaves out.
+    /// Every keyframed kind animates through the same helper.
     #[test]
     fn crop_blur_and_color_animate_like_a_transform() {
         let p = project(json!({
@@ -1260,8 +1163,7 @@ mod tests {
             ] }]}]
         }));
         let xml = compile(&p, &CompileOptions::new("/proj")).unwrap();
-        // Crop: `right` stays the static 0 in both keys; `radius` is written because a key
-        // makes it non-zero, and is the static 0 in the key that leaves it out.
+        // Crop: `right` stays the static 0 in both keys.
         assert!(xml.contains(r#"<property name="rect">0=10%/0%:90%x100%;30=30%/0%:70%x100%</property>"#), "{xml}");
         assert!(xml.contains(r#"<property name="radius">0=0;30=0.5</property>"#), "{xml}");
         // Blur: sigma is radius/2 at full size, floored at 0.01, and the smooth key curves.
@@ -1272,8 +1174,7 @@ mod tests {
         assert!(xml.contains(r#"<property name="av.contrast">0=1.5;60=1.5</property>"#), "{xml}");
     }
 
-    /// A grade is one `lut3d` over a LUT in the cache, shared by the clips that grade alike;
-    /// a neutral grade is no filter, and the sound's half graph writes no LUT at all.
+    /// A grade is one `lut3d` over a LUT in the cache, shared by the clips that grade alike.
     #[test]
     fn a_grade_is_one_lut_and_a_neutral_one_is_none() {
         let dir = tempfile::tempdir().unwrap();
@@ -1302,8 +1203,7 @@ mod tests {
         assert!(!xml.contains("lut3d") && !sound.path().join("cache").exists(), "{xml}");
     }
 
-    /// A masked effect is its filter between `mask_start` and `mask_apply`; a masked grade
-    /// is the LUT the same grade unmasked uses, and a mask on nothing is nothing.
+    /// A masked effect is its filter between `mask_start` and `mask_apply`.
     #[test]
     fn a_mask_wraps_its_effect_and_nothing_else() {
         let dir = tempfile::tempdir().unwrap();
@@ -1337,7 +1237,7 @@ mod tests {
     fn an_entrys_grade_comes_first_on_every_placement() {
         let dir = tempfile::tempdir().unwrap();
         let p = project(json!({
-            "fps": 30, "bin": { "x": { "source": { "path": "x.mp4" }, "effects": [{ "type": "grade", "log": "s-log3-cine" }] } },
+            "fps": 30, "bin": { "x": { "source": { "path": "x.mp4" }, "effects": [{ "type": "grade", "exposure": 0.5 }] } },
             "tracks": [{ "id": "v1", "clips": [
                 { "id": "a", "start": 0, "end": 2, "bin": "x", "effects": [{ "type": "blur", "radius": 2 }] },
                 { "id": "b", "start": 2, "end": 4, "bin": "x" }
@@ -1345,43 +1245,41 @@ mod tests {
         }));
         let mut opts = CompileOptions::new(dir.path());
         opts.cache_dir = dir.path().join("cache");
-        opts.logs = vec![PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/../../library/logs"))];
         let xml = compile(&p, &opts).unwrap();
         assert_eq!(xml.matches("lut3d").count(), 2, "{xml}");
         assert!(xml.find("clip_a_entry_grade").unwrap() < xml.find("clip_a_blur").unwrap(), "{xml}");
         assert!(xml.contains("clip_b_entry_grade"), "{xml}");
     }
 
-    /// A keyed grade's light is a gain that moves, between its input conversion and the rest
-    /// of it, each a LUT; an unkeyed grade stays one LUT.
+    /// A keyed grade's light is a gain that moves, between its input conversion and the rest of it,
+    /// each a LUT.
     #[test]
     fn a_keyed_grade_moves_its_light_between_its_luts() {
         let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("in.cube"), "LUT_1D_SIZE 2\n0 0 0\n0.9 0.9 0.9\n").unwrap();
         let p = project(json!({
             "fps": 30, "bin": { "x": { "source": { "path": "x.mp4" } } },
             "tracks": [{ "id": "v1", "clips": [
                 { "id": "a", "start": 0, "end": 4, "bin": "x", "effects": [
-                    { "type": "grade", "log": "v-log", "contrast": 1.1, "exposure": 1, "keyframes": [{ "t": 0 }, { "t": 2, "exposure": 0, "temperature": 1 }] }
+                    { "type": "grade", "input_lut": "in.cube", "contrast": 1.1, "exposure": 1, "keyframes": [{ "t": 0 }, { "t": 2, "exposure": 0, "temperature": 1 }] }
                 ] }
             ]}]
         }));
         let mut opts = CompileOptions::new(dir.path());
-        opts.logs = vec![PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/../../library/logs"))];
         opts.cache_dir = dir.path().join("cache");
         let xml = compile(&p, &opts).unwrap();
         let (input, light, rest) = (xml.find("lut3d").unwrap(), xml.find("colorchannelmixer").unwrap(), xml.rfind("lut3d").unwrap());
         assert!(input < light && light < rest, "{xml}");
         assert_eq!(std::fs::read_dir(dir.path().join("cache/luts")).unwrap().count(), 2, "the conversion and the rest");
-        // The first key leaves the light out, so it is the static stop up: 2^(1/2.4) a
-        // channel; the second is a degree warmer with no exposure.
+        // The first key leaves the light out, so it is the static stop up: 2^(1/2.4) a channel.
         let one = 2f64.powf(1.0 / 2.4);
         let warm = grade::light_scale(1.0, 0.0, 0.0);
         assert!(xml.contains(&format!(r#"<property name="av.rr">0={};60={}</property>"#, num(one), num(warm[0]))), "{xml}");
         assert!(xml.contains(&format!(r#"<property name="av.bb">0={};60={}</property>"#, num(one), num(warm[2]))), "{xml}");
     }
 
-    /// An ellipse is four arcs through the middles of its rectangle's sides, and turning it
-    /// turns them about its centre, in pixels — so a circle stays round on a wide frame.
+    /// An ellipse is four arcs through the middles of its rectangle's sides, and turning it turns
+    /// them about its centre, in pixels.
     #[test]
     fn an_ellipse_is_four_arcs_and_turns_about_its_centre() {
         let circle = Mask { shape: MaskShape::Ellipse, x: 0.0, y: 0.0, w: 100.0, h: 100.0, rotation: 0.0, feather: 0.0, invert: false, keyframes: vec![] };
@@ -1394,8 +1292,8 @@ mod tests {
         assert!((turned[0][1][0] - 0.25).abs() < 1e-6 && (turned[0][1][1] - 1.0).abs() < 1e-6, "a quarter turn clockwise puts the right at the bottom: {turned:?}");
     }
 
-    /// A sound fade is a gain ramp over the clip's own first and last frames, from and to
-    /// true silence; a static volume is one level with the clip's fader folded in.
+    /// A sound fade is a gain ramp over the clip's own first and last frames, from and to true
+    /// silence.
     #[test]
     fn a_sound_fades_and_a_volume_holds_still_until_keyed() {
         let p = project(json!({
@@ -1411,8 +1309,8 @@ mod tests {
         assert!(fade_in.contains(r#"in="0" out="29""#) && fade_in.contains(r#"<property name="gain">0</property>"#) && fade_in.contains(r#"<property name="end">1</property>"#), "{xml}");
         let fade_out = filter("afadeout");
         assert!(fade_out.contains(r#"in="105" out="119""#) && fade_out.contains(r#"<property name="end">0</property>"#), "{xml}");
-        // 0.5 × 0.5 is a quarter, which is -12 dB; and one volume filter, not the clip's
-        // own beside the effect's.
+        // 0.5 × 0.5 is a quarter, which is -12 dB; and one volume filter, not the clip's own beside
+        // the effect's.
         let vol = filter("vol");
         assert!(vol.contains(r#"<property name="level">-12.0412</property>"#), "{xml}");
         assert_eq!(xml.matches(r#"<property name="mlt_service">volume</property>"#).count(), 3, "{xml}");
@@ -1422,10 +1320,7 @@ mod tests {
         assert!(!compile(&p, &picture).unwrap().contains(">volume<"));
     }
 
-    /// A fade shorter than two frames is written as two. As one, on a clip starting at
-    /// frame 0 it was a filter at `in="0" out="0"`, which MLT reads as unbounded, so a
-    /// 0.02 s fade-in on the opening music ramped over the whole clip. No filter in any
-    /// compile may have that range unless its clip is one frame long.
+    /// A fade shorter than two frames is written as two.
     #[test]
     fn a_fade_under_two_frames_is_two_frames() {
         let p = project(json!({
@@ -1448,8 +1343,8 @@ mod tests {
         assert!(!xml.contains(r#"in="0" out="0""#), "{xml}");
     }
 
-    /// An entry's volume is a gain of its own, before the clip's fader and its Volume
-    /// effect's gain and keys: the two stages multiply.
+    /// An entry's volume is a gain of its own, before the clip's fader and its Volume effect's gain
+    /// and keys.
     #[test]
     fn an_entry_volume_multiplies_the_clips() {
         let p = project(json!({
@@ -1478,8 +1373,8 @@ mod tests {
         let xml = compile(&p, &CompileOptions::new("/proj")).unwrap();
         assert!(xml.contains(r#"<playlist id="v1_b">"#));
         assert!(xml.contains(r#"<tractor id="track_v1""#));
-        // a: 0..149 extended by 15 → out 164.
-        // b: 90 frames starting at 150, pulled 15 earlier → timeline 135..239, source in 60-15=45.
+        // a: 0..149 extended by 15 → out 164. b: 90 frames starting at 150, pulled 15 earlier →
+        // timeline 135..239, source in 60-15=45.
         assert!(xml.contains(r#"<entry producer="clip_a" in="0" out="164"/>"#), "{xml}");
         assert!(xml.contains(r#"<blank length="135"/>"#), "{xml}");
         assert!(xml.contains(r#"<entry producer="clip_b" in="45" out="149"/>"#), "{xml}");
@@ -1502,9 +1397,8 @@ mod tests {
         }))
     }
 
-    /// A sequence becomes one tractor whatever the number of placements, each placement a
-    /// wrapper playlist that does its own cut. Emitting a tractor per placement instead
-    /// would duplicate the subtree, multiplicatively once sequences nest.
+    /// A sequence becomes one tractor whatever the number of placements, each placement a wrapper
+    /// playlist that does its own cut.
     #[test]
     fn a_sequence_is_emitted_once_and_placed_through_wrappers() {
         let xml = compile(&nested(), &CompileOptions::new("/proj")).unwrap();
@@ -1534,8 +1428,8 @@ mod tests {
         assert_eq!(xml.matches(r#"<property name="resource">black</property>"#).count(), 1, "{xml}");
     }
 
-    /// The preview compiles whichever sequence is open, so a sub-sequence has to stand on
-    /// its own as a root — and as a root it is the bottom of the picture, hence opaque.
+    /// The preview compiles whichever sequence is open, so a sub-sequence has to stand on its own
+    /// as a root.
     #[test]
     fn a_sub_sequence_can_be_compiled_as_the_root() {
         let mut opts = CompileOptions::new("/proj");
@@ -1546,10 +1440,8 @@ mod tests {
         assert!(!xml.contains("0x00000000"), "as a root it gets the opaque base: {xml}");
     }
 
-    /// Three levels deep: each tractor must be written before the one that references it,
-    /// and each must be emitted once however many paths reach it. `deep` is placed by both
-    /// `mid` and the master, which is where a tractor-per-placement scheme would start
-    /// duplicating.
+    /// Three levels deep: each tractor must be written before the one that references it, and each
+    /// must be emitted once however many paths reach it.
     #[test]
     fn nesting_is_ordered_at_depth_and_on_a_diamond() {
         let p = project(json!({
@@ -1576,9 +1468,7 @@ mod tests {
         assert!(xml.find(r#"<tractor id="seq_mid""#) < xml.find(r#"<tractor id="main_tractor""#), "{xml}");
     }
 
-    /// A dissolve between two sequence placements. The handle extends the cut inside the
-    /// wrapper while the lane still reads it from zero, and the luma spans track time —
-    /// so the two frame ranges must not be confused for one another.
+    /// A dissolve between two sequence placements.
     #[test]
     fn a_dissolve_between_two_sequence_clips_keeps_its_two_frame_ranges() {
         let p = project(json!({
@@ -1604,9 +1494,8 @@ mod tests {
         assert!(xml.contains(r#"<transition id="luma_s1_s2" in="105" out="134">"#), "{xml}");
     }
 
-    /// An overlay inside a nested sequence is baked (the editor cannot drive it as live
-    /// DOM, since its clip times are its own sequence's), so its producer has to land
-    /// inside that sequence's tractor and not in the master's.
+    /// An overlay inside a nested sequence is baked (the editor cannot drive it as live DOM, since
+    /// its clip times are its own sequence's).
     #[test]
     fn a_baked_overlay_inside_a_nested_sequence_lands_in_that_sequence() {
         let p = project(json!({
@@ -1620,8 +1509,8 @@ mod tests {
             "tracks": [{ "id": "v1", "clips": [ { "id": "s1", "start": 0, "end": 4, "bin": "part" } ] }]
         }));
         let mut opts = CompileOptions::new("/proj");
-        // Unbaked it is skipped, which leaves the sequence empty and the compile with
-        // nothing to place.
+        // Unbaked it is skipped, which leaves the sequence empty and the compile with nothing to
+        // place.
         assert!(!compile(&p, &opts).unwrap().contains("clip_o_in"));
         opts.bakes.insert("o_in".into(), OverlayBake { resource: "/proj/.kuma/bakes/x/frame_%06d.png".into(), is_still: false });
         let xml = compile(&p, &opts).unwrap();
@@ -1629,9 +1518,7 @@ mod tests {
         assert!(xml.find("clip_o_in") < xml.find(r#"<tractor id="seq_part""#), "inside the sequence it belongs to: {xml}");
     }
 
-    /// Vertical is nothing but the frame size. Swapping `width`/`height` is what the
-    /// editor's orientation button does, so a portrait project must compile to a portrait
-    /// profile and a portrait background, and the preview's scale must follow the width.
+    /// Vertical is nothing but the frame size.
     #[test]
     fn a_portrait_project_compiles_to_a_portrait_profile() {
         let mut p = reference_like();
@@ -1644,9 +1531,8 @@ mod tests {
         assert!(compile(&p, &opts).unwrap().contains(r#"width="540" height="960""#));
     }
 
-    /// At ½ the preview's picture decodes a proxy — the entry's own, else the generated
-    /// one — and nothing else does: not the sound, which a generated proxy does not carry,
-    /// not a render, not the preview at full.
+    /// At ½ the preview's picture decodes a proxy — the entry's own, else the generated one — and
+    /// nothing else does.
     #[test]
     fn a_proxy_stands_in_for_the_picture_at_half_and_for_nothing_else() {
         let p = project(json!({
@@ -1672,10 +1558,8 @@ mod tests {
         assert!(originals(&compile(&p, &opts).unwrap()), "the sound decodes the media");
     }
 
-    /// The preview skips handing the engine a timeline when the project compiles to the
-    /// document it already holds, which is only sound if compiling is deterministic. It
-    /// would not be if any iteration order leaked into the output — `bakes` is a HashMap,
-    /// and so is the transition-extension map inside `compile_track`.
+    /// The preview skips handing the engine a timeline when the project compiles to the document it
+    /// already holds.
     #[test]
     fn compiling_the_same_project_twice_gives_the_same_document() {
         let p = reference_like();
@@ -1689,8 +1573,7 @@ mod tests {
         }
     }
 
-    /// A project with several bakes, two lanes and a nested sequence — enough shapes that
-    /// an unstable iteration order would show up somewhere.
+    /// A project with several bakes, two lanes and a nested sequence.
     fn reference_like() -> Project {
         project(json!({
             "fps": 30,
@@ -1716,9 +1599,7 @@ mod tests {
         }))
     }
 
-    /// Muting a sequence clip has to silence it. A media clip mutes by not decoding its
-    /// audio (`audio_index=-1`), which a wrapper playlist has no way to do — so without a
-    /// filter the sound came through whenever another clip kept the track's mix alive.
+    /// Muting a sequence clip has to silence it.
     #[test]
     fn a_muted_sequence_clip_is_silent() {
         let p = project(json!({
@@ -1737,17 +1618,13 @@ mod tests {
             let w = xml.split(&format!(r#"<playlist id="clip_{id}">"#)).nth(1).unwrap().to_string();
             w[..w.find("</playlist>").unwrap()].to_string()
         };
-        // The unmuted clip keeps the track's mix transition alive, which is the case that
-        // made the muted one audible.
+        // The unmuted clip keeps the track's mix transition alive.
         assert!(xml.contains(r#"id="mix_a1""#), "{xml}");
         assert!(wrapper("m1").contains(&format!("<property name=\"level\">{MUTE_DB}</property>")), "{}", wrapper("m1"));
         assert!(!wrapper("m2").contains("volume"), "{}", wrapper("m2"));
     }
 
-    /// A sequence's own effects act on its mix: on the root's tractor, which nothing but the
-    /// consumer plays, and on each placement of a nested one through a playlist of its own
-    /// over the whole tractor — so the effects keep the sequence's clock (a key at 1 s is
-    /// frame 30 whatever the cut) and each placement keeps its own limiter state.
+    /// A sequence's own effects act on its mix: on the root's tractor.
     #[test]
     fn a_sequences_effects_are_on_the_root_and_on_each_placement() {
         let mut p = nested();
@@ -1776,10 +1653,7 @@ mod tests {
         assert!(!video.contains("_seq\"") && !video.contains("alimiter"), "{video}");
     }
 
-    /// A freeze is a tractor over the clip's source: its own cut, sound only, and the held
-    /// frame repeated, picture only, with the clip's filters on the tractor so they act on
-    /// the held frame and still move. The frame is the one the clip shows at `t`, kept
-    /// inside what the source has.
+    /// A freeze is a tractor over the clip's source.
     #[test]
     fn a_frozen_clip_is_its_sound_and_its_held_frame() {
         let p = project(json!({
@@ -1813,9 +1687,8 @@ mod tests {
         assert!(element("playlist", "clip_c_held").contains(r#"in="149" out="149""#), "{xml}");
     }
 
-    /// MLT cuts an entry that asks for more than its source has, which shortens the lane and
-    /// moves every later clip; so the frames past the end are a blank, on the lane for a
-    /// file and inside the wrapper for a sequence, and nothing after them moves.
+    /// MLT cuts an entry that asks for more than its source has, which shortens the lane and moves
+    /// every later clip.
     #[test]
     fn a_clip_past_its_sources_end_is_padded_not_cut() {
         let p = project(json!({
@@ -1854,8 +1727,7 @@ mod tests {
         assert!(compile(&nested(), &CompileOptions::new("/proj")).unwrap().contains(r#"id="mix_v1""#));
     }
 
-    /// The preview's two half graphs. The picture keeps no sound and the sound keeps no
-    /// picture, down to the decoder, and the audio graph needs no bakes at all.
+    /// The preview's two half graphs.
     #[test]
     fn each_half_carries_one_stream() {
         let p = project(json!({

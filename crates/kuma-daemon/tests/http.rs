@@ -1,9 +1,4 @@
-//! What the daemon promises over HTTP beyond the body: nothing it serves may be reused
-//! without asking first. Without a `Cache-Control` a browser invents a freshness lifetime
-//! from the file's age, so a rebuilt `ui/dist` had no effect on a window that had cached
-//! the old one — it kept running month-old JavaScript against a current daemon.
-//!
-//! Needs no browser and no engine: a raw request against the router is enough.
+//! What the daemon promises over HTTP beyond the body.
 
 use std::io::Write as _;
 use std::sync::Arc;
@@ -24,31 +19,22 @@ const PROJECT: &str = r##"{
   }
 }"##;
 
-/// A daemon on a loopback port, with one overlay folder in the project, a one-blueprint
-/// library and a stand-in `ui/dist`, so
-/// the test needs nothing built and nothing installed. The tests run on a multi-thread
-/// runtime because `get` blocks its thread, which on the default one starves the server.
 async fn daemon() -> (Arc<AppState>, String, tempfile::TempDir) {
     let dir = tempfile::tempdir().unwrap();
     let project_file = dir.path().join("t.kuma.json");
     std::fs::write(&project_file, PROJECT).unwrap();
 
-    // The same folder twice: the project's own overlay, and a blueprint in the library.
     for folder in ["overlays/probe", "library/blueprints/probe"] {
         let tpl = dir.path().join(folder);
         std::fs::create_dir_all(&tpl).unwrap();
         std::fs::write(tpl.join("overlay.json"), r#"{ "name": "Probe" }"#).unwrap();
         std::fs::write(tpl.join("index.html"), "<html><body data-composition-id=\"root\"></body></html>").unwrap();
     }
-    // The shared `_vendor/` every overlay references, as `kuma library` installs it.
-    // Without one, a scaffold is (rightly) told its `_vendor/…` files are missing.
     let vendor = dir.path().join("library/blueprints/_vendor");
     std::fs::create_dir_all(&vendor).unwrap();
     for f in ["gsap.min.js", "kuma.js"] {
         std::fs::write(vendor.join(f), "").unwrap();
     }
-    // The real `kuma.css` is what turns the `size` var into `--u`; a stub that did not
-    // read `--var-size` would make the scaffold's `size` look unused, which it is not.
     std::fs::write(vendor.join("kuma.css"), ":root { --u: calc(1vh * var(--var-size, 1)); }").unwrap();
 
     let ui = dir.path().join("repo/ui/dist");
@@ -61,21 +47,16 @@ async fn daemon() -> (Arc<AppState>, String, tempfile::TempDir) {
         libraries: Libraries::new(dir.path().join("library")),
         bind: "127.0.0.1:0".parse().unwrap(),
     };
-    // Its note for `kuma servers` goes beside the project, not among this machine's daemons.
     std::env::set_var("KUMA_DAEMONS_DIR", dir.path().join("daemons"));
     let (state, addr) = serve(config).await.unwrap();
     (state, addr.to_string(), dir)
 }
 
 /// One HTTP/1.1 request: the status line, the headers (lowercased) and the body.
-/// Hand-rolled rather than adding a client crate for a test. The body is read by
-/// `content-length`, exactly — reading to EOF would wait on a close the server need not
-/// do, and hang instead of failing.
 fn request(addr: &str, method: &str, path: &str, body: &str) -> (String, std::collections::HashMap<String, String>, String) {
     request_with(addr, method, path, body, "")
 }
 
-/// [`request`] with `extra` headers, each ending in `\r\n`.
 fn request_with(addr: &str, method: &str, path: &str, body: &str, extra: &str) -> (String, std::collections::HashMap<String, String>, String) {
     use std::io::Read as _;
     let mut s = std::net::TcpStream::connect(addr).unwrap();
@@ -87,10 +68,6 @@ fn request_with(addr: &str, method: &str, path: &str, body: &str, extra: &str) -
         match s.read(&mut byte) {
             Ok(0) => break,
             Ok(_) => raw.push(byte[0]),
-            // A handler that spawns a subprocess (the lint does) reaps it with a signal,
-            // and a signal interrupts this blocking read. `read_exact` below retries for
-            // itself; this loop has to say so. Without it the suite fails only when the
-            // tests that spawn and the tests that read overlap, which is to say randomly.
             Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
             Err(e) => panic!("{path}: reading the response headers: {e}"),
         }
@@ -121,8 +98,6 @@ fn get_body(addr: &str, path: &str) -> (String, String) {
 #[tokio::test(flavor = "multi_thread")]
 async fn nothing_is_served_without_a_cache_control() {
     let (_state, addr, _dir) = daemon().await;
-    // The bundle, live project state, and a blueprint's files: all reloaded constantly,
-    // all cacheable by heuristic before this.
     for path in ["/", "/api/project", "/api/health", "/blueprints/probe/index.html"] {
         let (status, headers) = get(&addr, path);
         assert!(status.contains("200"), "{path}: {status}");
@@ -134,8 +109,6 @@ async fn nothing_is_served_without_a_cache_control() {
     }
 }
 
-/// The blanket header is `if_not_present`, so a handler that asked for something stricter
-/// keeps it. The overlay preview is live DOM the editor re-reads on every edit.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_handler_that_says_no_store_keeps_it() {
     let (_state, addr, _dir) = daemon().await;
@@ -144,9 +117,8 @@ async fn a_handler_that_says_no_store_keeps_it() {
     assert_eq!(headers.get("cache-control").map(String::as_str), Some("no-store"), "{headers:?}");
 }
 
-/// The overlay workbench iterates on a bin **entry**, which exists before any clip places
-/// it — so previewing one must not need a clip, and the length it is looking at comes
-/// from the request rather than from a placement.
+/// The overlay workbench iterates on a bin **entry**, which exists before any clip places it — so
+/// previewing one must not need a clip.
 #[tokio::test(flavor = "multi_thread")]
 async fn an_overlay_entry_previews_without_a_placement() {
     let (_state, addr, _dir) = daemon().await;
@@ -157,13 +129,10 @@ async fn an_overlay_entry_previews_without_a_placement() {
 
     let (_, body) = get_body(&addr, "/overlay-entry/tag?duration=3");
     assert!(body.contains("\"duration\":3.0"), "the requested length did not reach the contract: {body}");
-    // An overlay must look right in either orientation, so the workbench can ask for a
-    // frame the project is not in. Nothing about the project changes with it.
+    // An overlay must look right in either orientation.
     let (_, body) = get_body(&addr, "/overlay-entry/tag?width=1080&height=1920");
     assert!(body.contains("\"width\":1080") && body.contains("\"height\":1920"), "the requested frame did not reach the contract: {body}");
 
-    // Nothing else may be reachable through it: the base href and the file route are the
-    // overlay's folder, and only an overlay entry has one.
     let (status, _) = get(&addr, "/overlay-entry/main");
     assert!(status.contains("400"), "a sequence entry is not an overlay: {status}");
     let (status, _) = get(&addr, "/overlay-entry/nope");
@@ -175,10 +144,6 @@ fn post(addr: &str, path: &str, body: &str) -> (String, serde_json::Value) {
     (status, serde_json::from_str(&body).unwrap_or(serde_json::Value::Null))
 }
 
-/// The authoring routes, over the wire: a check that finds nothing on the fixture, a
-/// refusal for a blueprint that is not there, and a scaffold that lands in the project's
-/// own `overlays/`, is **not** a blueprint and **not** in the bin until it is imported,
-/// and refuses to be repeated.
 #[tokio::test(flavor = "multi_thread")]
 async fn an_overlay_is_scaffolded_checked_and_imported_over_http() {
     let (state, addr, _dir) = daemon().await;
@@ -203,24 +168,20 @@ async fn an_overlay_is_scaffolded_checked_and_imported_over_http() {
     let (status, _) = post(&addr, "/api/overlays/new", r#"{ "id": "fresh" }"#);
     assert!(status.contains("400"), "a second scaffold overwrote the first: {status}");
 
-    // The editor reads each folder's manifest here, not from a library listing.
     let (_, body) = get_body(&addr, "/api/overlays");
     let manifests: serde_json::Value = serde_json::from_str(&body).unwrap();
     assert_eq!(manifests["overlays/probe"]["manifest"]["name"], "Probe", "{manifests}");
     assert!(manifests.get("overlays/fresh").is_none(), "only folders the bin uses: {manifests}");
 
-    // Imported by its manifest's path: an entry named after the folder, titled by the manifest.
     let (status, added) = post(&addr, "/api/overlays/import", r#"{ "path": "overlays/fresh/overlay.json" }"#);
     assert!(status.contains("200"), "{status}: {added}");
     assert_eq!(added["id"], "fresh");
     let entry = state.project.read().unwrap().bin["fresh"].clone();
     assert_eq!(entry.name, "Fresh");
     assert!(matches!(&entry.source, kuma_core::BinSource::Overlay { overlay, .. } if overlay == "overlays/fresh"), "{entry:?}");
-    // A var the manifest does not declare is refused before anything is written.
     let (status, _) = post(&addr, "/api/overlays/import", r#"{ "path": "overlays/fresh", "vars": { "nope": 1 } }"#);
     assert!(status.contains("400"), "{status}");
 
-    // A folder from outside the project is copied in (beside `overlays/probe`), then imported.
     let elsewhere = tempfile::tempdir().unwrap();
     kuma_overlay::new_overlay(elsewhere.path(), "probe", "", "").unwrap();
     let manifest = elsewhere.path().join("probe/overlay.json");
@@ -231,8 +192,8 @@ async fn an_overlay_is_scaffolded_checked_and_imported_over_http() {
     assert!(state.config.project_root().join("overlays/probe-2/index.html").is_file());
 }
 
-/// A blueprint reaches the bin by being copied: the entry points into the project, never
-/// into the library, and a copy never lands on a folder the project already has.
+/// A blueprint reaches the bin by being copied: the entry points into the project, never into the
+/// library, and a copy never lands on a folder the project already has.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_blueprint_is_copied_into_the_project_not_referenced() {
     let (state, addr, dir) = daemon().await;
@@ -244,7 +205,6 @@ async fn a_blueprint_is_copied_into_the_project_not_referenced() {
     assert_eq!(state.project.read().unwrap().revision, before);
     let (status, _) = post(&addr, "/api/blueprints/nope/copy", "{}");
     assert!(status.contains("400"), "{status}");
-    // The copy can be named for what it holds; `null` is no name, as the MCP tool sends it.
     let (_, named) = post(&addr, "/api/blueprints/probe/copy", r#"{ "folder": "kanji-title" }"#);
     assert_eq!(named["overlay"], "overlays/kanji-title");
     let (_, unnamed) = post(&addr, "/api/blueprints/probe/copy", r#"{ "folder": null }"#);
@@ -252,26 +212,20 @@ async fn a_blueprint_is_copied_into_the_project_not_referenced() {
     let (status, _) = post(&addr, "/api/blueprints/probe/copy", r#"{ "folder": "../out" }"#);
     assert!(status.contains("400"), "a folder name is a name, not a path: {status}");
 
-    // Adding the folder by path, as a drop does, imports it.
     let (status, added) = post(&addr, "/api/bin", r#"{ "path": "overlays/probe-2" }"#);
     assert!(status.contains("200"), "{status}: {added}");
     let id = added["id"].as_str().unwrap().to_string();
     assert!(matches!(&state.project.read().unwrap().bin[&id].source, kuma_core::BinSource::Overlay { overlay, .. } if overlay == "overlays/probe-2"));
 
-    // One added since the libraries were read is found without asking for a rescan.
     let library = dir.path().join("library/blueprints");
     kuma_daemon::state::copy_tree(&library.join("probe"), &library.join("late")).unwrap();
     let (status, late) = post(&addr, "/api/blueprints/late/copy", "{}");
     assert!(status.contains("200"), "{status}: {late}");
 
-    // The blueprint changing afterwards does not reach the project.
     std::fs::write(dir.path().join("library/blueprints/probe/index.html"), "changed").unwrap();
     assert_ne!(std::fs::read_to_string(dir.path().join("overlays/probe-2/index.html")).unwrap(), "changed");
 }
 
-/// Two entries of one folder share its HTML until one is made unique; then editing the
-/// copy leaves the other alone. And a project overlay goes back to the library as a
-/// blueprint, refusing to replace one unless told to.
 #[tokio::test(flavor = "multi_thread")]
 async fn an_entry_is_made_unique_and_an_overlay_saved_as_a_blueprint() {
     let (state, addr, dir) = daemon().await;
@@ -290,7 +244,6 @@ async fn an_entry_is_made_unique_and_an_overlay_saved_as_a_blueprint() {
     let (status, _) = post(&addr, "/api/overlays/unique", r#"{ "bin": "main" }"#);
     assert!(status.contains("400"), "a sequence has no folder to copy: {status}");
 
-    // Saved from an entry: its vars become the blueprint's defaults, the rest survives.
     std::fs::write(dir.path().join("overlays/twin/overlay.json"), r#"{ "name": "Twin", "vars": { "label": { "type": "string", "default": "Hello" } } }"#).unwrap();
     let edit = serde_json::from_value::<Vec<json_patch::PatchOperation>>(serde_json::json!([{ "op": "add", "path": "/bin/twin/source/vars/label", "value": "Paris" }])).unwrap();
     state.apply_patch(&edit, None, "test", &[]).unwrap();
@@ -303,7 +256,6 @@ async fn an_entry_is_made_unique_and_an_overlay_saved_as_a_blueprint() {
     assert!(save(r#"{ "bin": "twin", "id": "twin", "force": true }"#).contains("200"));
 }
 
-/// Media added into a folder is one edit; a parent not in the bin is refused.
 #[tokio::test(flavor = "multi_thread")]
 async fn media_is_added_into_a_folder_in_one_edit() {
     if !kuma_overlay::media::ffprobe_available() {
@@ -328,9 +280,6 @@ async fn media_is_added_into_a_folder_in_one_edit() {
     assert!(!state.project.read().unwrap().bin.contains_key("boop"));
 }
 
-/// What the timeline draws on a media clip: a waveform at `PEAK_RATE` per second and a
-/// filmstrip with one frame per stretch of the file, made on first asking, kept, and made
-/// again when the entry points at another file. Looking at them is not an edit.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_media_entry_has_a_waveform_and_a_filmstrip() {
     if !kuma_overlay::media::ffprobe_available() {
@@ -353,7 +302,6 @@ async fn a_media_entry_has_a_waveform_and_a_filmstrip() {
     assert_eq!(peaks["rate"], kuma_overlay::PEAK_RATE);
     let n = peaks["peaks"].as_array().unwrap().len() as i64;
     assert!((n - 600).abs() <= 2, "six seconds at 100 a second, not {n}");
-    // lavfi's sine is at an eighth of full scale.
     assert!(peaks["peaks"][300].as_u64().is_some_and(|p| (28..=36).contains(&p)), "{}", peaks["peaks"][300]);
 
     let (status, body) = get_body(&addr, "/api/bin/clip/strip.json");
@@ -366,21 +314,16 @@ async fn a_media_entry_has_a_waveform_and_a_filmstrip() {
     assert!(status.contains("200"), "{status}");
     assert_eq!(headers.get("content-type").map(String::as_str), Some("image/jpeg"));
 
-    // Kept: asked again, the same file answers, untouched.
     let kept = state.config.thumb_path("clip", "strip.json");
     let made = std::fs::metadata(&kept).unwrap().modified().unwrap();
     get_body(&addr, "/api/bin/clip/strip.json");
     assert_eq!(std::fs::metadata(&kept).unwrap().modified().unwrap(), made);
     assert_eq!(state.project.read().unwrap().revision, revision, "looking is not an edit");
 
-    // Not every entry has them: an overlay has neither.
     let (status, _) = get_body(&addr, "/api/bin/tag/peaks.json");
     assert!(status.starts_with("HTTP/1.1 404"), "{status}");
 }
 
-/// The viewer plays a media entry's own file: served whole, or in the ranges a `<video>`
-/// asks for to seek, and from the proxy when the entry has one. Nothing else is a file to
-/// serve, and looking is not an edit.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_media_entry_is_served_for_the_viewer_in_ranges() {
     let (state, addr, dir) = daemon().await;
@@ -404,35 +347,27 @@ async fn a_media_entry_is_served_for_the_viewer_in_ranges() {
     assert_eq!(headers.get("content-range").map(String::as_str), Some("bytes 2-5/10"));
     assert_eq!(state.project.read().unwrap().revision, revision, "looking is not an edit");
 
-    // A proxy stands in for the file here as it does in the preview compile.
     let (status, reply) = post(&addr, "/api/project/patch", &format!(r#"{{ "patch": [{{ "op": "add", "path": "/bin/take/source/proxy", "value": "take-proxy.wav" }}], "base_revision": {revision} }}"#));
     assert!(status.contains("200"), "{status}: {reply}");
     assert_eq!(get_body(&addr, "/api/bin/take/source").1, "proxy");
 
-    // Only media is served: an entry pointed at any other file gets nothing of it.
     std::fs::write(dir.path().join("secret.txt"), b"key").unwrap();
     let (status, reply) = post(&addr, "/api/project/patch", &format!(r#"{{ "patch": [{{ "op": "replace", "path": "/bin/take/source/proxy", "value": {:?} }}], "base_revision": {} }}"#, dir.path().join("secret.txt"), revision + 1));
     assert!(status.contains("200"), "{status}: {reply}");
     let (status, body) = get_body(&addr, "/api/bin/take/source");
     assert!(status.starts_with("HTTP/1.1 403") && !body.contains("key"), "{status}: {body}");
 
-    // A file that is not there says which, so the viewer can tell it from a daemon older
-    // than the editor, whose 404 for this path is a bare "not found".
     let (status, reply) = post(&addr, "/api/project/patch", &format!(r#"{{ "patch": [{{ "op": "replace", "path": "/bin/take/source/proxy", "value": "gone.wav" }}], "base_revision": {} }}"#, revision + 2));
     assert!(status.contains("200"), "{status}: {reply}");
     let (status, body) = get_body(&addr, "/api/bin/take/source");
     assert!(status.starts_with("HTTP/1.1 404") && body.contains("gone.wav is not on disk"), "{status}: {body}");
 
-    // An overlay has no file of its own to play, and an entry that is not there has nothing.
     for id in ["tag", "nope"] {
         let (status, _) = get_body(&addr, &format!("/api/bin/{id}/source"));
         assert!(status.starts_with("HTTP/1.1 404"), "{id}: {status}");
     }
 }
 
-/// The queue's routes: a listing a fresh window can rebuild from, and a cancel that tells
-/// an unknown job from one that can no longer be stopped. A bad preset is refused when
-/// the render is asked for, not discovered as a failed job.
 #[tokio::test(flavor = "multi_thread")]
 async fn jobs_are_listed_and_cancels_are_checked() {
     let (_state, addr, _dir) = daemon().await;
@@ -447,8 +382,6 @@ async fn jobs_are_listed_and_cancels_are_checked() {
     assert!(status.contains("400") && body.contains("unknown preset"), "{status} {body}");
 }
 
-/// What a render would overwrite is said before it is asked for: the file on disk, and a
-/// render still to finish that writes the same path.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_render_target_says_what_it_would_overwrite() {
     let (_state, addr, dir) = daemon().await;
@@ -467,9 +400,6 @@ async fn a_render_target_says_what_it_would_overwrite() {
     assert!(status.contains("400"), "{status}");
 }
 
-/// `_vendor/<file>` is served from the first folder that has that file: the overlay's own
-/// `_vendor/`, the one beside it, the library's. A project's shared files beside its
-/// overlays add to kuma's runtime rather than hiding it, as the bake stages them.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_vendor_file_is_served_from_the_first_folder_that_has_it() {
     let (state, addr, _dir) = daemon().await;
@@ -490,10 +420,6 @@ async fn a_vendor_file_is_served_from_the_first_folder_that_has_it() {
     assert!(status.contains("404"), "{status}");
 }
 
-/// A font is added by path, is copied into the project's `fonts/` (or,
-/// shared, the library's) and is then what a `font` var draws with: the preview document
-/// carries its `@font-face` and serves the file from the path the rule names, the one a
-/// bake stages it at.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_font_is_added_and_an_overlay_draws_with_it() {
     let (state, addr, dir) = daemon().await;
@@ -507,10 +433,8 @@ async fn a_font_is_added_and_an_overlay_draws_with_it() {
     assert_eq!(added["family"], "Anton");
     let file = state.config.project_root().join("fonts/Anton/Anton-Regular.ttf");
     assert!(file.is_file(), "{added}");
-    // The same bytes again are the same file, not a second copy.
     let (_, again) = add(&anton, false);
     assert_eq!(again["path"], added["path"]);
-    // Relative to the project, as media is; refused when it is not a font, or not there.
     let (_, relative) = add(std::path::Path::new("fonts/Anton/Anton-Regular.ttf"), false);
     assert_eq!(relative["path"], added["path"], "{relative}");
     std::fs::write(dir.path().join("notes.ttf"), b"not a font").unwrap();
@@ -521,7 +445,6 @@ async fn a_font_is_added_and_an_overlay_draws_with_it() {
     assert!(status.contains("400") && refused["error"].as_str().unwrap_or_default().contains("does not decode"), "{status}: {refused}");
     let (status, _) = add(&dir.path().join("nope.ttf"), false);
     assert!(status.contains("400"), "{status}");
-    // Shared goes to the user library; the project's copy still wins.
     let (_, shared) = add(&anton, true);
     assert!(dir.path().join("library/fonts/Anton/Anton-Regular.ttf").is_file(), "{shared}");
     let (_, body) = get_body(&addr, "/api/fonts");
@@ -529,7 +452,6 @@ async fn a_font_is_added_and_an_overlay_draws_with_it() {
     assert_eq!(list[0]["name"], "Anton");
     assert_eq!(list[0]["origin"], "project", "{list}");
 
-    // An overlay with a font var, imported; its preview names and serves the face.
     let typed = state.config.project_root().join("overlays/typed");
     std::fs::create_dir_all(&typed).unwrap();
     std::fs::write(typed.join("overlay.json"), r#"{ "name": "Typed", "vars": { "font": { "type": "font", "default": "Anton" } } }"#).unwrap();
@@ -545,11 +467,9 @@ async fn a_font_is_added_and_an_overlay_draws_with_it() {
     let (status, _) = get(&addr, "/fonts/anton/7.ttf");
     assert!(status.contains("404"), "{status}");
 
-    // The editor's own page gets every family, from the same route, for the picker.
     let (_, css) = get_body(&addr, "/api/fonts.css");
     assert!(css.contains("url(\"/fonts/anton/0.ttf\")"), "{css}");
 
-    // A web font goes in as the font it wraps, which a font folder reads.
     let web = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../kuma-overlay/tests/fixtures/fonts").canonicalize().unwrap();
     let (status, woff2) = add(&web.join("BebasNeue-Regular.woff2"), false);
     assert!(status.contains("200"), "{status}: {woff2}");
@@ -561,15 +481,11 @@ async fn a_font_is_added_and_an_overlay_draws_with_it() {
     assert!(status.contains("200") && woff["family"] == "Bebas Neue", "{status}: {woff}");
     let (_, body) = get_body(&addr, "/api/fonts");
     assert!(body.contains("\"Bebas Neue\""), "{body}");
-    // A font named as a web font that is not one is kept as what it is.
     std::fs::copy(&anton, dir.path().join("Anton.woff2")).unwrap();
     let (_, misnamed) = add(&dir.path().join("Anton.woff2"), false);
     assert!(misnamed["path"].as_str().unwrap().ends_with("fonts/Anton/Anton.ttf"), "{misnamed}");
 }
 
-/// A patch a script wrote is applied from its file, exactly, as one revision-checked edit;
-/// a file outside the project, one that is not a patch, and a request that names both a
-/// patch and a file are refused before anything is applied.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_patch_is_applied_from_a_file_in_the_project() {
     let (state, addr, _dir) = daemon().await;
@@ -604,12 +520,9 @@ async fn a_patch_is_applied_from_a_file_in_the_project() {
     assert_eq!(state.project.read().unwrap().revision, rev + 1, "nothing refused was applied");
 }
 
-/// A script's own document comes back in the form the daemon stores one, as the text of
-/// the file: the same bytes an edit writes, so the two can be diffed. Nothing is edited.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_document_is_canonicalised_as_the_daemon_stores_it() {
     let (state, addr, _dir) = daemon().await;
-    // The project as a script would write it: an old version, and a default spelled out.
     let script = PROJECT.replace(r#""version": 7"#, r#""version": 1"#).replace(r#""label": """#, r#""label": "", "group": """#);
     let rev = state.project.read().unwrap().revision;
     let (status, _, body) = request(&addr, "POST", "/api/project/canonical", &script);
@@ -617,7 +530,6 @@ async fn a_document_is_canonicalised_as_the_daemon_stores_it() {
     assert_eq!(body, kuma_core::canonical(&script).unwrap());
     assert!(!body.contains("\"group\""), "an empty group is not stored: {body}");
 
-    // An edit writes the file in exactly that form.
     let (status, _) = post(&addr, "/api/project/patch", &format!(r#"{{ "patch": [{{ "op": "replace", "path": "/name", "value": "t" }}], "base_revision": {rev} }}"#));
     assert!(status.contains("200"), "{status}");
     let stored = std::fs::read_to_string(&state.config.project_file).unwrap();
@@ -628,9 +540,6 @@ async fn a_document_is_canonicalised_as_the_daemon_stores_it() {
     assert!(status.contains("400") && answer["error"].is_string(), "{status} {answer}");
 }
 
-/// `validate_project` says what an entry will not be drawn in, pointing at the var: a font
-/// that is not installed, and text its fonts cannot set on a page in another language.
-/// `check_overlay` only ever saw a folder's defaults, and a render fell back quietly.
 #[tokio::test(flavor = "multi_thread")]
 async fn validation_names_text_the_fonts_will_not_draw() {
     let (state, addr, _dir) = daemon().await;
@@ -656,9 +565,6 @@ async fn validation_names_text_the_fonts_will_not_draw() {
     assert!(issues.as_array().unwrap().iter().all(|i| i["severity"] == "warning" && !i["path"].as_str().unwrap().starts_with("/bin/fine")), "{issues}");
 }
 
-/// Two entries of one folder in two languages: each previews with its own `<html lang>`,
-/// and validation reads the language the entry sets rather than the one the page is
-/// written with, so only the entry left in English is told its kana want `ja`.
 #[tokio::test(flavor = "multi_thread")]
 async fn an_entry_sets_its_page_language_with_a_lang_var() {
     let (state, addr, _dir) = daemon().await;
@@ -699,9 +605,6 @@ async fn the_cache_is_measured_and_pruned_over_http() {
     assert_eq!(state.jobs.get(id).unwrap().result["freed"]["bakes"]["entries"], 1);
 }
 
-/// A sample as a job: what an agent asks for when the bakes it needs may outlast its
-/// tool call. It answers with a job at once; the job ends with the frames `/api/sample`
-/// would have returned, or with the reason it could not, word for word.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_sample_job_ends_with_the_frames_or_the_reason() {
     let (_state, addr, _dir) = daemon().await;
@@ -734,17 +637,12 @@ async fn a_sample_job_ends_with_the_frames_or_the_reason() {
     assert_eq!(samples.len(), 1);
     assert!(std::path::Path::new(samples[0]["path"].as_str().unwrap()).is_file(), "{job}");
 
-    // A range with no count is several frames across it, not one frame of its start.
     let job = finished(r#"{"t0": 0.2, "t1": 1.8, "overlays": false}"#);
     let times: Vec<f64> = job["result"]["samples"].as_array().unwrap().iter().map(|s| s["t"].as_f64().unwrap()).collect();
     assert_eq!(times.len(), kuma_daemon::jobs::RANGE_COUNT, "{job}");
     assert_eq!((times[0], times[times.len() - 1]), (0.2, 1.8));
 }
 
-/// A library is the project's: naming it is an edit of the document, which an undo takes
-/// back like any other, and nothing is copied or written anywhere else — so no other project
-/// sees it. While named, its blueprints are listed under it and its `_vendor/` serves beside
-/// the user library's; taking it off leaves its folder alone.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_library_is_the_projects_and_an_edit() {
     let (state, addr, dir) = daemon().await;
@@ -768,7 +666,6 @@ async fn a_library_is_the_projects_and_an_edit() {
     let (status, _) = post("/api/libraries", serde_json::json!({ "path": dir.path().join("not-one") }));
     assert!(status.contains("400"), "a folder with no library in it is refused: {status}");
 
-    // Its `blueprints/` folder names it too, and the project names it from its own folder.
     let (status, out) = post("/api/libraries", serde_json::json!({ "path": house.join("blueprints"), "origin": "ui: add library" }));
     assert!(status.contains("200"), "{status} {out}");
     assert_eq!((&out["library"]["name"], &out["library"]["source"]), (&serde_json::json!("house"), &serde_json::json!("project")));
@@ -785,7 +682,6 @@ async fn a_library_is_the_projects_and_an_edit() {
     assert!(again["revision"].is_null(), "named once: {again}");
     assert_eq!(user_library(), before, "nothing written outside the project");
 
-    // An undo is the document without it, and the libraries follow.
     assert!(post("/api/project/undo", serde_json::json!({})).0.contains("200"));
     assert!(state.project.read().unwrap().libraries.is_empty());
     assert!(!tagged(&listed()));
@@ -800,9 +696,6 @@ async fn a_library_is_the_projects_and_an_edit() {
     assert!(status.contains("400"), "the user library is not the project's to remove: {status}");
 }
 
-/// What an agent told "use this library" reads: what the library holds, the design systems
-/// it offers, and its presets marked as its own; and applying a design system copies it into
-/// the project, refusing to replace one unasked.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_library_says_what_it_holds() {
     let (_state, addr, dir) = daemon().await;

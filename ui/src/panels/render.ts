@@ -1,11 +1,4 @@
-// The render dialog, Kdenlive's two tabs: what to render, and the job queue. Renders are
-// daemon jobs run one at a time; this asks for them. The queue lists every job the daemon
-// runs, whoever asked (the editor, an agent, the CLI), and cancels those that can stop. The
-// master is preselected, and the sequence picked is always sent. An Advanced section,
-// folded by default, changes this render's frames at once and its preset's quality and
-// speed; left empty, each is the preset's (or the machine's) own. "For YouTube" exports
-// the sequence's subtitles as an SRT file and copies its chapters as description
-// timestamps; the daemon computes both.
+// The render dialog, Kdenlive's two tabs: what to render, and the job queue.
 
 import { api, type RenderOptions, type RenderTarget } from "../api";
 import { desktop } from "../desktop";
@@ -23,14 +16,12 @@ export interface RenderParams { sequence?: string; preset?: string; output?: str
 /** The open dialog's tab switch: asking again switches rather than stacking a second. */
 let showing: ((tab: Tab) => void) | null = null;
 let lastPreset = "";
-/** What a render starts from — the dialog's choice, the queue panel's "render master": the
- *  preset last rendered with this session, else the first this machine can run. */
+/** What a render starts from — the dialog's choice, the queue panel's "render master". */
 export function defaultPreset<P extends { id: string; unavailable?: unknown }>(ps: P[]): P | undefined {
   const usable = ps.filter((p) => !p.unavailable);
   return usable.find((p) => p.id === lastPreset) ?? usable[0];
 }
-/** The Advanced section as last left: open or folded, and the values last rendered with.
- *  Quality and speed are `lastPreset`'s, and only come back with it. */
+/** The Advanced section as last left: open or folded, and the values last rendered with. */
 let advanced = { open: false, threads: "", quality: "", speed: "" };
 
 const fail = (e: unknown) => toast((e as Error).message, "err");
@@ -66,8 +57,7 @@ export function openRenderDialog(tab: Tab = "render"): void {
   const field = (label: string, input: HTMLElement) => row("field", el("label", "", label), input);
   const qualityField = field("Quality", row("row", quality, el("span", "muted tiny", "CRF · lower is better and larger")));
   const speedField = field("Speed", row("row", speed, el("span", "muted tiny", "faster is larger")));
-  // Fit the fields to the preset picked: its range and its own values, or nothing to
-  // change. Quality and speed are the codec's, so each preset starts from its own.
+  // Fit the fields to the preset picked: its range and its own values, or nothing to change.
   const fit = () => {
     const p = presets.get(preset.value);
     const q = p?.quality, sp = p?.speed;
@@ -115,8 +105,7 @@ export function openRenderDialog(tab: Tab = "render"): void {
     row("render-advanced-body", field("Threads", threads), qualityField, speedField, fixed),
   );
 
-  // The daemon says where a render would write and what it would replace; the default
-  // name is its rule, so the placeholder is its answer. Stale answers are dropped.
+  // The daemon says where a render would write and what it would replace.
   let target: RenderTarget | null = null;
   let asked = 0;
   const check = async () => {
@@ -162,8 +151,8 @@ export function openRenderDialog(tab: Tab = "render"): void {
       show("queue");
     } catch (e) { fail(e); }
   }, "", "primary");
-  // ---- published beside the video: captions to upload and chapters to paste, of the
-  // sequence picked. The daemon works both out; this asks, and shows what it said.
+  // ---- published beside the video: captions to upload and chapters to paste, of the sequence
+  // picked.
   const exported = el("p", "muted tiny render-export-note");
   const exportWarnings = el("ul", "render-export-warnings");
   const chaptersText = el("textarea", "render-chapters mono");
@@ -195,8 +184,7 @@ export function openRenderDialog(tab: Tab = "render"): void {
       chaptersText.value = text;
       chaptersText.hidden = !text;
       chaptersText.rows = Math.min(8, Math.max(2, r.chapters.length));
-      // The clipboard can be refused (an insecure origin, no focus): the text is shown
-      // selected either way, so a copy by hand is one keystroke.
+      // The clipboard can be refused (an insecure origin, no focus).
       const copied = !!text && await navigator.clipboard?.writeText(text).then(() => true, () => false);
       if (text) chaptersText.select();
       said(!text ? "" : copied ? `${plural(r.chapters.length, "chapter")} copied, for the video's description` : `${plural(r.chapters.length, "chapter")}: copy them from here`, r.warnings);
@@ -213,8 +201,8 @@ export function openRenderDialog(tab: Tab = "render"): void {
     row("modal-actions", button("Close", close), start),
   );
 
-  // ---- the queue: every job, newest first. Rows are updated in place and only
-  // re-placed when the set of jobs changes, so a Cancel click is never lost to a redraw.
+  // ---- the queue: every job, newest first. Rows are updated in place and only re-placed when the
+  // set of jobs changes, so a Cancel click is never lost to a redraw.
   const list = el("div", "job-list");
   const empty = el("p", "muted", "No jobs yet.");
   const clear = button("Clear finished", () => void api.clearJobs().catch(fail), "Remove done, failed and cancelled jobs", "push-left");
@@ -306,11 +294,8 @@ export function cancelButton(id: number, label: string, cls = ""): HTMLButtonEle
   return b;
 }
 
-/**
- * Jobs in `list`, newest first, one row each kept by id: updated in place, and re-placed only
- * when the set of jobs changes, so a click on a row's Cancel is never lost to a redraw. The
- * dialog's queue and the queue panel draw rows of their own through it. Returns the jobs.
- */
+/** Jobs in `list`, newest first, one row each kept by id: updated in place, and re-placed only
+ *  when the set of jobs changes, so a click on a row's Cancel is never lost to a redraw. */
 export function jobList(list: HTMLElement, make: (id: number) => JobRow, empty: HTMLElement): (jobs: Record<number, Job>) => Job[] {
   const rows = new Map<number, JobRow & { shown?: Job }>();
   let order = "";

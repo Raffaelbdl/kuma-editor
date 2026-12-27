@@ -1,7 +1,4 @@
-//! `kuma compile` prints the graph a render would use, overlays included: every bake the
-//! cache already holds, and — asked to bake — the rest. It used to leave every overlay out,
-//! which is the one thing someone debugging a composite needs to see. A stand-in renderer
-//! does the baking, so this needs no hyperframes and no browser.
+//! `kuma compile` prints the graph a render would use, overlays included.
 
 use kuma_daemon::jobs::{self, OverlayScope};
 use kuma_daemon::{AppState, Config, Libraries};
@@ -28,7 +25,6 @@ fn a_compile_includes_the_overlays_already_baked() {
     std::fs::create_dir_all(&probe).unwrap();
     std::fs::write(probe.join("overlay.json"), r#"{ "name": "Probe" }"#).unwrap();
     std::fs::write(probe.join("index.html"), "<html><body data-composition-id=\"root\"></body></html>").unwrap();
-    // `render <src> --format png-sequence -o <dir> …`: six empty frames in `$6`.
     let fake = dir.path().join("hyperframes");
     std::fs::write(&fake, "#!/bin/sh\nmkdir -p \"$6\"\nfor i in 1 2 3 4 5 6; do : > \"$6/f$i.png\"; done\n").unwrap();
     std::fs::set_permissions(&fake, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();

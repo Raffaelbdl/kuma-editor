@@ -1,8 +1,4 @@
 // The editor's actions, in one place — Kdenlive's action collection.
-//
-// A panel registers what it can do when it mounts; the toolbar, the keyboard and the
-// desktop application menu each reach those by id. So an action is written once, and
-// nothing has to hold a reference to the panel that performs it.
 
 import { toast } from "./store";
 
@@ -33,19 +29,10 @@ export function list(): Command[] {
   return [...registry.values()];
 }
 
-/** Where a command this page does not have goes instead: a panel in a window of its own
- *  hands the transport's and the preview's to the editor window (`viewsync.ts`). */
-let forward: ((id: string, arg?: unknown) => boolean) | null = null;
-export function forwardUnknown(fn: typeof forward): void {
-  forward = fn;
-}
-
-/** Run a command. Unknown ids and failures toast: a silent one here is invisible, which
- *  is how "+ new sequence…" came to do nothing at all. */
+/** Run a command. */
 export function run(id: string, arg?: unknown): void {
   const c = registry.get(id);
   if (!c) {
-    if (forward?.(id, arg)) return;
     console.error(`no such command: ${id}`);
     toast(`Nothing is registered for "${id}"`, "err");
     return;
@@ -84,16 +71,13 @@ export const Cmd = {
   seekEdge: "timeline.seek-edge",
   deleteClip: "timeline.delete-clip",
   addMarker: "markers.add",
-  autoKey: "timeline.auto-key",
   shortcuts: "help.shortcuts",
-  theme: "view.theme",
   group: "timeline.group",
   ungroup: "timeline.ungroup",
   copyClip: "timeline.copy-clip",
   cutClip: "timeline.cut-clip",
   pasteClip: "timeline.paste-clip",
   pasteEffects: "timeline.paste-effects",
-  matchSelected: "grade.match-selected",
   addTrack: "timeline.add-track",
   previewScale: "preview.scale",
   overlayTogglePlay: "overlay.toggle-play",
@@ -101,9 +85,6 @@ export const Cmd = {
   viewerTogglePlay: "viewer.toggle-play",
   viewerStep: "viewer.step",
   palette: "view.palette",
-  modeDen: "view.den",
-  modePower: "view.power",
-  toggleMode: "view.toggle-mode",
   resetDock: "view.reset-dock",
   movablePanels: "view.movable-panels",
 } as const;

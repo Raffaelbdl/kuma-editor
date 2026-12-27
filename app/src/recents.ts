@@ -1,8 +1,5 @@
-// The recent-projects list behind the launcher.
-//
-// It is the shell's own state, not the project's: it lives in Electron's userData and
-// never touches a `.kuma.json`. Entries carry a cached summary so the launcher can draw
-// the list without starting a daemon for every project on it.
+// The recent-projects list behind the launcher. It is the shell's own state, not the project's: it
+// lives in Electron's userData and never touches a `.kuma.json`.
 
 import fs from "node:fs";
 import path from "node:path";
@@ -84,8 +81,7 @@ export function nameOf(file: string): string {
 /** What a project row shows about a file: its name, size and rate, or that it is gone. */
 export type About = Pick<Recent, "name" | "width" | "height" | "fps"> & { missing: boolean };
 
-/** Each file's `About`, by its mtime and size: the launcher asks every few seconds for every
- *  running project, and a project file can be large and rarely changes. */
+/** Each file's `About`, by its mtime and size. */
 const described = new Map<string, { mtimeMs: number; size: number; about: About }>();
 
 /** Name, size and fps read straight off the file — a read-only peek, so no daemon is needed. */

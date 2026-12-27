@@ -1,9 +1,4 @@
-// Copy the launcher's static files next to its compiled JS, so `dist/launcher` is the
-// one directory the `kuma-app://` handler serves.
-//
-// The launcher wears the editor's clothes, taken from the editor rather than kept in step
-// by hand: its palette (`themes.css`), its three faces (`fonts.css` and the files it
-// names), its top bar and status line (`chrome.css`) and the bear, all from `ui/src`.
+// Copy the launcher's static files next to its compiled JS.
 import { cpSync, mkdirSync, readdirSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";

@@ -1,15 +1,4 @@
 // The dock: power mode's layout, as a tree.
-//
-// A **split** lays its children out in a row or a column; a **group** is a stack of panels
-// shown one at a time, as tabs; the **viewer** — the frame and its transport — is the one
-// leaf that is not a panel and cannot be closed. Dragging a tab onto a group's middle adds
-// it to that group; onto one of its edges, or the viewer's, or the dock's own, splits the
-// space there. Pure data and pure operations: `panelhost.ts` draws it and remembers it.
-//
-// Sizes are pixels along the parent's axis. In the split that holds the viewer, the child
-// with the viewer is the **fill** and takes what the others leave — that is how a side panel
-// keeps its width when the window grows, as an editor's sidebar does. In a split without
-// it, the children share the space in proportion to their sizes, so none is squeezed out.
 
 type Dir = "row" | "col";
 type Zone = "center" | "left" | "right" | "top" | "bottom";
@@ -25,8 +14,8 @@ export type Target = { node: string; zone: Zone } | { root: Exclude<Zone, "cente
 /** The panels that live in each place, as their specs say (`PanelSpec.dock`). */
 export type Homes = Record<"side" | "right" | "bottom", string[]>;
 
-/** Power's layout as it was when the dock had fixed slots: the side panels as one group of
- *  tabs, the frame, the right's panels, and the bottom's across the bottom. */
+/** The layout the dock starts from: the side panels as one group of tabs, the frame, the
+ *  right's panels. */
 export function defaultTree(homes: Homes): Node {
   const group = (id: string, tabs: string[], size: number): Group => ({ id, kind: "group", tabs, active: tabs[0] ?? "", size });
   return normalize({
@@ -55,15 +44,13 @@ const parentOf = (root: Node, id: string): Split | undefined =>
 
 export const hasViewer = (n: Node): boolean => [...walk(n)].some((x) => x.kind === "viewer");
 
-/** Which child of a split takes the space the others leave: the one with the viewer in it.
- *  None, in a split without it: there they share. */
+/** Which child of a split takes the space the others leave: the one with the viewer in it. */
 export const fillOf = (s: Split): Node | undefined => s.children.find(hasViewer);
 
 /** Every panel the tree shows. */
 export const panelsIn = (root: Node): string[] => [...walk(root)].flatMap((n) => (n.kind === "group" ? n.tabs : []));
 
-/** Take `panel` out wherever it is. A group left empty goes, and so does a split left with
- *  one child, which takes its place and its size. */
+/** Take `panel` out wherever it is. */
 export function remove(root: Node, panel: string): Node {
   const g = groupOf(root, panel);
   if (!g) return root;
@@ -81,11 +68,7 @@ function normalize(n: Node): Node {
   return n;
 }
 
-/**
- * Put `panel` at `target`, taken from wherever it was first. `measured` is the size in
- * pixels of what is being split, so the new group can take half of it; `want` is the
- * panel's own preferred size along that axis.
- */
+/** Put `panel` at `target`, taken from wherever it was first. */
 export function insert(root: Node, panel: string, target: Target, measured: { w: number; h: number }, want?: { w: number; h: number }): Node {
   root = remove(root, panel);
   if ("node" in target && target.zone === "center") {
@@ -116,8 +99,8 @@ export function insert(root: Node, panel: string, target: Target, measured: { w:
   return normalize(root);
 }
 
-/** A tree read back from storage, made safe: every panel at most once, unknown ones gone,
- *  the viewer there exactly once. Anything wrong with it and it is `fallback`. */
+/** A tree read back from storage, made safe: every panel at most once, unknown ones gone, the
+ *  viewer there exactly once. */
 export function sanitize(t: unknown, known: Set<string>, fallback: Node): Node {
   try {
     const seen = new Set<string>();

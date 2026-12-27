@@ -1,7 +1,5 @@
-// `_vendor/kuma-canvas.js` is shared by every project that draws, so what its helpers
-// return is part of every finished video: a value that changes re-draws overlays nobody
-// edited. These pin the values, and check that the mixed helpers do what the first ones
-// did not. Pure JavaScript: no browser, no daemon.
+// `_vendor/kuma-canvas.js` is shared by every project that draws, so what its helpers return is
+// part of every finished video.
 
 import { strict as assert } from "node:assert";
 import { describe, it } from "node:test";
@@ -11,13 +9,11 @@ import vm from "node:vm";
 
 import { REPO } from "./harness.mjs";
 
-/** Canvases that record nothing but can be told apart. */
 const document = { createElement: () => ({ getContext: () => ({}) }) };
 const window = {};
 vm.runInNewContext(fs.readFileSync(path.join(REPO, "library/blueprints/_vendor/kuma-canvas.js"), "utf8"), { window, document, Math });
 const K = window.kumaCanvas;
 
-/** A drawn overlay on a canvas that draws nothing: `at(t)` runs one frame and returns its `g`. */
 function overlay() {
   let draw;
   const tpl = { width: 64, height: 36, vars: {}, onFrame: (fn) => (draw = fn) };
@@ -28,7 +24,6 @@ function overlay() {
 }
 const frame = (t) => overlay().at(t);
 
-/** 400 stars placed at (f(`sx${i}`), f(`sy${i}`)): how many cells of a 10×10 grid hold one. */
 const cellsFilled = (f) => new Set(Array.from({ length: 400 }, (_, i) => Math.floor(f(`sx${i}`) * 10) * 10 + Math.floor(f(`sy${i}`) * 10))).size;
 
 describe("kuma-canvas random values", () => {
@@ -46,7 +41,6 @@ describe("kuma-canvas random values", () => {
   });
 
   it("gives alike keys unrelated values, where hash lays a star field in lines", () => {
-    // Measured: hash fills 32 of the 100 cells, rand all of them.
     assert.ok(cellsFilled(K.hash) < 50, "hash no longer shows the defect this test is about");
     assert.ok(cellsFilled(K.rand) > 90, `rand filled ${cellsFilled(K.rand)} cells`);
     const g = frame(0.5);
@@ -54,7 +48,6 @@ describe("kuma-canvas random values", () => {
   });
 
   it("holds jitter for one drawing and changes it with the next", () => {
-    // 12 drawings a second: 0.50 and 0.52 are one drawing, 0.60 the next.
     assert.equal(frame(0.5).jitter("a"), frame(0.52).jitter("a"));
     assert.notEqual(frame(0.5).jitter("a"), frame(0.6).jitter("a"));
   });

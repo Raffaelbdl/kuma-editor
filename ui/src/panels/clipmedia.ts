@@ -1,11 +1,5 @@
-// What a media clip shows of itself on the timeline: frames along the top, its waveform
-// along the bottom — Kdenlive's picture of a clip, without Kdenlive's split into a video
-// and an audio track. A clip here is one placement of a file with its sound, which is what
-// makes it one thing for an agent to move; the timeline only *draws* it in two bands.
-//
-// Both pictures are the daemon's (`/api/bin/{id}/strip.json` and `peaks.json`), made on
-// first asking and cached in `.kuma/`. Here each is fetched once a session per entry and
-// file, and a clip drawn before its data has arrived is filled in when it does.
+// What a media clip shows of itself on the timeline: frames along the top, its waveform along the
+// bottom.
 
 import { api } from "../api";
 import { el } from "../dom";
@@ -22,8 +16,7 @@ const waves = new Map<string, Loaded<Peaks>>();
 function load<T>(cache: Map<string, Loaded<T>>, key: string, get: () => Promise<T>): Loaded<T> {
   const hit = cache.get(key);
   if (hit) return hit;
-  // A failure (no ffmpeg, a missing file) draws nothing rather than toasting once per
-  // clip: the bin and validation already say what is wrong with the entry.
+  // A failure (no ffmpeg, a missing file) draws nothing rather than toasting once per clip.
   const entry: Loaded<T> = { wait: get().catch(() => null).then((v) => (entry.value = v)) };
   cache.set(key, entry);
   return entry;
@@ -41,11 +34,7 @@ type Span = Pick<Clip, "in" | "speed">;
 /** Source seconds at `x` pixels into the clip. */
 const sourceAt = (c: Span, zoom: number, x: number) => (c.in ?? 0) + (x / zoom) * Math.abs(c.speed || 1);
 
-/**
- * Frames across `band`, `width`×`height` pixels of clip: one per slot, each the frame at
- * that moment of the source. Zoomed in far, slots are spaced out rather than multiplied —
- * a few hundred divs per clip is the ceiling, and a gap shows the clip's colour.
- */
+/** Frames across `band`, `width`×`height` pixels of clip. */
 export function drawStrip(band: HTMLElement, bin: string, path: string, c: Span, zoom: number, width: number, height: number) {
   whenLoaded(loadStrip(bin, path), band, (s) => {
     const tile = (s.width * height) / s.height;
@@ -65,8 +54,7 @@ export function drawStrip(band: HTMLElement, bin: string, path: string, c: Span,
 
 const loadStrip = (bin: string, path: string) => load(strips, `${bin}\n${path}`, () => api.strip(bin).then((r) => r.strip));
 
-/** The filmstrip image of `bin` made from `path`; it exists once its index (`strip.json`) has
- *  been asked for. */
+/** The filmstrip image of `bin` made from `path`. */
 export const stripUrl = (bin: string, path: string) => `/api/bin/${encodeURIComponent(bin)}/strip.jpg?v=${encodeURIComponent(path)}`;
 
 /** Whether `bin`'s filmstrip could be made, waiting for it the first time. */

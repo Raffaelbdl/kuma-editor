@@ -1,17 +1,4 @@
 // kuma-preview: pull frames from MLT timelines, stream JPEGs, play audio.
-//
-// The picture and the sound are two graphs, compiled from one document by
-// `kuma_mlt::Streams`, each pulled by its own thread, so an edit to one reloads only that
-// one and a slow picture never starves the sound. The sound is the clock: its thread keeps
-// the SDL ring a few frames full, and the picture's thread shows whatever frame the samples
-// actually played have reached, dropping frames when it falls behind. Commands arrive on
-// stdin (reader thread) and are applied on the main thread. Without an audio device SDL's
-// dummy driver paces the callback instead, so there is always a clock.
-//
-// Opening a graph is the slow part of an edit (every producer opens its file: seconds on a
-// long timeline), so it happens on a thread of its own and the main thread only swaps the
-// opened graph in. A play or a seek sent just after an edit is answered at once, on the
-// graph already held, instead of waiting behind the load.
 
 #include <Mlt.h>
 #include <SDL.h>
@@ -42,8 +29,8 @@ public:
     static constexpr int rate = 48000;
     static constexpr int channels = 2;
 
-    // Opens the default device; without one (CI) SDL's dummy driver still paces
-    // callbacks in real time, so playback is always audio-paced.
+    // Opens the default device; without one (CI) SDL's dummy driver still paces callbacks in real
+    // time.
     bool open() {
         if (SDL_InitSubSystem(SDL_INIT_AUDIO) != 0 || !open_device()) {
             SDL_QuitSubSystem(SDL_INIT_AUDIO);
@@ -77,9 +64,7 @@ public:
     // Samples (per channel) handed to the device since the last reset: the clock.
     long long consumed() const { return consumed_; }
 
-    // Queue `samples` (per channel) of the float mix as the device's 16 bits. Dropped unless
-    // `gen` is the one the ring was last reset for, so sound pulled for a playback that has
-    // since stopped never reaches the next one.
+    // Queue `samples` (per channel) of the float mix as the device's 16 bits.
     void push(const float *data, int samples, unsigned gen) {
         std::lock_guard<std::mutex> l(m_);
         if (gen != gen_) return;
@@ -155,15 +140,13 @@ struct Graph {
     }
 };
 
-// A graph and the lock its thread holds while pulling from it, so a load can swap it
-// between two frames without stopping playback.
+// A graph and the lock its thread holds while pulling from it.
 struct Slot {
     explicit Slot(const char *name) : name(name) {}
     const char *name;
     std::mutex m;
     std::unique_ptr<Graph> g;
-    // Loads asked for and loads answered, counted on the main thread: while they differ a
-    // newer graph is on its way.
+    // Loads asked for and loads answered, counted on the main thread.
     unsigned requested = 0, answered = 0;
 };
 
@@ -202,9 +185,8 @@ public:
 
     void run() {
         Mlt::Factory::init();
-        // MLT's Qt module makes its QApplication the first time a Qt service is created,
-        // on whatever thread that is. Qt wants it on the main thread, and graphs open on the
-        // loader's, so make one here first.
+        // MLT's Qt module makes its QApplication the first time a Qt service is created, on
+        // whatever thread that is.
         {
             Mlt::Profile profile;
             Mlt::Transition qt(profile, "qtblend");
@@ -223,9 +205,7 @@ public:
             qcv_.wait(l, [this] { return !queue_.empty(); });
             Command c = std::move(queue_.front());
             queue_.pop_front();
-            // A seek another one has already overtaken is not worth a frame: scrubbing
-            // asks faster than a long-GOP source decodes, and showing every position the
-            // pointer passed is how the picture fell seconds behind it.
+            // A seek another one has already overtaken is not worth a frame.
             bool overtaken = c.op == "seek" && std::any_of(queue_.begin(), queue_.end(), [](const Command &o) { return o.op == "seek"; });
             l.unlock();
             apply(c, overtaken);
@@ -264,15 +244,13 @@ private:
         } else if (c.op == "seek") {
             want_play_ = false;
             pause();
-            // Before the first graph arrives there is nothing to clamp to: keep the position
-            // asked for, and the load clamps and shows it.
+            // Before the first graph arrives there is nothing to clamp to.
             int f = std::max(0, std::atoi(c.arg.c_str()));
             pos_ = length_ > 0 ? std::min(length_ - 1, f) : f;
             if (!overtaken) show(pos_);
         } else if (c.op == "play") {
             if (length_ == 0) {
-                // The first timeline is still opening: start when it is in, and say so now
-                // rather than leaving the caller to guess why nothing moves.
+                // The first timeline is still opening: start when it is in.
                 if (loading()) { want_play_ = true; emit("ok waiting for the timeline to load"); }
                 else emit("refused no timeline loaded");
                 return;
@@ -306,9 +284,7 @@ private:
     // A load is still on its way for one of the graphs.
     bool loading() const { return video_.requested != video_.answered || sound_.requested != sound_.answered; }
 
-    // Replace one graph with the one the loader opened. Validated there, so a bad file
-    // leaves what is loaded, and playing, untouched; a good one is swapped in between two
-    // frames without pausing.
+    // Replace one graph with the one the loader opened.
     void loaded(Command &c) {
         Slot &slot = *c.slot;
         slot.answered = c.gen;
@@ -347,8 +323,8 @@ private:
         }
     }
 
-    // The loader thread: open graphs in the order asked, skipping one a newer load of the
-    // same graph has already replaced, and close the graphs swapped out.
+    // The loader thread: open graphs in the order asked, skipping one a newer load of the same
+    // graph has already replaced.
     void loader_loop() {
         for (;;) {
             Load job;
@@ -420,8 +396,8 @@ private:
         std::this_thread::sleep_for(std::chrono::microseconds((long long)(std::clamp(ms, 1.0, 50.0) * 1000)));
     }
 
-    // The sound thread: keep about three frames of sound queued, pulled from the audio
-    // graph, or silence when there is none so the clock still runs.
+    // The sound thread: keep about three frames of sound queued, pulled from the audio graph, or
+    // silence when there is none so the clock still runs.
     void sound_loop() {
         unsigned seen = 0;
         int apos = 0;
@@ -452,8 +428,7 @@ private:
         sound_.g->producer->seek(frame_index);
         std::unique_ptr<Mlt::Frame> frame(sound_.g->producer->get_frame());
         if (!frame || !frame->is_valid()) return false;
-        // Float (interleaved), as a render asks for: MLT hands the format asked for to the
-        // master's filters too, and 16 bits would clip a gain before the limiter after it.
+        // Float (interleaved), as a render asks for.
         mlt_audio_format afmt = mlt_audio_f32le;
         int freq = rate_, channels = audio_.channels;
         auto *pcm = static_cast<const float *>(frame->get_audio(afmt, freq, channels, samples));
@@ -462,8 +437,7 @@ private:
         return true;
     }
 
-    // The picture thread: show the frame the sound has reached. Ahead of it, wait until
-    // it is due; behind it, skip to it.
+    // The picture thread: show the frame the sound has reached.
     void picture_loop() {
         unsigned seen = 0;
         int vpos = 0, start = 0;
@@ -483,9 +457,9 @@ private:
     // Show one frame now, from the main thread.
     void show(int frame_index) { picture(frame_index, 0); }
 
-    // Whether a frame rendered for `epoch` may still be shown: always from the main
-    // thread (0), and from the picture thread only while that playback is the current one,
-    // so a frame finished after a pause or a seek never lands after the seek's.
+    // Whether a frame rendered for `epoch` may still be shown: always from the main thread (0), and
+    // from the picture thread only while that playback is the current one, so a frame finished
+    // after a pause or a seek never lands after the seek's.
     bool current(unsigned epoch) const { return epoch == 0 || (playing_ && epoch_ == epoch); }
 
     // Render one frame of the video graph and write it as a JPEG.

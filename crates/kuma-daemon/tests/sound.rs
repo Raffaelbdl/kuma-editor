@@ -1,5 +1,4 @@
-//! Lining a mic up with its camera, and bringing an entry to a loudness: jobs that measure,
-//! then make one edit. Need ffmpeg (and melt, for the loudness), and skip without them.
+//! Lining a mic up with its camera, and bringing an entry to a loudness.
 
 use std::sync::Arc;
 
@@ -17,9 +16,6 @@ const PROJECT: &str = r##"{
   }
 }"##;
 
-/// A scene 20 s long, something like speech (pink noise, its level rising and falling); the
-/// mic heard all of it, the camera 12 s of it from 3.3 s, quieter and with its own hiss;
-/// a second camera started 2 s before a second mic.
 fn fixture() -> (Arc<AppState>, tempfile::TempDir) {
     let dir = tempfile::tempdir().unwrap();
     let path = |n: &str| dir.path().join(n).to_string_lossy().into_owned();
@@ -62,7 +58,6 @@ fn place_cameras(state: &AppState) {
     state.apply_patch(&ops, None, "test", &[]).unwrap();
 }
 
-/// Whether the tools these tests need are here; says so when not.
 fn tools(melt: bool) -> bool {
     let here = kuma_overlay::media::ffprobe_available() && (!melt || kuma_mlt::melt::melt_available());
     if !here {
@@ -92,7 +87,6 @@ fn a_mic_is_lined_up_under_its_camera_muted_and_grouped() {
     let (state, _dir) = fixture();
     place_cameras(&state);
 
-    // Measuring changes nothing.
     let rev = state.project.read().unwrap().revision;
     let dry = run(&state, &[("cam", "mic"), ("cam2", "mic2")], true).unwrap();
     assert_eq!(state.project.read().unwrap().revision, rev, "{dry:#}");
@@ -107,16 +101,12 @@ fn a_mic_is_lined_up_under_its_camera_muted_and_grouped() {
     let mic_id = out["pairs"][0]["audio_clip"].as_str().unwrap();
     let (_, track, mic) = p.find_clip(mic_id).unwrap();
     assert_eq!((track.id.as_str(), mic.bin.as_str(), mic.group.as_str()), ("a1", "mic", "sync-cam"));
-    // The camera is at 1 s at its clip's start, so the mic is at 4.3 s, over the same stretch.
     assert!((mic.start - 2.0).abs() < 1e-9 && (mic.end - 12.0).abs() < 1e-9 && (mic.source_in - 4.3).abs() < 0.001, "{mic:?}");
     assert!(num(&out["pairs"][0]["error_ms"]).abs() <= 20.0, "under half a frame at 25 fps: {out:#}");
-    // The second mic started later, so its clip starts later, from its own beginning.
     let (_, _, mic2) = p.find_clip(out["pairs"][1]["audio_clip"].as_str().unwrap()).unwrap();
     assert!((mic2.start - 16.0).abs() < 1e-9 && mic2.source_in.abs() < 0.02 && (mic2.end - 24.0).abs() < 1e-9, "{mic2:?}");
-    // Two pairs on one track, side by side: the edit kept them apart.
     assert_eq!(track.clips.len(), 2, "{track:?}");
 
-    // Again: the mic is moved where it belongs, not placed a second time.
     let again = run(&state, &[("cam", "mic")], false).unwrap();
     assert_eq!(again["pairs"][0]["moved"], true, "{again:#}");
     assert_eq!(state.project.read().unwrap().all_clips().filter(|(_, _, c)| c.bin == "mic").count(), 1);
@@ -132,11 +122,9 @@ fn a_recording_of_something_else_is_refused() {
     let rev = state.project.read().unwrap().revision;
     let err = run(&state, &[("cam", "other")], false).unwrap_err().to_string();
     assert!(err.contains("no pair lined up") && err.contains("do not match"), "{err}");
-    // One that matches still lands beside one that does not, which says why it did not.
     let out = run(&state, &[("cam", "other"), ("cam2", "mic2")], false).unwrap();
     assert!(out["pairs"][0]["skipped"].is_string() && out["pairs"][1]["audio_clip"].is_string(), "{out:#}");
     assert_eq!(state.project.read().unwrap().revision, rev + 1);
-    // Refused before anything is decoded.
     assert!(run(&state, &[("nope", "mic")], false).unwrap_err().to_string().contains("no clip `nope`"));
     assert!(run(&state, &[("cam", "cam")], false).unwrap_err().to_string().contains("already plays"));
 }
@@ -154,8 +142,6 @@ fn an_entry_is_brought_to_a_loudness_through_its_own_chain() {
         state.apply_patch(&ops, None, "test", &[]).unwrap();
     };
 
-    // The voice-over macros: a high-pass, the gain, a limiter. Linear up to the limiter, so
-    // the second pass confirms the first.
     set_chain(serde_json::json!([{ "type": "high_pass", "freq": 80 }, { "type": "limiter", "ceiling": -2, "attack": 1, "release": 20 }]));
     let out = level(&state, "mic", -20.0).unwrap();
     assert!((num(&out["after"]) + 20.0).abs() <= 0.1 && out["passes"].as_u64() <= Some(3), "{out:#}");
@@ -163,18 +149,13 @@ fn an_entry_is_brought_to_a_loudness_through_its_own_chain() {
     let volume = state.project.read().unwrap().bin["mic"].volume;
     assert!((volume - num(&out["volume"])).abs() < 1e-9 && volume != 1.0, "the entry's volume is the edit: {volume}");
 
-    // A compressor before the gain, the gain as its makeup: still linear, still two passes.
     set_chain(serde_json::json!([{ "type": "compressor", "threshold": -30, "ratio": 3 }, { "type": "volume" }, { "type": "limiter", "ceiling": -2 }]));
     let out = level(&state, "mic", -18.0).unwrap();
     assert!((num(&out["after"]) + 18.0).abs() <= 0.15 && out["passes"].as_u64() <= Some(3), "{out:#}");
 
-    // The gain in front of the compressor, which answers a dB with a third of one: the
-    // secant gets there anyway...
     set_chain(serde_json::json!([{ "type": "compressor", "threshold": -30, "ratio": 3 }, { "type": "limiter", "ceiling": -2 }]));
     let out = level(&state, "mic", -22.0).unwrap();
     assert!((num(&out["after"]) + 22.0).abs() <= 0.15, "{out:#}");
-    // ...short of what the limiter after it lets through, where more gain changes nothing:
-    // refused as it is, with no edit, rather than chased with ever more gain.
     let rev = state.project.read().unwrap().revision;
     let err = level(&state, "mic", -16.0).unwrap_err();
     assert!(err.to_string().contains("holds it there"), "{err}");

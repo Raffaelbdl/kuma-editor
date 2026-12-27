@@ -1,6 +1,5 @@
-// Finding the daemons already running, and joining one rather than starting a rival
-// writer for its project. A stand-in `kuma` answers `servers --json` and a small HTTP
-// server plays the daemon, so neither a Rust build nor a real daemon is needed.
+// Finding the daemons already running, and joining one rather than starting a rival writer for its
+// project.
 
 import { strict as assert } from "node:assert";
 import { after, describe, it } from "node:test";
@@ -15,8 +14,6 @@ const daemon = require("../dist/daemon.js");
 
 const { dir: tmp, write } = scratch("kuma-daemon-test-");
 
-/** A fake `kuma`: `servers --json` prints `listing`; `serve` leaves a mark and fails, so a
- *  test can tell whether the shell tried to start a daemon of its own. */
 function fakeKuma(name, listing, { exit = 0 } = {}) {
   const mark = path.join(tmp, `${name}.served`);
   const bin = write(name, `#!/bin/sh
@@ -32,7 +29,6 @@ exit 2
   return { bin, served: () => fs.existsSync(mark) };
 }
 
-/** A stand-in daemon on a spare port whose `/api/health` names `project`. */
 async function fakeDaemon(project) {
   const srv = http.createServer((req, res) => {
     if (req.url === "/api/health") {
@@ -92,7 +88,6 @@ describe("start", () => {
   it("does not join a note whose daemon now serves another project", async () => {
     const file = project("mine");
     const url = await fakeDaemon(project("theirs"));
-    // The listing is a moment old: the address answers for something else by now.
     const kuma = fakeKuma("stale", JSON.stringify([{ url, project: file, pid: 1, started: 1, revision: 0, answering: true }]));
     await assert.rejects(daemon.start({ bin: kuma.bin, repo: tmp, projectFile: file, onExit: () => {} }));
     assert.equal(kuma.served(), true, "it fell through to starting its own");

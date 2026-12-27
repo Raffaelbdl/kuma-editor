@@ -1,6 +1,4 @@
-// Creating and vetting a project. The shell does not write `.kuma.json` itself: it runs
-// `kuma init`, so a project made from the launcher is byte-for-byte one made from the CLI
-// — including the project-scoped `.mcp.json` that lets Claude Code join it.
+// Creating and vetting a project.
 
 import { execFile } from "node:child_process";
 import fs from "node:fs";
@@ -35,23 +33,15 @@ export function projectFileFor(parentDir: string, name: string): string {
   return path.join(parentDir, s, `${s}.kuma.json`);
 }
 
-/**
- * Run `kuma init` and return the project file it created.
- *
- * What `kuma init` writes is checked before returning, because a `kuma` binary older than
- * this checkout writes a project in a format nothing here can open. Leaving that on disk
- * is worse than not creating it: the folder then blocks a retry under the same name while
- * being useless. So a directory this call created is removed again when the result does
- * not open.
- */
+/** Run `kuma init` and return the project file it created. */
 export async function create(bin: string, repo: string, spec: NewProject): Promise<string> {
   const file = projectFileFor(spec.parentDir, spec.name);
   const dir = path.dirname(file);
   if (fs.existsSync(file)) {
     throw new Error(`${file} already exists.\n\nPick a different name, or move that folder aside.`);
   }
-  // `kuma init` creates the directory, but refuses if the file is there; check the folder
-  // too so "New project" never half-fills a directory someone is already using.
+  // `kuma init` creates the directory, but refuses if the file is there; check the folder too so
+  // "New project" never half-fills a directory someone is already using.
   const dirExisted = fs.existsSync(dir);
   if (dirExisted && fs.readdirSync(dir).length) {
     throw new Error(`${dir} already exists and is not empty.\n\nPick a different name, or move that folder aside.`);
@@ -112,10 +102,7 @@ export function checkOpenable(file: string): void {
   }
   const p = parsed as Record<string, unknown>;
 
-  // The format before sequences became bin entries kept `tracks` and `assets` on the
-  // project. Nothing here reads it, and the daemon refuses it outright — but the reason
-  // is almost always a `kuma` binary older than this checkout, so say that rather than
-  // "not a kuma project", which sends people looking at the file.
+  // The format before sequences became bin entries kept `tracks` and `assets` on the project.
   if (Array.isArray(p.tracks) && p.bin === undefined) {
     throw new Error(
       `${name} is in the old project format (\`tracks\` on the project instead of a \`bin\`).\n\n` +
@@ -123,8 +110,8 @@ export function checkOpenable(file: string): void {
         "`cargo build --release` and try again. There is no upgrade path for the file itself.",
     );
   }
-  // Enough of a check to catch "you picked the wrong .json", not a substitute for the
-  // daemon's own validation, which runs when it loads the file a moment later.
+  // Enough of a check to catch "you picked the wrong .json", not a substitute for the daemon's own
+  // validation.
   const missing = [
     typeof p.master === "string" ? "" : "master",
     typeof p.bin === "object" && p.bin !== null ? "" : "bin",

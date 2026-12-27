@@ -1,9 +1,4 @@
 //! Speech to text for subtitles: whisper.cpp as a subprocess, the way melt and ffmpeg are.
-//!
-//! `whisper-cli` reads 16 kHz mono WAV, so the media is extracted with ffmpeg first; the
-//! JSON it writes (`-oj`) becomes a list of cues in **source seconds**. That list is the
-//! `cues` var of the `subtitles` overlay, and nothing else about the model
-//! reaches the project: a cue is `{ start, end, text }` and is edited like any other var.
 
 use std::collections::VecDeque;
 use std::io::{BufRead, BufReader};
@@ -28,19 +23,14 @@ pub struct TranscribeOptions {
     /// ISO 639-1 code (`en`, `fr`, …) or `auto` (the default).
     #[serde(default)]
     pub language: Option<String>,
-    /// Longest cue in characters: whisper re-splits its segments on word boundaries to
-    /// fit. The default, `1`, is one cue per word — the finest timing whisper gives, and
-    /// the form an overlay can group into lines of any length. `0` keeps whisper's own
-    /// segments (sentences); anything else, lines of about that many characters.
+    /// Longest cue in characters: whisper re-splits its segments on word boundaries to fit.
     #[serde(default)]
     pub max_chars: Option<u32>,
-    /// Which model: a file in the models folder (`ggml-large-v3.bin`) or its size
-    /// (`large-v3`, `medium`, `small`). The default model when absent.
+    /// Which model: a file in the models folder (`ggml-large-v3.bin`) or its size (`large-v3`,
+    /// `medium`, `small`).
     #[serde(default)]
     pub model: Option<String>,
-    /// Move cue edges onto the pauses in the sound (the default): whisper's word cues
-    /// are contiguous, so a pause is absorbed into a word beside it. `false` keeps
-    /// whisper's own times.
+    /// Move cue edges onto the pauses in the sound (the default).
     #[serde(default)]
     pub snap: Option<bool>,
     /// What a pause is, for that: every sample under this many dBFS (default -35)…
@@ -67,8 +57,8 @@ fn is_quantisation(suffix: &str) -> bool {
 /// Where whisper.cpp is. Discovered once at daemon start, like the baker.
 #[derive(Debug, Clone)]
 pub struct Transcriber {
-    /// `whisper-cli` from whisper.cpp: `KUMA_WHISPER_BIN`, else the checkout's own build
-    /// (`npm run rebuild` clones and builds it under `whisper.cpp/`), else `PATH`.
+    /// `whisper-cli` from whisper.cpp: `KUMA_WHISPER_BIN`, else the checkout's own build (`npm run
+    /// rebuild` clones and builds it under `whisper.cpp/`), else `PATH`.
     pub cli: PathBuf,
     /// A ggml model file: `KUMA_WHISPER_MODEL`, else the first `*.bin` in `model_dir`.
     pub model: Option<PathBuf>,
@@ -117,9 +107,8 @@ impl Transcriber {
     }
 
     /// The model `name` asks for, in the models folder: the file of that name, or
-    /// `ggml-<name>.bin`, so `large-v3` is `ggml-large-v3.bin` as whisper.cpp's downloads name
-    /// it, or else the one quantised copy of it (`ggml-large-v3-q5_0.bin`). The default model
-    /// when `None`. A name is never a path: the folder is the one place models are found.
+    /// `ggml-<name>.bin`, so `large-v3` is `ggml-large-v3.bin` as whisper.cpp's downloads name it,
+    /// or else the one quantised copy of it (`ggml-large-v3-q5_0.bin`).
     pub fn model_named(&self, name: Option<&str>) -> Result<PathBuf, String> {
         let Some(name) = name.map(str::trim).filter(|n| !n.is_empty()) else { return self.available().map(Path::to_path_buf) };
         self.runnable()?;
@@ -148,10 +137,8 @@ impl Transcriber {
         ))
     }
 
-    /// Transcribe a media file's audio. `work_dir` receives the WAV and the JSON, under a
-    /// fresh directory per call so two jobs on one file never share a name. `progress` is
-    /// called with the model's own percentage as it goes: whisper is minutes of work on a
-    /// long recording, so the caller must be able to say more than "started".
+    /// Transcribe a media file's audio. `work_dir` receives the WAV and the JSON, under a fresh
+    /// directory per call so two jobs on one file never share a name.
     pub fn transcribe(&self, media: &Path, work_dir: &Path, opts: &TranscribeOptions, progress: &dyn Fn(u8)) -> Result<Vec<Cue>, String> {
         let model = self.model_named(opts.model.as_deref())?;
         let model = model.as_path();
@@ -165,8 +152,7 @@ impl Transcriber {
 
         progress(0);
         let mut cmd = Command::new(&self.cli);
-        // `-pp` prints a percentage on stderr as it works; `-np` silences everything else
-        // it would say there, which is why the two go together rather than fighting.
+        // `-pp` prints a percentage on stderr as it works.
         cmd.args(["-m", &arg(model), "-f", &arg(&wav), "-oj", "-of", &arg(&base), "-np", "-pp", "-l", opts.language.as_deref().unwrap_or("auto")]);
         let max_chars = opts.max_chars.unwrap_or(1);
         if max_chars > 0 {
@@ -174,9 +160,7 @@ impl Transcriber {
         }
         let mut child = cmd.stdout(Stdio::null()).stderr(Stdio::piped()).spawn().map_err(|e| format!("{}: {e}", self.cli.display()))?;
         let stderr = child.stderr.take().expect("stderr is piped");
-        // Read it line by line rather than waiting for the process: that is the whole
-        // point of asking for progress. Whatever is not progress is kept for the error
-        // message, since a failure is explained by the last thing it said.
+        // Read it line by line rather than waiting for the process.
         let mut tail: VecDeque<String> = VecDeque::new();
         for line in BufReader::new(stderr).lines().map_while(Result::ok) {
             match parse_progress(&line) {
@@ -203,26 +187,15 @@ impl Transcriber {
     }
 }
 
-/// How far a cue's edge may be from a pause and still be moved onto it: whisper's word
-/// edges can be a third of a second off.
+/// How far a cue's edge may be from a pause and still be moved onto it.
 pub const SNAP_REACH: f64 = 0.4;
 
-/// Give cues the gaps the sound has. whisper's word cues are contiguous, so a pause is
-/// absorbed into a word beside it, and a boundary taken from them can be off by a third
-/// of a second: a cut there clips a first word or keeps the next sentence's.
-///
-/// So an edge within `reach` of a pause moves onto it: a cue's end to where the pause
-/// starts, a cue's start to where it ends — inside the pause or beside it, since whisper
-/// puts a boundary late or early as often as in it. The nearest pause wins, and one the
-/// edge is in is nearest. A move that would empty a cue is not made, and neither is one
-/// that would run a cue into the next: that pair keeps whisper's edges. `pauses` are
-/// `(start, end)` in order, in the cues' seconds.
+/// Give cues the gaps the sound has. whisper's word cues are contiguous.
 pub fn snap_to_pauses(cues: &mut [Cue], pauses: &[(f64, f64)], reach: f64) {
     if pauses.is_empty() {
         return;
     }
-    // The pause nearest `t` within reach that `fits` accepts: in it first, then the closest,
-    // then the longest.
+    // The pause nearest `t` within reach that `fits` accepts.
     let nearest = |t: f64, fits: &dyn Fn(&(f64, f64)) -> bool| -> Option<(f64, f64)> {
         let away = |p: &(f64, f64)| if t < p.0 { p.0 - t } else if t > p.1 { t - p.1 } else { 0.0 };
         pauses.iter().filter(|p| away(p) <= reach && fits(p)).min_by(|a, b| away(a).total_cmp(&away(b)).then((b.1 - b.0).total_cmp(&(a.1 - a.0)))).copied()
@@ -242,9 +215,7 @@ pub fn snap_to_pauses(cues: &mut [Cue], pauses: &[(f64, f64)], reach: f64) {
             (c.start, c.end) = (start, end);
         }
     }
-    // A cue may not run into the one after it: trim its end back to that cue's start, and
-    // where that would empty it, give both their own edges back. Twice, since a cue given
-    // its start back can then be run into by the one before it.
+    // A cue may not run into the one after it: trim its end back to that cue's start.
     for _ in 0..2 {
         for i in 1..cues.len() {
             let next = cues[i].start;
@@ -262,20 +233,15 @@ pub fn snap_to_pauses(cues: &mut [Cue], pauses: &[(f64, f64)], reach: f64) {
 /// One stretch of a transcript cut at pauses: its own entry, baked as its own clip.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Piece {
-    /// The source seconds it stands for: from the middle of the pause before it (0 for the
-    /// first) to the middle of the pause after it (`f64::INFINITY` for the last).
+    /// The source seconds it stands for: from the middle of the pause before it (0 for the first)
+    /// to the middle of the pause after it (`f64::INFINITY` for the last).
     pub start: f64,
     pub end: f64,
     /// Its cues, as indices into the transcript.
     pub cues: std::ops::Range<usize>,
 }
 
-/// Cut a transcript into pieces of about `every` seconds, at pauses: each cut is the best
-/// gap between cues whose piece would be between ⅔ and 4⁄3 of `every` long. A gap is better
-/// the longer it is, up to a second (any pause that long is a fine place to cut), and a
-/// sentence ending before it counts as 0.3 s more; ties go to the cut nearest `every`.
-/// A transcript, or a remainder, of up to 4⁄3 of `every` stays whole. `every` of 0 is one
-/// piece. Long pieces bake as long clips, and every correction re-bakes the whole clip.
+/// Cut a transcript into pieces of about `every` seconds, at pauses.
 pub fn split_at_pauses(cues: &[Cue], every: f64) -> Vec<Piece> {
     let whole = |range: std::ops::Range<usize>| Piece { start: 0.0, end: f64::INFINITY, cues: range };
     if every <= 0.0 || cues.is_empty() {
@@ -292,8 +258,8 @@ pub fn split_at_pauses(cues: &[Cue], every: f64) -> Vec<Piece> {
         let best = (first + 1..cues.len())
             .filter(|&j| (shortest..=longest).contains(&length(j)))
             .max_by(|&a, &b| score(a).total_cmp(&score(b)).then((length(b) - every).abs().total_cmp(&(length(a) - every).abs())));
-        // No gap in the window — one long cue, or a monologue without a pause — means the
-        // first gap after it.
+        // No gap in the window — one long cue, or a monologue without a pause — means the first gap
+        // after it.
         let Some(j) = best.or_else(|| (first + 1..cues.len()).find(|&j| length(j) >= shortest)) else { break };
         cuts.push(j);
         first = j;
@@ -311,8 +277,7 @@ pub fn split_at_pauses(cues: &[Cue], every: f64) -> Vec<Piece> {
     pieces
 }
 
-/// The percentage out of a `-pp` line (`…: progress =  40%`), clamped: whisper measures
-/// against the seek range and overshoots past 100 on the last window.
+/// The percentage out of a `-pp` line (`…: progress = 40%`), clamped.
 fn parse_progress(line: &str) -> Option<u8> {
     let pct = line.split("progress =").nth(1)?.trim().strip_suffix('%')?;
     Some(pct.trim().parse::<u32>().ok()?.min(100) as u8)
@@ -378,8 +343,7 @@ mod tests {
         assert_eq!(parse_progress("progress = soon%"), None);
     }
 
-    /// whisper's word cues are contiguous: each pause is absorbed into a word beside it,
-    /// and the boundary can sit a third of a second from it either way.
+    /// whisper's word cues are contiguous: each pause is absorbed into a word beside it.
     #[test]
     fn cue_edges_move_onto_the_pauses_beside_them() {
         let cue = |start: f64, end: f64, text: &str| Cue { start, end, text: text.into() };
@@ -397,8 +361,7 @@ mod tests {
         snap_to_pauses(&mut cues, &pauses, SNAP_REACH);
         let got: Vec<(f64, f64)> = cues.iter().map(|c| (c.start, c.end)).collect();
         assert_eq!(got, [(0.3, 1.5), (1.9, 2.7), (2.7, 3.0), (3.0, 4.0), (4.6, 5.2), (5.2, 5.7), (5.7, 5.8), (6.1, 7.0)]);
-        // `il` reached for the pause too, and stops where `faut` starts instead of running
-        // into it; `faut` keeps its start, since the pause's end would be past its own.
+        // `il` reached for the pause too, and stops where `faut` starts instead of running into it.
         assert!(cues.windows(2).all(|w| w[0].end <= w[1].start + 1e-9), "{got:?}");
 
         let mut word = vec![cue(6.0, 6.2, "euh")];
@@ -410,9 +373,7 @@ mod tests {
         assert_eq!((far[0].start, far[0].end), (1.0, 2.0), "a pause 0.5 s away is not this word's");
     }
 
-    /// Three minutes of words, 0.5 s each with a short gap, and a few real pauses: the cuts
-    /// fall on the pauses nearest a minute, and a sentence end wins over a slightly longer
-    /// gap mid-sentence.
+    /// Three minutes of words, 0.5 s each with a short gap, and a few real pauses.
     #[test]
     fn a_transcript_is_cut_at_pauses_about_every_n_seconds() {
         let mut cues = Vec::new();
@@ -460,8 +421,7 @@ mod tests {
         assert!(t.model_named(Some("../models/ggml-base.bin")).unwrap_err().contains("not a path"));
     }
 
-    /// The one quantised copy of a model stands for it; two are a choice, and a longer name
-    /// is another model.
+    /// The one quantised copy of a model stands for it.
     #[test]
     fn a_model_asked_for_by_name_may_be_the_one_quantised_copy() {
         let tmp = tempfile::tempdir().unwrap();

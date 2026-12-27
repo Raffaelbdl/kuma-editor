@@ -1,6 +1,5 @@
 // A drawn overlay redraws on every seek, however the page is seeked (`tl.seek` suppresses
-// `onUpdate`, which once left the preview blank). Skips without a browser, a binary or
-// `ui/dist`, as its neighbours do.
+// `onUpdate`, which once left the preview blank).
 
 import { strict as assert } from "node:assert";
 import { after, before, describe, it } from "node:test";

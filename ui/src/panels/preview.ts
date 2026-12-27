@@ -1,12 +1,4 @@
 // Preview stage: engine frames on a canvas, overlay clips as live iframes on top.
-//
-// Same HTML, two consumers: here the overlay is DOM driven by `seek(t)` from the playhead;
-// at export it is baked by hyperframes. MLT-side effects on overlays (transform, blur,
-// colour, crop, fade) are approximated with CSS so edits show immediately; the render is
-// the reference. Blend modes are not approximated: they only show in the render.
-//
-// This class subscribes to every state change on purpose: overlays must follow the
-// playhead frame by frame. It does no DOM rebuilding on that path.
 
 import { api } from "../api";
 import { plural } from "../dom";
@@ -59,8 +51,7 @@ export class Preview {
   private lastFrame = -1;
   /** What the badge says when nothing is starting: the engine and its resolution. */
   private badgeIdle = "";
-  /** Between pressing play and its first frame: the engine has said `playing`, which it
-   *  says before any playback frame, so a frame after it is one. */
+  /** Between pressing play and its first frame. */
   private engineHeard = false;
   private slowTimer = 0;
 
@@ -75,24 +66,19 @@ export class Preview {
     this.badge.className = "badge";
     this.stage.append(this.canvas, this.layer, this.badge);
     host.appendChild(this.stage);
-    // The host's size as the observer last saw it: measured by the browser after a layout,
-    // so fitting the stage never forces one (an edit used to, right after the timeline was
-    // rebuilt, at the cost of laying the whole new timeline out on the spot).
+    // The host's size as the observer last saw it: measured by the browser after a layout, so
+    // fitting the stage never forces one (an edit used to, right after the timeline was rebuilt, at
+    // the cost of laying the whole new timeline out on the spot).
     new ResizeObserver(([e]) => { this.hostSize = { w: e.contentRect.width, h: e.contentRect.height }; this.layout(); }).observe(host);
     store.select((s) => [s.playhead, s.playing, s.project, s.sequence], (s) => this.onState(s.playhead, s.playing, s.project?.revision ?? -1, s.sequence));
-    // A monitor nobody is looking at does not play: leaving the tab stops the engine
-    // rather than leaving it streaming frames into a hidden canvas.
+    // A monitor nobody is looking at does not play.
     store.select((s) => [s.tab], (s) => { if (s.tab !== SEQUENCE_TAB && s.playing) this.togglePlay(); });
-    // The store's "not playing" is the engine's too, whoever said it: opening another
-    // sequence, the engine reaching the end, another window. Only `togglePlay` used to
-    // pause the engine, so a sequence opened while one played went on playing — under
-    // controls that no longer reached it.
+    // The store's "not playing" is the engine's too, whoever said it.
     store.select((s) => [s.playing], (s) => { if (!s.playing && this.streaming) this.pause(); });
-    // A sequence that changes under a playing preview stops it, however it changed (a
-    // deleted sequence falling back to the master, another window opening one).
+    // A sequence that changes under a playing preview stops it, however it changed (a deleted
+    // sequence falling back to the master, another window opening one).
     store.select((s) => [s.sequence], () => { if (store.state.playing) store.set({ playing: false }); });
-    // The engine socket lives here, so the transport actions do too. Anything that wants
-    // them — the strip under the stage, a key, the application menu — asks by id.
+    // The engine socket lives here, so the transport actions do too.
     command(Cmd.togglePlay, "Play/Pause", () => this.togglePlay());
     command(Cmd.reloadPreview, "Reload Preview", () => this.reloadNow());
     this.watchCacheJobs();
@@ -114,8 +100,7 @@ export class Preview {
       }
       const buf = m.data as ArrayBuffer;
       const frame = Number(new DataView(buf).getBigInt64(0, true));
-      // Taken before the await: decoding is async and can finish out of order, so order
-      // of arrival — not of completion — decides which frame is the newer one.
+      // Taken before the await: decoding is async and can finish out of order.
       const seq = ++this.recvSeq;
       const bmp = await decodeImage(new Uint8Array(buf, 8), "image/jpeg");
       if (seq < this.drawnSeq) { bmp.close(); return; }
@@ -148,9 +133,8 @@ export class Preview {
     this.ws = ws;
   }
 
-  /** Daemon status lines: `unavailable` (no engine, socket closes), `ready`, `error`
-   *  (a compile failure; the engine keeps its last timeline), `end`; what became of a
-   *  `play` — `playing`, `waiting` (why), `refused` (why); `engine` (any other engine error). */
+  /** Daemon status lines: `unavailable` (no engine, socket closes), `ready`, `error` (a compile
+   *  failure; the engine keeps its last timeline), `end`; what became of a `play`. */
   private onStatus(j: { unavailable?: string; ready?: boolean; scale?: number; error?: string; end?: boolean; playing?: boolean; waiting?: string; refused?: string; engine?: string }) {
     if (j.unavailable) {
       // Report a given failure once; the daemon repeats it on every reconnect.
@@ -185,12 +169,7 @@ export class Preview {
     }
   }
 
-  /**
-   * Playback was asked for and no frame has come back: say so at once, on the button and
-   * the stage, and keep saying what it is waiting on. The engine can be busy for seconds —
-   * opening the timeline after an edit, decoding up to a seek in long-GOP footage — and a
-   * play button that flips to "pause" over a still picture reads as a frozen editor.
-   */
+  /** Playback was asked for and no frame has come back. */
   private beginStart() {
     this.engineHeard = false;
     this.starting("waiting for the preview engine");
@@ -219,17 +198,7 @@ export class Preview {
     if (this.ws && this.ws.readyState === WebSocket.OPEN) this.ws.send(cmd);
   }
 
-  /**
-   * Ask for a frame at `t`.
-   *
-   * Scrubbing fires a seek per pointer move, which is far more than the engine can
-   * answer. Sending them all queued hundreds of renders and the stage sat on its last
-   * frame until the backlog drained — the drag looked dead while a click worked fine.
-   * So only one seek is ever out: later positions replace each other in `pendingSeek`,
-   * and the newest goes the moment a frame comes back. The engine is then always working
-   * on a position the pointer actually passed through, and the picture tracks the drag
-   * as closely as the engine can render.
-   */
+  /** Ask for a frame at `t`. */
   private sendSeek(t: number, force = false) {
     if (!force && Math.abs(t - this.lastSentSeek) < 1e-6) return;
     this.lastSentSeek = t;
@@ -243,8 +212,8 @@ export class Preview {
     this.pendingSeek = null;
     this.send(`seek ${t.toFixed(4)}`);
     clearTimeout(this.inFlightTimer);
-    // A seek that never produces a frame (a reload mid-flight, a dropped socket) must not
-    // wedge scrubbing for the rest of the session.
+    // A seek that never produces a frame (a reload mid-flight, a dropped socket) must not wedge
+    // scrubbing for the rest of the session.
     this.inFlightTimer = window.setTimeout(() => this.seekAnswered(), 1000);
   }
 
@@ -266,8 +235,8 @@ export class Preview {
     clearTimeout(this.snapshotTimer);
     this.snapshotTimer = window.setTimeout(async () => {
       try {
-        // Ask for as many pixels as the stage actually shows (device pixels), never more
-        // than the project is.
+        // Ask for as many pixels as the stage actually shows (device pixels), never more than the
+        // project is.
         const p = store.state.project;
         const want = Math.ceil(this.stage.clientWidth * (window.devicePixelRatio || 1));
         const width = Math.min(p?.width ?? 1920, Math.max(640, want));
@@ -322,11 +291,9 @@ export class Preview {
     setTimeout(() => this.sendSeek(store.state.playhead, true), 400);
   }
 
-  /**
-   * The Reload button: the timeline handed to the engine again whether or not it changed —
-   * a media file replaced on disk is a change the document cannot see — and what came of
-   * it said, including the nested overlays still baking behind it (`watchCacheJobs`).
-   */
+  /** The Reload button: the timeline handed to the engine again whether or not it changed — a
+   *  media file replaced on disk is a change the document cannot see — and what came of it
+   *  said, including the nested overlays still baking behind it (`watchCacheJobs`). */
   private async reloadNow() {
     if (store.state.reloading) return;
     store.set({ reloading: true });
@@ -348,13 +315,7 @@ export class Preview {
     }
   }
 
-  /**
-   * The daemon never makes a compile wait on hyperframes: nested overlays the cache lacks
-   * are baked by a `preview-bake` job, and when one ends the preview asks for a reload — as
-   * it does after an edit — so they appear. One that would not bake is said once, with why.
-   * Proxies are the same bargain: at ½ a file plays as it is until its `proxy` job ends —
-   * one that found the file needs none (`proxy: null`) changes nothing to reload for.
-   */
+  /** The daemon never makes a compile wait on hyperframes. */
   private watchCacheJobs() {
     const seen = new Set<number>();
     store.select((s) => [s.jobs], (s) => {
@@ -381,19 +342,16 @@ export class Preview {
   // ---- rendering ---------------------------------------------------------------
 
   private hostSize = { w: 0, h: 0 };
-  /** The frame size the stage was last fitted for: a change (the orientation flipped) is
-   *  the one edit that has to fit it again. */
+  /** The frame size the stage was last fitted for. */
   private fitted = "";
 
   private layout() {
     const p = store.state.project;
     if (!p) return;
     this.fitted = `${p.width}x${p.height}`;
-    // Den shows the frame full-bleed; power leaves it a margin inside the viewer.
-    const pad = document.getElementById("app")?.classList.contains("den") ? 0 : 56;
+    const pad = 56; // the frame's margin inside the viewer
     const hw = this.hostSize.w - pad, hh = this.hostSize.h - pad;
-    // Hidden behind another tab: there is nothing to fit into, and sizing the stage to
-    // zero would only have to be undone. The observer fires again when it comes back.
+    // Hidden behind another tab: there is nothing to fit into.
     if (hw <= 0 || hh <= 0) return;
     const s = Math.min(hw / p.width, hh / p.height);
     const w = Math.floor(p.width * s), h = Math.floor(p.height * s);
@@ -410,24 +368,19 @@ export class Preview {
     }
     this.ctx.drawImage(bmp.image, 0, 0);
     bmp.close();
-    // Said for what draws over the frame until the engine catches up (`gradepreview.ts`).
-    this.stage.dispatchEvent(new Event("frame", { bubbles: true }));
   }
 
   private onState(playhead: number, playing: boolean, revision: number, sequence: string) {
     const p = store.state.project;
     if (!p) return;
-    // Opening another sequence replaces the whole picture, overlays included, though no
-    // revision changed: it is nobody's edit.
+    // Opening another sequence replaces the whole picture, overlays included, though no revision
+    // changed.
     const edited = revision !== this.lastRevision || sequence !== this.lastSequence;
     if (edited) {
       this.lastRevision = revision;
       this.lastSequence = sequence;
       this.syncOverlays();
-      // Ask on every edit and let the daemon decide. It compiles either way — cheap — and
-      // only hands the engine a new timeline when the document actually differs, so the
-      // client does not have to model what the compiler depends on. It used to, and got
-      // it wrong twice as the compiler grew.
+      // Ask on every edit and let the daemon decide.
       this.reload();
     }
     if (playing && this.wsOk) {
@@ -452,10 +405,7 @@ export class Preview {
   private syncOverlays() {
     const p = store.state.project!;
     const wanted = new Map<string, Clip>();
-    // Only the open sequence's own overlays are live DOM here: their clip times are the
-    // playhead's times. An overlay inside a nested sequence is skipped by the preview
-    // compile too, so it shows up in the render and when you open that sequence, but not
-    // while scrubbing the timeline above it.
+    // Only the open sequence's own overlays are live DOM here.
     for (const t of store.tracks) {
       if (t.hidden) continue;
       for (const c of t.clips) if (isOverlayClip(p, c)) wanted.set(c.id, c);
@@ -470,9 +420,8 @@ export class Preview {
       wrap.className = "ov";
       wrap.style.width = `${p.width}px`;
       wrap.style.height = `${p.height}px`;
-      // Hidden by **visibility**, never `display`: a `display: none` wrapper gives its
-      // iframe a 0×0 viewport, so an overlay that measures itself as it loads would read
-      // zeros and keep whatever it had, while the bake — full-size — got it right.
+      // Hidden by **visibility**, never `display`: a `display: none` wrapper gives its iframe a 0×0
+      // viewport.
       wrap.style.visibility = "hidden";
       const iframe = document.createElement("iframe");
       iframe.width = String(p.width);
@@ -480,12 +429,11 @@ export class Preview {
       iframe.src = `/overlay-preview/${encodeURIComponent(id)}?rev=${p.revision}`;
       wrap.appendChild(iframe);
       this.layer.appendChild(wrap);
-      // `?rev=` only defeats the browser cache on (re)creation; a view survives revisions
-      // whose content key is unchanged, so a stale rev in the URL is expected.
+      // `?rev=` only defeats the browser cache on (re)creation.
       const view: OverlayView = { clipId: id, key: contentKey(p, c), wrap, iframe, ready: false, lastT: -1 };
       iframe.addEventListener("load", () => {
         // The hyperframes runtime (injected by the daemon) pauses CSS/WAAPI animations and
-        // registers GSAP timelines; from here on the page is a pure function of `seek(t)`.
+        // registers GSAP timelines.
         view.ready = true;
         this.updateOverlays(store.state.playhead);
       });
@@ -506,8 +454,7 @@ export class Preview {
       if (!visible || !v.ready || (v.lastClip === c && v.lastAt === playhead)) continue;
       v.lastClip = c;
       v.lastAt = playhead;
-      // A freeze holds the overlay where the clip is `t` in, as the render's held frame
-      // does; the clip's other effects still follow the playhead.
+      // A freeze holds the overlay where the clip is `t` in, as the render's held frame does.
       const freeze = c.effects.find((e) => e.type === "freeze");
       const at = freeze?.type === "freeze" ? Math.min(Math.max(freeze.t ?? 0, 0), c.end - c.start) : playhead - c.start;
       const local = at * Math.abs(c.speed || 1);
@@ -524,12 +471,7 @@ export class Preview {
 /** A decoded engine frame: what to draw, its size, and how to let it go. */
 interface Decoded { image: CanvasImageSource; width: number; height: number; close(): void }
 
-/**
- * A frame's image — the engine's JPEG, a snapshot's PNG — decoded. `ImageDecoder` reads the bytes where they are, off the
- * main thread; a `Blob` copies them first and `createImageBitmap` decodes later and slower
- * (measured: about 2 ms of main thread a frame against 0.2, at 25 frames a second). The
- * Blob is the fallback where WebCodecs is missing.
- */
+/** A frame's image — the engine's JPEG, a snapshot's PNG — decoded. */
 async function decodeImage(bytes: Uint8Array<ArrayBuffer>, type: string): Promise<Decoded> {
   if (typeof ImageDecoder !== "undefined") {
     const decoder = new ImageDecoder({ data: bytes, type });
@@ -544,15 +486,13 @@ async function decodeImage(bytes: Uint8Array<ArrayBuffer>, type: string): Promis
   return { image: bmp, width: bmp.width, height: bmp.height, close: () => bmp.close() };
 }
 
-/** Everything the overlay document is a function of: its injected `window.kuma`. The bin
- *  entry carries the overlay folder and its vars; the clip decides how long it runs. */
+/** Everything the overlay document is a function of: its injected `window.kuma`. */
 function contentKey(p: Project, c: Clip): string {
   const source = binItem(p, c)?.source;
   return `${source ? sourceJSON(source) : ""}|${JSON.stringify([c.speed, c.end - c.start, p.width, p.height, p.fps])}`;
 }
 
-/** An entry's source as JSON, once per document: a subtitles entry's source is the whole
- *  transcript, and every clip placing it asks. */
+/** An entry's source as JSON, once per document. */
 const sourceJSONs = new WeakMap<object, string>();
 function sourceJSON(source: object): string {
   let s = sourceJSONs.get(source);
@@ -567,8 +507,7 @@ function applyEffects(iframe: HTMLIFrameElement, c: Clip, local: number, W: numb
   let filter = "";
   let clip = "";
   for (const e of c.effects) {
-    // A masked effect acts on part of the picture, which a filter on the whole iframe
-    // cannot say: only the render draws it.
+    // A masked effect acts on part of the picture, which a filter on the whole iframe cannot say.
     if (maskOf(e)) continue;
     if (e.type === "transform") {
       const t = transformAt(e, local);
@@ -576,12 +515,11 @@ function applyEffects(iframe: HTMLIFrameElement, c: Clip, local: number, W: numb
       opacity *= t.opacity;
     }
     // CSS takes the standard deviation, which the render makes half the radius (`Blur` in
-    // `compile.rs`): `blur(r)` drew every overlay blur twice as strong as the export.
+    // `compile.rs`).
     else if (e.type === "blur") filter += ` blur(${paramAt(e, "radius", local) / 2}px)`;
     else if (e.type === "color") filter += ` brightness(${1 + paramAt(e, "brightness", local)}) contrast(${paramAt(e, "contrast", local)}) saturate(${paramAt(e, "saturation", local)})`;
-    // A grade's three whole-picture numbers; its white balance, wheels, curve and LUTs only
-    // the render draws. Exposure is stops of light, which brightens the encoded value by
-    // 2^(EV / 2.4).
+    // A grade's three whole-picture numbers; its white balance, wheels, curve and LUTs only the
+    // render draws.
     else if (e.type === "grade") filter += ` brightness(${2 ** (paramAt(e, "exposure", local) / 2.4)}) contrast(${e.contrast ?? 1}) saturate(${e.saturation ?? 1})`;
     else if (e.type === "crop") {
       const at = (p: string) => paramAt(e, p, local);

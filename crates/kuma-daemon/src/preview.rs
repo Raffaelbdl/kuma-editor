@@ -387,10 +387,9 @@ fn bake_behind(state: &Arc<AppState>, missing: &[String]) {
         return;
     }
     b.tried.extend(todo.iter().cloned());
-    let st = state.clone();
-    crate::jobs::spawn(state.clone(), "preview-bake", move |progress| {
+    crate::jobs::spawn(state, crate::jobs::New { kind: "preview-bake", ..Default::default() }, move |st, progress, _| {
         let project = read(&st.project).clone();
-        let (out, errs) = crate::jobs::bake_ids(&st, &project, &todo, progress);
+        let (out, errs) = crate::jobs::bake_ids(st, &project, &todo, progress);
         errs.iter().for_each(|e| tracing::warn!("preview: {e:#}"));
         match errs.is_empty() {
             true => Ok(serde_json::json!({ "baked": out.len() })),

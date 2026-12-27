@@ -17,7 +17,7 @@ use crate::state::{lock, read, AppState, Event};
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum JobState {
-    /// A render or a transcription waiting its turn.
+    /// Waiting its turn in a [`Lane`].
     #[default]
     Queued,
     Running,
@@ -138,64 +138,55 @@ pub struct Jobs {
     table: Mutex<HashMap<u64, Job>>,
     /// The flags of the cancellable jobs not yet finished.
     cancels: Mutex<HashMap<u64, Arc<AtomicBool>>>,
-    renders: Lane,
+    renders: Queue,
+    transcriptions: Queue,
+}
+
+/// Jobs that run one at a time, first asked for first served.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Lane {
+    Renders,
     /// Its own: whisper takes every core it is given, but waits for no render, nor a render for it.
-    transcriptions: Lane,
+    Transcriptions,
 }
 
-/// What runs one at a time, first come first served: the front ticket takes the lane.
+/// A lane's jobs by id. The first is the one running.
 #[derive(Default)]
-struct Lane {
-    state: Mutex<LaneState>,
-    turn: std::sync::Condvar,
+struct Queue {
+    ids: Mutex<std::collections::VecDeque<u64>>,
+    moved: std::sync::Condvar,
 }
 
-#[derive(Default)]
-struct LaneState {
-    waiting: std::collections::VecDeque<u64>,
-    busy: bool,
-    next: u64,
-}
+impl Queue {
+    /// Until it is `id`'s turn, or it is cancelled.
+    fn wait(&self, id: u64, cancel: &AtomicBool) {
+        let mut ids = lock(&self.ids);
+        while ids.front() != Some(&id) && !cancel.load(Ordering::SeqCst) {
+            ids = self.moved.wait(ids).unwrap_or_else(std::sync::PoisonError::into_inner);
+        }
+    }
 
-impl Lane {
-    /// Run `f` once everything that joined earlier has finished, reporting the start (which makes
-    /// the job `running`).
-    fn run<T>(&self, cancel: &AtomicBool, progress: &dyn Fn(u8, &str), f: impl FnOnce() -> anyhow::Result<T>) -> anyhow::Result<T> {
-        let mut s = lock(&self.state);
-        s.next += 1;
-        let ticket = s.next;
-        s.waiting.push_back(ticket);
-        loop {
-            if cancel.load(Ordering::SeqCst) {
-                s.waiting.retain(|t| *t != ticket);
-                self.turn.notify_all();
-                anyhow::bail!("cancelled");
-            }
-            if !s.busy && s.waiting.front() == Some(&ticket) {
-                s.waiting.pop_front();
-                s.busy = true;
-                break;
-            }
-            // A freed lane and `cancel` both notify; the timeout is a backstop.
-            s = self.turn.wait_timeout(s, std::time::Duration::from_secs(1)).unwrap_or_else(std::sync::PoisonError::into_inner).0;
-        }
-        drop(s);
-        struct Release<'a>(&'a Lane);
-        impl Drop for Release<'_> {
-            fn drop(&mut self) {
-                lock(&self.0.state).busy = false;
-                self.0.turn.notify_all();
-            }
-        }
-        let _release = Release(self);
-        progress(0, "starting");
-        // One accepted in the instant before the start.
-        anyhow::ensure!(!cancel.load(Ordering::SeqCst), "cancelled");
-        f()
+    fn leave(&self, id: u64) {
+        lock(&self.ids).retain(|i| *i != id);
+        self.moved.notify_all();
+    }
+
+    /// Have every job look at its cancel flag again. Under the lock, so that one about to wait is
+    /// not missed.
+    fn wake(&self) {
+        let _ids = lock(&self.ids);
+        self.moved.notify_all();
     }
 }
 
 impl Jobs {
+    fn queue(&self, lane: Lane) -> &Queue {
+        match lane {
+            Lane::Renders => &self.renders,
+            Lane::Transcriptions => &self.transcriptions,
+        }
+    }
+
     pub fn get(&self, id: u64) -> Option<Job> {
         lock(&self.table).get(&id).cloned()
     }
@@ -239,82 +230,56 @@ pub enum CancelError {
     NotCancellable(String),
 }
 
-/// Ask a job to stop: at once while queued, by killing melt while it encodes.
+/// Ask a job to stop: at once while queued, else by killing the process it runs.
 pub fn cancel(state: &AppState, id: u64) -> Result<Job, CancelError> {
     let job = state.jobs.get(id).ok_or(CancelError::NotFound)?;
     if job.state.is_final() {
         return Err(CancelError::Finished(id));
     }
-    // Set under the lock a starting job takes to withdraw its flag.
     match lock(&state.jobs.cancels).get(&id) {
         Some(flag) => flag.store(true, Ordering::SeqCst),
         None => return Err(CancelError::NotCancellable(job.kind)),
     }
-    // A queued job sees the flag at once.
-    state.jobs.renders.turn.notify_all();
-    state.jobs.transcriptions.turn.notify_all();
+    state.jobs.renders.wake();
+    state.jobs.transcriptions.wake();
     Ok(job)
 }
 
-/// Spawn a blocking job. `f` receives a progress callback and returns a JSON result.
-pub fn spawn<F>(state: Arc<AppState>, kind: &str, f: F) -> u64
-where
-    F: FnOnce(&dyn Fn(u8, &str)) -> anyhow::Result<serde_json::Value> + Send + 'static,
-{
-    spawn_with(state, kind, serde_json::Value::Null, None, f)
-}
-
-/// [`spawn`], with `params` saying what the job works on, for the queue to show.
-pub fn spawn_with<F>(state: Arc<AppState>, kind: &str, params: serde_json::Value, asked_by: Option<AskedBy>, f: F) -> u64
-where
-    F: FnOnce(&dyn Fn(u8, &str)) -> anyhow::Result<serde_json::Value> + Send + 'static,
-{
-    spawn_inner(state, kind, params, asked_by, Stop::Never, move |progress, _| f(progress))
-}
-
-/// Spawn a cancellable job: `queued` until its first progress report.
-pub fn spawn_cancellable<F>(state: Arc<AppState>, kind: &str, params: serde_json::Value, asked_by: Option<AskedBy>, f: F) -> u64
-where
-    F: FnOnce(&dyn Fn(u8, &str), &AtomicBool) -> anyhow::Result<serde_json::Value> + Send + 'static,
-{
-    spawn_inner(state, kind, params, asked_by, Stop::Always, f)
-}
-
-/// [`spawn_cancellable`], for work nothing can stop once it runs.
-pub fn spawn_cancellable_while_queued<F>(state: Arc<AppState>, kind: &str, params: serde_json::Value, asked_by: Option<AskedBy>, f: F) -> u64
-where
-    F: FnOnce(&dyn Fn(u8, &str), &AtomicBool) -> anyhow::Result<serde_json::Value> + Send + 'static,
-{
-    spawn_inner(state, kind, params, asked_by, Stop::WhileQueued, f)
-}
-
-/// When a job can be cancelled.
-#[derive(Clone, Copy, PartialEq)]
-enum Stop {
-    Never,
-    WhileQueued,
-    Always,
+/// A job to [`spawn`].
+#[derive(Default)]
+pub struct New {
+    pub kind: &'static str,
+    /// What it works on, for the queue to show.
+    pub params: serde_json::Value,
+    pub asked_by: Option<AskedBy>,
+    /// Whether `f` looks at its cancel flag.
+    pub cancellable: bool,
+    /// Where it waits its turn; without one it runs at once.
+    pub lane: Option<Lane>,
 }
 
 /// How often progress reaches clients when only the message moves: melt reports every frame.
 const PROGRESS_EVERY: std::time::Duration = std::time::Duration::from_millis(250);
 
-/// Every job is created here, and ends here.
-fn spawn_inner<F>(state: Arc<AppState>, kind: &str, params: serde_json::Value, asked_by: Option<AskedBy>, stop: Stop, f: F) -> u64
+/// Run `f`, blocking work that reports its progress and answers in JSON, as a job. Every job is
+/// created here, and ends here.
+pub fn spawn<F>(state: &Arc<AppState>, new: New, f: F) -> u64
 where
-    F: FnOnce(&dyn Fn(u8, &str), &AtomicBool) -> anyhow::Result<serde_json::Value> + Send + 'static,
+    F: FnOnce(&Arc<AppState>, &dyn Fn(u8, &str), &AtomicBool) -> anyhow::Result<serde_json::Value> + Send + 'static,
 {
-    let id = state.jobs.next.fetch_add(1, Ordering::SeqCst) + 1;
-    let cancellable = stop != Stop::Never;
-    // Only a cancellable job can wait for a turn; anything else starts at once.
-    let (start, message) = if cancellable { (JobState::Queued, "queued") } else { (JobState::Running, "starting") };
-    let job = Job { id, kind: kind.to_string(), state: start, percent: 0, message: String::new(), result: serde_json::Value::Null, cancellable, params, asked_by }.with_state(start, message);
+    let New { kind, params, asked_by, cancellable, lane } = new;
+    let (start, message) = if lane.is_some() { (JobState::Queued, "queued") } else { (JobState::Running, "starting") };
     let flag = Arc::new(AtomicBool::new(false));
-    if cancellable {
-        lock(&state.jobs.cancels).insert(id, flag.clone());
-    }
-    {
+    let job = {
         let mut table = lock(&state.jobs.table);
+        let id = state.jobs.next.fetch_add(1, Ordering::SeqCst) + 1;
+        if cancellable {
+            lock(&state.jobs.cancels).insert(id, flag.clone());
+        }
+        // Here rather than in the job's thread, so a lane's order is the order asked for.
+        if let Some(lane) = lane {
+            lock(&state.jobs.queue(lane).ids).push_back(id);
+        }
         // Keep the table bounded: drop the oldest finished jobs beyond a hundred.
         if table.len() >= 100 {
             let mut done: Vec<u64> = table.iter().filter(|(_, j)| j.state.is_final()).map(|(k, _)| *k).collect();
@@ -323,35 +288,46 @@ where
                 table.remove(&k);
             }
         }
+        let job = Job { id, kind: kind.to_string(), state: start, percent: 0, message: message.into(), result: serde_json::Value::Null, cancellable, params, asked_by };
         table.insert(id, job.clone());
-    }
+        job
+    };
+    let id = job.id;
     // Said at once, or a queued render would be invisible until its turn.
     let _ = state.events.send(Event::Job(job.clone()));
+    let state = state.clone();
     tokio::task::spawn_blocking(move || {
-        // As it is from its first report on.
-        let job = Job { cancellable: stop == Stop::Always, ..job };
         let publish = |job: Job| {
             lock(&state.jobs.table).insert(id, job.clone());
             let _ = state.events.send(Event::Job(job));
         };
-        // (when last published, percent, still queued)
-        let last = std::cell::Cell::new((std::time::Instant::now(), 0u8, job.state == JobState::Queued));
+        // When last published, and the percentage.
+        let last = std::cell::Cell::new(None::<(std::time::Instant, u8)>);
         let progress = |percent: u8, message: &str| {
-            let (at, was, queued) = last.get();
-            if queued && stop == Stop::WhileQueued {
-                lock(&state.jobs.cancels).remove(&id);
-            }
-            if queued || percent != was || at.elapsed() >= PROGRESS_EVERY {
-                last.set((std::time::Instant::now(), percent, false));
+            if last.get().is_none_or(|(at, was)| percent != was || at.elapsed() >= PROGRESS_EVERY) {
+                last.set(Some((std::time::Instant::now(), percent)));
                 publish(Job { percent, ..job.clone() }.with_state(JobState::Running, message));
             }
         };
+        let queue = lane.map(|l| state.jobs.queue(l));
         // A panic is a failure like any other: a job left running would never end.
-        let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| f(&progress, &flag))).unwrap_or_else(|_| Err(anyhow::anyhow!("the job panicked")));
-        let percent = last.get().1;
+        let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            if let Some(queue) = queue {
+                queue.wait(id, &flag);
+                anyhow::ensure!(!flag.load(Ordering::SeqCst), "cancelled");
+                progress(0, "starting");
+            }
+            f(&state, &progress, &flag)
+        }))
+        .unwrap_or_else(|_| Err(anyhow::anyhow!("the job panicked")));
+        if let Some(queue) = queue {
+            queue.leave(id);
+        }
+        let percent = last.get().map_or(0, |(_, p)| p);
+        // One that finished before it saw its cancel is done: what it did stands.
         let end = match outcome {
-            _ if flag.load(Ordering::SeqCst) => Job { percent, ..job.clone() }.with_state(JobState::Cancelled, "cancelled"),
             Ok(result) => Job { percent: 100, result, ..job.clone() }.with_state(JobState::Done, "done"),
+            Err(_) if flag.load(Ordering::SeqCst) => Job { percent, ..job.clone() }.with_state(JobState::Cancelled, "cancelled"),
             Err(e) => Job { percent, ..job.clone() }.with_state(JobState::Failed, format!("{e:#}")),
         };
         publish(end);
@@ -360,7 +336,6 @@ where
     });
     id
 }
-
 
 /// The blueprint a transcript lands in. Its `cues` var is the transcript; the rest is looks.
 const SUBTITLES_BLUEPRINT: &str = "subtitles";
@@ -409,14 +384,14 @@ pub const SPLIT_SECONDS: f64 = 60.0;
 
 /// Transcribe a media entry's audio and add the result to the bin as `subtitles` overlay entries
 /// under that media, cues in source seconds.
-pub fn transcribe(state: &AppState, req: &TranscribeRequest, progress: &dyn Fn(u8, &str)) -> anyhow::Result<serde_json::Value> {
+pub fn transcribe(state: &AppState, req: &TranscribeRequest, progress: &dyn Fn(u8, &str), cancel: &AtomicBool) -> anyhow::Result<serde_json::Value> {
     let Transcribable { bin, clip, path, folder: existing, split } = transcribable(state, req)?;
 
     progress(2, "extracting audio");
     let media = resolve_path(state, &path);
     // The model's own percentage, over most of the job: it is the part that takes minutes.
     let report = |p: u8| progress(5 + (p as u16 * 80 / 100) as u8, &format!("transcribing {p}%"));
-    let cues = state.transcriber.transcribe(&media, &state.config.cache_dir().join("transcripts"), &req.options, &report).map_err(|e| anyhow::anyhow!(e))?;
+    let cues = state.transcriber.transcribe(&media, &state.config.cache_dir().join("transcripts"), &req.options, &report, cancel).map_err(|e| anyhow::anyhow!(e))?;
     progress(90, "adding to the bin");
 
     // Copied outside the edit lock, and only once the words are in.
@@ -429,6 +404,8 @@ pub fn transcribe(state: &AppState, req: &TranscribeRequest, progress: &dyn Fn(u
     let lang_var = crate::overlays::resolve(state, &overlay).ok().and_then(|r| r.manifest.lang_var().map(String::from));
     let lang = req.options.language.clone().filter(|l| !l.is_empty() && l != "auto").zip(lang_var);
     let (outcome, rev, warnings) = state.apply_built(&req.origin, None, |p| {
+        // The last moment a cancel can mean anything.
+        anyhow::ensure!(!cancel.load(Ordering::SeqCst), "cancelled");
         // Everything below reads `p`, the project as it is now — never the snapshot above.
         let media_item = p.bin.get(&bin).ok_or_else(|| anyhow::anyhow!("`{bin}` is gone"))?;
         // The clip may have been moved, retrimmed or deleted while the model ran.
@@ -512,14 +489,8 @@ pub fn transcribe(state: &AppState, req: &TranscribeRequest, progress: &dyn Fn(u
     Ok(out)
 }
 
-/// [`transcribe`], once every transcription asked for earlier has finished.
-pub fn transcribe_in_turn(state: &AppState, req: &TranscribeRequest, progress: &dyn Fn(u8, &str), cancel: &AtomicBool) -> anyhow::Result<serde_json::Value> {
-    transcribable(state, req)?;
-    state.jobs.transcriptions.run(cancel, progress, || transcribe(state, req, progress))
-}
-
 /// What a [`TranscribeRequest`] comes to in the project as it is.
-struct Transcribable {
+pub(crate) struct Transcribable {
     bin: String,
     /// Its sequence and id.
     clip: Option<(String, String)>,
@@ -529,7 +500,7 @@ struct Transcribable {
     split: f64,
 }
 
-fn transcribable(state: &AppState, req: &TranscribeRequest) -> anyhow::Result<Transcribable> {
+pub(crate) fn transcribable(state: &AppState, req: &TranscribeRequest) -> anyhow::Result<Transcribable> {
     let project = read(&state.project).clone();
     let (bin, clip) = match (&req.bin, &req.clip) {
         (Some(bin), None) => (bin.clone(), None),
@@ -997,18 +968,8 @@ pub fn render_target(state: &AppState, req: &RenderRequest) -> anyhow::Result<(S
     Ok((sequence, preset, output))
 }
 
-/// Run `f` once every render asked for earlier has finished, reporting the start (which makes the
-/// job `running`).
-pub fn in_render_lane<T>(state: &AppState, cancel: &AtomicBool, progress: &dyn Fn(u8, &str), f: impl FnOnce() -> anyhow::Result<T>) -> anyhow::Result<T> {
-    state.jobs.renders.run(cancel, progress, f)
-}
-
-/// Render, once the lane is ours.
+/// Render, now: a job waits its turn in [`Lane::Renders`].
 pub fn render(state: &AppState, req: &RenderRequest, progress: &dyn Fn(u8, &str), cancel: &AtomicBool) -> anyhow::Result<serde_json::Value> {
-    in_render_lane(state, cancel, progress, || render_now(state, req, progress, cancel))
-}
-
-fn render_now(state: &AppState, req: &RenderRequest, progress: &dyn Fn(u8, &str), cancel: &AtomicBool) -> anyhow::Result<serde_json::Value> {
     let _cache = read(&state.cache_users);
     let (sequence, preset, output) = render_target(state, req)?;
     let project = read(&state.project).clone();

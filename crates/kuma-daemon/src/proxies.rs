@@ -164,10 +164,10 @@ pub fn start(state: &Arc<AppState>, scan: Scan) {
         return;
     }
     let Some((id, file, key)) = scan.missing.into_iter().find(|(.., key)| !making.skip.contains(key)) else { return };
-    let (st, dir, target) = (state.clone(), state.config.proxies_dir(), scan.target);
-    let params = serde_json::json!({ "bin": id, "path": file });
-    making.job = Some(crate::jobs::spawn_cancellable(state.clone(), "proxy", params, None, move |progress, cancel| {
-        let made = make(&dir, &file, &key, target, progress, cancel).with_context(|| format!("{}", file.display()));
+    let target = scan.target;
+    let new = crate::jobs::New { kind: "proxy", params: serde_json::json!({ "bin": id, "path": file }), cancellable: true, ..Default::default() };
+    making.job = Some(crate::jobs::spawn(state, new, move |st, progress, cancel| {
+        let made = make(&st.config.proxies_dir(), &file, &key, target, progress, cancel).with_context(|| format!("{}", file.display()));
         let stopped = cancel.load(Ordering::SeqCst);
         {
             let mut making = lock(&st.preview.making);
@@ -178,7 +178,7 @@ pub fn start(state: &Arc<AppState>, scan: Scan) {
         }
         // A cancel is a request to stop, not to move on to the next file.
         if !stopped {
-            make_next(&st);
+            make_next(st);
         }
         made
     }));

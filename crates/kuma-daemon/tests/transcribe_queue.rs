@@ -1,10 +1,10 @@
-//! Transcriptions run one at a time, first come first served.
+//! Transcriptions run one at a time, first come first served, and stop when cancelled.
 
 use std::path::Path;
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
-use kuma_daemon::jobs::{self, CancelError, JobState};
+use kuma_daemon::jobs::{self, JobState, Lane, New};
 use serde_json::{json, Value};
 
 mod common;
@@ -39,7 +39,7 @@ fn log(path: &Path, n: usize) -> Vec<String> {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn transcriptions_run_one_at_a_time_and_a_waiting_one_cancels() {
+async fn transcriptions_run_one_at_a_time_and_any_of_them_cancels() {
     if !kuma_overlay::media::ffprobe_available() {
         eprintln!("ffmpeg unavailable; skipping transcription queue test");
         return;
@@ -58,19 +58,12 @@ async fn transcriptions_run_one_at_a_time_and_a_waiting_one_cancels() {
     assert!(!fake.with_extension("probed").exists(), "every client asks for health at startup: it runs nothing");
     let runs = fake.with_extension("log");
     let go = |lang: &str| std::fs::write(fake.with_extension(format!("go-{lang}")), "").unwrap();
-    let talk = |lang: &str| {
-        let id = ask(&addr, json!({ "bin": "talk", "language": lang }));
-        std::thread::sleep(Duration::from_millis(100));
-        id
-    };
+    let talk = |lang: &str| ask(&addr, json!({ "bin": "talk", "language": lang }));
 
     let (release, held) = mpsc::channel::<()>();
-    let s2 = state.clone();
-    let render = jobs::spawn_cancellable(state.clone(), "render", Value::Null, None, move |progress, cancel| {
-        jobs::in_render_lane(&s2, cancel, progress, || {
-            let _ = held.recv();
-            Ok(Value::Null)
-        })
+    let render = jobs::spawn(&state, New { kind: "render", cancellable: true, lane: Some(Lane::Renders), ..Default::default() }, move |_, _, _| {
+        let _ = held.recv();
+        Ok(Value::Null)
     });
     wait_for(&state, render, "started", |j| j.state == JobState::Running);
 
@@ -79,27 +72,26 @@ async fn transcriptions_run_one_at_a_time_and_a_waiting_one_cancels() {
     std::thread::sleep(Duration::from_millis(500));
     assert_eq!(log(&runs, 1), ["start fr"], "one whisper at a time");
     let shown = |id| state.jobs.get(id).map(|j| (j.state, j.cancellable)).unwrap();
-    assert_eq!((shown(a), shown(b), shown(c)), ((JobState::Running, false), (JobState::Queued, true), (JobState::Queued, true)));
+    assert_eq!((shown(a), shown(b), shown(c)), ((JobState::Running, true), (JobState::Queued, true), (JobState::Queued, true)));
 
     let bad = ask(&addr, json!({ "bin": "nowhere" }));
     let refused = ended(&state, bad);
     assert_eq!((refused.state, refused.message.as_str()), (JobState::Failed, "no bin entry `nowhere`"));
 
-    assert!(matches!(jobs::cancel(&state, a), Err(CancelError::NotCancellable(_))), "nothing can stop a running whisper");
     jobs::cancel(&state, b).unwrap();
     assert_eq!(ended(&state, b).state, JobState::Cancelled);
-
     let d = talk("de");
     go("de");
-    go("fr");
-    assert_eq!(ended(&state, a).state, JobState::Done);
-    assert_eq!(log(&runs, 3), ["start fr", "end fr", "start en"], "the cancelled one never starts");
+    jobs::cancel(&state, a).unwrap();
+    assert_eq!(ended(&state, a).state, JobState::Cancelled);
+    assert_eq!(log(&runs, 2), ["start fr", "start en"], "the running one is stopped, the waiting one never starts");
+    assert!(state.project.read().unwrap().bin.keys().all(|id| !id.starts_with("talk-subs")), "a cancelled transcript is not in the bin");
     assert_eq!(shown(d).0, JobState::Queued);
     go("en");
     for id in [c, d] {
         assert_eq!(ended(&state, id).state, JobState::Done);
     }
-    assert_eq!(log(&runs, 6)[3..], ["end en", "start de", "end de"]);
+    assert_eq!(log(&runs, 5)[2..], ["end en", "start de", "end de"]);
 
     assert_eq!(shown(render).0, JobState::Running);
     release.send(()).unwrap();

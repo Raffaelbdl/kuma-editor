@@ -5,7 +5,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{mpsc, Arc};
 use std::time::{Duration, Instant};
 
-use kuma_daemon::jobs::{self, CancelError, JobState, RenderRequest};
+use kuma_daemon::jobs::{self, CancelError, JobState, Lane, New, RenderRequest};
 use kuma_daemon::AppState;
 
 mod common;
@@ -30,14 +30,12 @@ fn fixture() -> (Arc<AppState>, tempfile::TempDir) {
 }
 
 fn lane_job(state: &Arc<AppState>, release: mpsc::Receiver<()>, ran: Arc<AtomicBool>) -> u64 {
-    let s2 = state.clone();
-    jobs::spawn_cancellable(state.clone(), "render", serde_json::Value::Null, None, move |progress, cancel| {
-        jobs::in_render_lane(&s2, cancel, progress, || {
-            ran.store(true, Ordering::SeqCst);
-            progress(10, "encoding");
-            let _ = release.recv();
-            Ok(serde_json::json!({}))
-        })
+    let new = New { kind: "render", cancellable: true, lane: Some(Lane::Renders), ..Default::default() };
+    jobs::spawn(state, new, move |_, progress, _| {
+        ran.store(true, Ordering::SeqCst);
+        progress(10, "encoding");
+        let _ = release.recv();
+        Ok(serde_json::json!({}))
     })
 }
 
@@ -79,25 +77,40 @@ async fn only_a_running_cancellable_job_can_be_cancelled() {
     assert!(matches!(jobs::cancel(&state, 999), Err(CancelError::NotFound)));
 
     let (tx, rx) = mpsc::channel::<()>();
-    let plain = jobs::spawn(state.clone(), "bake", move |_| {
+    let plain = jobs::spawn(&state, New { kind: "bake", ..Default::default() }, move |_, _, _| {
         let _ = rx.recv();
         Ok(serde_json::Value::Null)
     });
     assert!(matches!(jobs::cancel(&state, plain), Err(CancelError::NotCancellable(_))));
     tx.send(()).unwrap();
 
-    let quick = jobs::spawn_cancellable(state.clone(), "render", serde_json::Value::Null, None, |_, _| Ok(serde_json::Value::Null));
+    let quick = jobs::spawn(&state, New { kind: "render", cancellable: true, ..Default::default() }, |_, _, _| Ok(serde_json::Value::Null));
     ended(&state, quick);
     assert!(matches!(jobs::cancel(&state, quick), Err(CancelError::Finished(_))));
+}
+
+/// Finished before it saw the cancel: what it did stands, so it is not said to be cancelled.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_cancel_too_late_to_stop_a_job_leaves_it_done() {
+    let (state, _dir) = fixture();
+    let (tx, rx) = mpsc::channel::<()>();
+    let id = jobs::spawn(&state, New { kind: "render", cancellable: true, ..Default::default() }, move |_, _, _| {
+        let _ = rx.recv();
+        Ok(serde_json::json!("made"))
+    });
+    jobs::cancel(&state, id).unwrap();
+    tx.send(()).unwrap();
+    let job = ended(&state, id);
+    assert_eq!((job.state, job.result), (JobState::Done, serde_json::json!("made")));
 }
 
 #[tokio::test(flavor = "multi_thread")]
 async fn clearing_forgets_finished_jobs_and_keeps_live_ones() {
     let (state, _dir) = fixture();
-    let finished = jobs::spawn(state.clone(), "bake", |_| Ok(serde_json::Value::Null));
+    let finished = jobs::spawn(&state, New { kind: "bake", ..Default::default() }, |_, _, _| Ok(serde_json::Value::Null));
     ended(&state, finished);
     let (tx, rx) = mpsc::channel::<()>();
-    let live = jobs::spawn(state.clone(), "bake", move |_| {
+    let live = jobs::spawn(&state, New { kind: "bake", ..Default::default() }, move |_, _, _| {
         let _ = rx.recv();
         Ok(serde_json::Value::Null)
     });
@@ -116,9 +129,7 @@ async fn a_cancelled_render_stops_melt_and_leaves_nothing() {
     let (state, dir) = fixture();
     let output = dir.path().join("renders/out.mp4");
     let req = RenderRequest { preset: "draft".into(), output: Some(output.clone()), ..Default::default() };
-    let (_, preset, _) = jobs::render_target(&state, &req).unwrap();
-    let s2 = state.clone();
-    let id = jobs::spawn_cancellable(state.clone(), "render", serde_json::json!({ "preset": preset.id }), None, move |p, c| jobs::render(&s2, &req, p, c));
+    let id = jobs::spawn(&state, New { kind: "render", cancellable: true, ..Default::default() }, move |st, p, c| jobs::render(st, &req, p, c));
     let job = wait_for(&state, id, "encoding", |j| j.state.is_final() || j.percent >= 50);
     assert!(!job.state.is_final(), "finished before it could be cancelled: {job:?}");
     jobs::cancel(&state, id).unwrap();

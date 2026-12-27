@@ -10,7 +10,6 @@ const run = promisify(execFile);
 
 /** Where a hand-run `kuma serve` and `kuma mcp` look by default. */
 const DEFAULT_PORT = 7455;
-const DEFAULT_URL = `http://127.0.0.1:${DEFAULT_PORT}`;
 const START_TIMEOUT_MS = 30_000;
 const KILL_GRACE_MS = 4_000;
 
@@ -79,7 +78,7 @@ export interface Running {
   answering: boolean;
 }
 
-/** Every kuma daemon on this machine, by `kuma servers --json`. */
+/** Every kuma daemon on this machine, by `kuma servers --json`, which asks each what it serves. */
 export async function running(bin: string, timeoutMs = 10_000): Promise<Running[]> {
   let parsed: unknown;
   try {
@@ -97,15 +96,6 @@ export async function running(bin: string, timeoutMs = 10_000): Promise<Running[
       started: typeof x.started === "number" ? x.started : null,
       answering: x.answering !== false,
     }));
-}
-
-/** The daemon already serving `projectFile`, wherever it listens, or null. */
-async function alreadyServing(bin: string, projectFile: string): Promise<string | null> {
-  if (await serves(DEFAULT_URL, projectFile)) return DEFAULT_URL;
-  const mine = realpath(projectFile);
-  const candidates = (await running(bin)).filter((r) => r.url !== DEFAULT_URL && r.answering && realpath(r.project) === mine);
-  for (const r of candidates) if (await serves(r.url, projectFile)) return r.url;
-  return null;
 }
 
 async function portFree(port: number): Promise<boolean> {
@@ -137,8 +127,8 @@ async function choosePort(): Promise<number> {
 
 export async function start(opts: StartOptions): Promise<Daemon> {
   const projectFile = path.resolve(opts.projectFile);
-  const theirs = await alreadyServing(opts.bin, projectFile);
-  if (theirs) return { projectFile, url: theirs, child: null, log: [] };
+  const theirs = (await running(opts.bin)).find((r) => r.answering && sameFile(r.project, projectFile));
+  if (theirs) return { projectFile, url: theirs.url, child: null, log: [] };
   const port = await choosePort();
   const url = `http://127.0.0.1:${port}`;
 

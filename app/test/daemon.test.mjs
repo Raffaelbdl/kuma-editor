@@ -2,9 +2,8 @@
 // project.
 
 import { strict as assert } from "node:assert";
-import { after, describe, it } from "node:test";
+import { describe, it } from "node:test";
 import fs from "node:fs";
-import http from "node:http";
 import path from "node:path";
 import { createRequire } from "node:module";
 import { scratch } from "./helpers.mjs";
@@ -27,21 +26,6 @@ esac
 exit 2
 `, 0o755);
   return { bin, served: () => fs.existsSync(mark) };
-}
-
-async function fakeDaemon(project) {
-  const srv = http.createServer((req, res) => {
-    if (req.url === "/api/health") {
-      res.setHeader("content-type", "application/json");
-      res.end(JSON.stringify({ ok: true, project }));
-    } else {
-      res.statusCode = 404;
-      res.end();
-    }
-  });
-  await new Promise((r) => srv.listen(0, "127.0.0.1", r));
-  after(() => srv.close());
-  return `http://127.0.0.1:${srv.address().port}`;
 }
 
 const project = (name) => write(`${name}.kuma.json`, "{}");
@@ -76,7 +60,7 @@ describe("running", () => {
 describe("start", () => {
   it("joins a daemon already serving the project on a spare port", async () => {
     const file = project("joined");
-    const url = await fakeDaemon(file);
+    const url = "http://127.0.0.1:41234";
     const kuma = fakeKuma("joins", JSON.stringify([{ url, project: file, pid: 1, started: 1, revision: 0, answering: true }]));
     const d = await daemon.start({ bin: kuma.bin, repo: tmp, projectFile: file, onExit: () => {} });
     assert.equal(d.url, url);
@@ -84,10 +68,9 @@ describe("start", () => {
     assert.equal(kuma.served(), false, "no second writer was started");
   });
 
-  it("does not join a note whose daemon now serves another project", async () => {
-    const file = project("mine");
-    const url = await fakeDaemon(project("theirs"));
-    const kuma = fakeKuma("stale", JSON.stringify([{ url, project: file, pid: 1, started: 1, revision: 0, answering: true }]));
+  it("does not join one that does not answer", async () => {
+    const file = project("hung");
+    const kuma = fakeKuma("hangs", JSON.stringify([{ url: "http://127.0.0.1:41234", project: file, pid: 1, started: 1, revision: null, answering: false }]));
     await assert.rejects(daemon.start({ bin: kuma.bin, repo: tmp, projectFile: file, onExit: () => {} }));
     assert.equal(kuma.served(), true, "it fell through to starting its own");
   });

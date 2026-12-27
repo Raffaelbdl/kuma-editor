@@ -105,6 +105,9 @@ Keep the video in a script that builds the project, and let kuma apply the diffe
 
 ## Review loop
 
+- **Review your own cut before anyone sees it**: render a draft, lay it out as sheets of
+  frames, have a fresh agent that did not make it judge them, then fix what holds up.
+  `references/review.md` has the commands and the brief to give that agent.
 - **Feedback arrives as markers.** A person reviewing in the editor presses P and types a
   comment: a marker with a label, which `list_markers` lists with an id (and "see the
   markers" means the same thing); the ones still `waiting` are what is asked of you. Sample
@@ -176,4 +179,5 @@ a venv: `python3 -m venv .venv && .venv/bin/pip install numpy pillow fonttools`.
 - `references/pacing.md`: readable text, hooks, beats, punch-ins, trimming
 - `references/storyboard-as-code.md`: a video as a script, stable ids, cuts, applying a plan
 - `references/japanese-type.md`: CJK fonts, fallback, glyph forms, glossing words
+- `references/review.md`: judging a finished cut before showing it, with a fresh agent
 - `references/render-and-review.md`: costs, presets, versions, the checklist with commands

@@ -31,7 +31,8 @@ Dependencies (Debian/Ubuntu): `libmlt++-dev libmlt-dev libsdl2-dev libturbojpeg0
 ```
 
 Audio goes to the default SDL2 device, opened at 48 kHz stereo (the engine mixes at that
-rate whatever the project's `sample_rate`). The sound is the clock. Its thread keeps
+rate whatever the project's `sample_rate`). MLT is asked for float, as in a render, and the
+mix becomes 16-bit only as it is queued for the device, held at full scale. The sound is the clock. Its thread keeps
 about three frames of sound in the ring, from the audio graph, or silence when there is
 none, so the clock always runs. The picture's thread shows the frame the samples played so
 far have reached: ahead of it, it waits; behind it, it skips to it, so a slow picture drops

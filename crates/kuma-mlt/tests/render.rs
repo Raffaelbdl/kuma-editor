@@ -422,7 +422,7 @@ fn a_limiter_holds_its_ceiling_on_the_master_and_on_each_placement() {
     }
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path();
-    ffmpeg(&["-f", "lavfi", "-i", "anoisesrc=color=pink:amplitude=0.3:duration=4:sample_rate=48000", "-c:a", "pcm_s16le", &root.join("noise.wav").to_string_lossy()]);
+    ffmpeg(&["-f", "lavfi", "-i", "anoisesrc=color=pink:amplitude=0.3:duration=4:sample_rate=48000:seed=131", "-c:a", "pcm_s16le", &root.join("noise.wav").to_string_lossy()]);
     let master = |effects: serde_json::Value| small_project(serde_json::json!({
         "noise": { "source": { "path": "noise.wav", "kind": "audio" } },
         "main": { "source": { "effects": effects, "tracks": [
@@ -435,6 +435,10 @@ fn a_limiter_holds_its_ceiling_on_the_master_and_on_each_placement() {
     assert!(peak(&loud) > 1.4 * ceiling, "the gain alone must go over, or the limiter has nothing to do: {}", peak(&loud));
     assert!(peak(&held) <= ceiling + 1e-4, "peak {} over the ceiling {ceiling}", peak(&held));
     assert_eq!(held.len(), loud.len());
+    // Over full scale the mix is still whole, so a limiter after the gain holds peaks and
+    // not what clipping left of them.
+    let over = sound(root, &master(serde_json::json!([ { "type": "volume", "gain": 10 } ])), "over");
+    assert!(peak(&over) > 1.5 && (peak(&over) / peak(&loud) - 5.0).abs() < 1e-3, "peak {} of a gain five times that of {}", peak(&over), peak(&loud));
 
     // A sequence with a limiter, placed twice at once with different cuts.
     let placed = |a: bool, b: bool| small_project(serde_json::json!({
@@ -450,10 +454,11 @@ fn a_limiter_holds_its_ceiling_on_the_master_and_on_each_placement() {
     let (one, two, both) = (sound(root, &placed(true, false), "one"), sound(root, &placed(false, true), "two"), sound(root, &placed(true, true), "both"));
     assert!(peak(&one) <= 10f32.powf(-12.0 / 20.0) + 1e-4, "{}", peak(&one));
     assert_eq!((one.len(), two.len()), (both.len(), both.len()));
-    // Within two steps of 16-bit sound (6e-5 measured), which is how MLT mixes; the same
-    // stage moved onto the shared tractor measured 0.47.
+    // Float rounding apart (3e-11 measured); the same stage moved onto the shared tractor
+    // measured 0.47. The seed is one whose noise a mix handed over in 16 bits got wrong, by
+    // 0.015: rounding the limiter's input tips it onto another way down to its ceiling.
     let worst = both.iter().zip(one.iter().zip(&two)).map(|(s, (a, b))| (s - (a + b)).abs()).fold(0.0, f32::max);
-    assert!(worst < 1e-3, "two placements at once differ from the two alone, added, by {worst}");
+    assert!(worst < 1e-6, "two placements at once differ from the two alone, added, by {worst}");
 }
 
 /// A clip asking for more frames than its source has used to have its entry cut short by

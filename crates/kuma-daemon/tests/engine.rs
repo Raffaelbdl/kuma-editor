@@ -9,7 +9,7 @@ use std::sync::mpsc::{channel, Receiver, RecvTimeoutError};
 use std::time::{Duration, Instant};
 
 use kuma_daemon::preview;
-use kuma_mlt::{compile, CompileOptions, Streams};
+use kuma_mlt::{compile, presets, CompileOptions, RenderJob, Streams, Tuning};
 use serde_json::json;
 
 #[derive(Debug)]
@@ -39,6 +39,11 @@ fn headless() -> bool {
 
 impl Engine {
     fn start(bin: &Path) -> Engine {
+        Self::start_with(bin, &[("SDL_AUDIODRIVER", "dummy")])
+    }
+
+    /// `audio` says, in SDL's own variables, where the sound goes.
+    fn start_with(bin: &Path, audio: &[(&str, &str)]) -> Engine {
         let mut cmd = if headless() {
             let mut c = Command::new("xvfb-run");
             c.arg("-a").arg(bin);
@@ -46,7 +51,7 @@ impl Engine {
         } else {
             Command::new(bin)
         };
-        cmd.env("LC_NUMERIC", "C").env("SDL_VIDEODRIVER", "dummy").env("SDL_AUDIODRIVER", "dummy");
+        cmd.env("LC_NUMERIC", "C").env("SDL_VIDEODRIVER", "dummy").envs(audio.iter().copied());
         let mut child = cmd.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().unwrap();
         let stdin = child.stdin.take().unwrap();
         let mut rd = BufReader::new(child.stdout.take().unwrap());
@@ -343,5 +348,99 @@ fn a_baked_overlay_seeks_backwards() {
         e.send(&format!("seek {f}"));
         let grey = grey_at_centre(root, &e.frame(f));
         assert!((grey - 4 * f).abs() <= 4, "timeline frame {f} shows bake frame ≈{}", grey / 4);
+    }
+}
+
+/// What the engine hands the sound device when `graph` plays from `from` to its end, both
+/// channels interleaved, from the first sample that is not silence. SDL's `disk` driver
+/// writes it down; it is told to take twice as long as the sound lasts, so a busy machine
+/// does not run the ring dry. `None` (said) when this SDL has no such driver: skip.
+fn played(bin: &Path, root: &Path, graph: &Path, from: i64) -> Option<Vec<i16>> {
+    let raw = root.join("played.raw");
+    let _ = std::fs::remove_file(&raw);
+    let mut e = Engine::start_with(bin, &[("SDL_AUDIODRIVER", "disk"), ("SDL_DISKAUDIOFILE", raw.to_str().unwrap()), ("SDL_DISKAUDIODELAY", "43")]);
+    if !raw.is_file() {
+        eprintln!("SDL has no disk audio driver; skipping");
+        return None;
+    }
+    e.send(&format!("load-audio {}", graph.display()));
+    e.expect_line("ok loaded audio", Duration::from_secs(20));
+    e.send(&format!("seek {from}"));
+    e.send("play");
+    e.expect_line("ok end", Duration::from_secs(30));
+    drop(e); // quits, which writes the file out
+    let bytes = std::fs::read(&raw).unwrap();
+    Some(from_first_sound(bytes.chunks_exact(2).map(|s| i16::from_ne_bytes([s[0], s[1]])).collect()))
+}
+
+/// The same from melt, mixed in float to the end and only then taken down to 16 bits.
+fn rendered(root: &Path, graph: &Path, from: usize) -> Vec<i16> {
+    let wav = root.join("rendered.wav");
+    let job = RenderJob {
+        mlt_file: graph.to_path_buf(),
+        output: wav.clone(),
+        preset: &presets::AUDIO_ONLY,
+        range: None,
+        tuning: Tuning { threads: Some(1), ..Tuning::default() },
+        extra: vec![],
+    };
+    kuma_mlt::render(&job, &std::sync::atomic::AtomicBool::new(false), |_| {}).expect("melt render");
+    let raw = Command::new("ffmpeg").args(["-v", "error", "-i"]).arg(&wav).args(["-f", "f32le", "-"]).output().unwrap().stdout;
+    let sample = |s: &[u8]| (f32::from_le_bytes([s[0], s[1], s[2], s[3]]) * 32768.0).round().clamp(-32768.0, 32767.0) as i16;
+    from_first_sound(raw.chunks_exact(4).skip(from * 48000 / 30 * 2).map(sample).collect())
+}
+
+/// `s` without the silent stereo samples it starts with.
+fn from_first_sound(mut s: Vec<i16>) -> Vec<i16> {
+    let first = s.chunks_exact(2).position(|c| c != [0, 0]).expect("only silence");
+    s.split_off(first * 2)
+}
+
+/// The largest difference between what was played and what is rendered, over all of the
+/// latter's samples.
+fn furthest(played: &[i16], rendered: &[i16]) -> i32 {
+    assert!(rendered.len() > 20_000 && played.len() >= rendered.len(), "{} samples played of {}", played.len(), rendered.len());
+    played.iter().zip(rendered).map(|(a, b)| (*a as i32 - *b as i32).abs()).max().unwrap()
+}
+
+/// The preview sounds as the render does (*The preview mixes in float too* in
+/// docs/decisions.md): a master's gain may go far over full scale and the limiter after it
+/// still gets the whole wave, and a mix left over full scale is held there, never wrapped.
+#[test]
+fn a_hot_master_previews_as_it_renders() {
+    let Some(bin) = engine_bin() else { return };
+    if !preview::has_bin("melt") {
+        eprintln!("melt missing; skipping");
+        return;
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let tone = "aevalsrc=0.5*sin(2*PI*440*t)|0.4*sin(2*PI*300*t):s=48000:d=1".to_string();
+    kuma_overlay::media::ffmpeg(&["-f".into(), "lavfi".into(), "-i".into(), tone, "-c:a".into(), "pcm_f32le".into(), root.join("tone.wav").to_string_lossy().into_owned()]).expect("ffmpeg");
+    // Twelve decibels up: peaks at twice full scale.
+    let master = |name: &str, effects: serde_json::Value| {
+        let p: kuma_core::Project = serde_json::from_value(json!({
+            "fps": 30, "width": SIZE.0, "height": SIZE.1,
+            "bin": {
+                "tone": { "source": { "path": "tone.wav", "kind": "audio" } },
+                "main": { "source": { "effects": effects, "tracks": [
+                    { "id": "a1", "kind": "audio", "clips": [ { "id": "c1", "start": 0, "end": 1, "bin": "tone" } ] }
+                ] } }
+            }
+        }))
+        .unwrap();
+        let mut opts = CompileOptions::new(root);
+        opts.streams = Streams::Audio;
+        let path = root.join(name);
+        std::fs::write(&path, compile(&p, &opts).unwrap()).unwrap();
+        path
+    };
+    let limited = master("limited.mlt", json!([ { "type": "volume", "gain": 4 }, { "type": "limiter", "ceiling": -6 } ]));
+    let over = master("over.mlt", json!([ { "type": "volume", "gain": 4 } ]));
+
+    for (graph, from) in [(&limited, 0), (&over, 0), (&over, 12)] {
+        let Some(heard) = played(&bin, root, graph, from) else { return };
+        let off = furthest(&heard, &rendered(root, graph, from as usize));
+        assert!(off <= 2, "{} from frame {from}: the preview is {off} steps of 16-bit sound from the render", graph.display());
     }
 }

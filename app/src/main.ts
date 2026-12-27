@@ -8,6 +8,7 @@ import * as daemon from "./daemon";
 import type { Daemon } from "./daemon";
 import * as projects from "./projects";
 import { Recents, describe, nameOf } from "./recents";
+import type { AppInfo, NewProject, RunningRow } from "./types";
 import { Kuma, repoWarnings, resolveKuma, uiBuildProblem } from "./kuma";
 
 const APP_DIR = path.resolve(__dirname, "..");
@@ -221,7 +222,6 @@ function rebuildMenu() {
     .map((r) => ({
       label: r.missing ? `${r.name} (missing)` : r.name,
       enabled: !r.missing,
-      toolTip: r.path,
       click: () => void openProject(r.path),
     }));
   if (recentItems.length) recentItems.push({ type: "separator" }, { label: "Clear Menu", click: () => { recents.clear(); rebuildMenu(); launcher?.webContents.send("recents:changed"); } });
@@ -296,7 +296,7 @@ function rebuildMenu() {
         { role: "togglefullscreen" },
       ],
     },
-    { label: "Window", submenu: [{ role: "minimize" }, { role: "zoom" }, { type: "separator" }, { role: "front" }] },
+    { label: "Window", submenu: [{ role: "minimize" }] },
     {
       label: "Help",
       submenu: [
@@ -352,7 +352,7 @@ async function newProjectFlow() {
 // ---------------------------------------------------------------- ipc
 
 function wireIpc() {
-  ipcMain.handle("app:info", () => ({
+  ipcMain.handle("app:info", (): AppInfo => ({
     version: app.getVersion(),
     kuma: kuma ? { bin: kuma.bin, repo: kuma.repo, version: kuma.version } : null,
     error: kumaError,
@@ -375,12 +375,11 @@ function wireIpc() {
   /** The daemons already running on this machine — a `kuma mcp` an agent started, a `kuma
    *  serve` in a terminal, this shell's own — so the launcher can offer to open them. One
    *  opened from here is attached to, never doubled (`daemon.start`). */
-  ipcMain.handle("running:list", async () => {
+  ipcMain.handle("running:list", async (): Promise<RunningRow[]> => {
     if (!kuma) return [];
     const open = new Map([...editors.values()].map((d) => [d.projectFile, d]));
     return (await daemon.running(kuma.bin)).map((r) => {
       const here = open.get(daemon.realpath(r.project));
-      // `open`: in a window of this shell; `owned`: this shell also started it.
       return { ...r, ...describe(r.project), open: !!here, owned: !!here?.child };
     });
   });
@@ -392,7 +391,7 @@ function wireIpc() {
 
   ipcMain.handle("project:preview-path", (_e, parentDir: string, name: string) => projects.projectFileFor(parentDir, name));
 
-  ipcMain.handle("project:create", async (_e, spec: projects.NewProject) => {
+  ipcMain.handle("project:create", async (_e, spec: NewProject) => {
     if (!kuma) throw new Error(kumaError ?? "kuma is not available");
     await openProject(await projects.create(kuma.bin, kuma.repo, spec));
   });

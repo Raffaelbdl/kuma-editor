@@ -4,19 +4,9 @@ import { execFile } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { promisify } from "node:util";
+import type { NewProject } from "./types";
 
 const run = promisify(execFile);
-
-export interface NewProject {
-  /** Directory the project folder is created in. */
-  parentDir: string;
-  /** Folder and file name; `<parentDir>/<name>/<name>.kuma.json`. */
-  name: string;
-  width: number;
-  height: number;
-  /** `30`, `29.97` or `30000/1001` — passed through to `kuma init` as typed. */
-  fps: string;
-}
 
 /** Slug for a folder and a `<name>.kuma.json` that will not need quoting. */
 export function slug(name: string): string {

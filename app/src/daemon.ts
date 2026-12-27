@@ -5,6 +5,7 @@ import net from "node:net";
 import fs from "node:fs";
 import path from "node:path";
 import { promisify } from "node:util";
+import type { Running } from "./types";
 
 const run = promisify(execFile);
 
@@ -62,20 +63,6 @@ function sameFile(a: string, b: string): boolean {
 async function serves(url: string, projectFile: string): Promise<boolean> {
   const h = await health(url);
   return typeof h?.project === "string" && sameFile(h.project, projectFile);
-}
-
-/** One daemon as `kuma servers --json` reports it. */
-export interface Running {
-  /** Where its editor is: `http://127.0.0.1:<port>`. */
-  url: string;
-  /** The project file it serves, absolute. */
-  project: string;
-  /** Null for a daemon on 7455 that left no note (one from before notes). */
-  pid: number | null;
-  /** Seconds since the epoch. */
-  started: number | null;
-  /** False when its port is held but `/api/health` did not answer in time: busy, or hung. */
-  answering: boolean;
 }
 
 /** Every kuma daemon on this machine, by `kuma servers --json`, which asks each what it serves. */

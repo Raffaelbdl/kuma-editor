@@ -39,11 +39,6 @@ function refreshDesktopDatabase() {
   }
 }
 
-if (process.platform !== "linux") {
-  console.error("install-desktop: only freedesktop (Linux) desktops are supported");
-  process.exit(1);
-}
-
 if (process.argv.includes("--uninstall")) {
   for (const f of [desktopFile, iconFile, binFile, profileFile]) {
     fs.rmSync(f, { force: true });

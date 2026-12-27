@@ -1,54 +1,11 @@
 // The launcher page.
 
-interface Recent {
-  path: string;
-  name: string;
-  openedAt: number;
-  width?: number;
-  height?: number;
-  fps?: string;
-  missing?: boolean;
-}
-
-/** A daemon already serving a project on this machine (`kuma servers`). */
-interface Running {
-  url: string;
-  project: string;
-  name: string;
-  pid: number | null;
-  /** Seconds since the epoch. */
-  started: number | null;
-  answering: boolean;
-  width?: number;
-  height?: number;
-  fps?: string;
-  missing?: boolean;
-  /** Already in a window of this app. */
-  open: boolean;
-  /** This app started it, rather than an agent's `kuma mcp` or a terminal's `kuma serve`. */
-  owned: boolean;
-}
-
-interface AppInfo {
-  version: string;
-  kuma: { bin: string; repo: string; version: string } | null;
-  error: string | null;
-  warnings: string[];
-  defaultParent: string;
-}
-
-interface NewProject {
-  parentDir: string;
-  name: string;
-  width: number;
-  height: number;
-  fps: string;
-}
+import type { AppInfo, NewProject, Recent, RunningRow } from "../src/types";
 
 interface LauncherBridge {
   info(): Promise<AppInfo>;
   recents(): Promise<Recent[]>;
-  running(): Promise<Running[]>;
+  running(): Promise<RunningRow[]>;
   forget(file: string): Promise<Recent[]>;
   clearRecents(): Promise<Recent[]>;
   pickProject(): Promise<string | null>;
@@ -110,13 +67,11 @@ const dropHint = document.getElementById("drop-hint")!;
 
 let info: AppInfo;
 let recents: Recent[] = [];
-let running: Running[] = [];
+let running: RunningRow[] = [];
 let filter = "";
 let view: "recents" | "new" = "recents";
 /** Redraw the projects page's two lists in place, set by `showRecents`. */
 let redrawLists = () => {};
-
-const MOD = navigator.platform.startsWith("Mac") ? "⌘" : "Ctrl ";
 
 /** A page: the one column the launcher reads in, with what is wrong with kuma on top. */
 function page(): HTMLElement {
@@ -133,7 +88,7 @@ function renderChrome() {
   const ready = !!info.kuma;
   const key = (label: string, k: string) => {
     const b = el("button");
-    b.append(label, el("kbd", "", `${MOD}${k}`));
+    b.append(label, el("kbd", "", `Ctrl ${k}`));
     return b;
   };
   const openBtn = key("open…", "O");
@@ -319,7 +274,7 @@ function uptime(started: number): string {
 }
 
 /** What the running list shows, uptimes included: a redraw is due when this changes. */
-const shownOf = (l: Running[]) => JSON.stringify(l.map((r) => [r, r.started ? uptime(r.started) : ""]));
+const shownOf = (l: RunningRow[]) => JSON.stringify(l.map((r) => [r, r.started ? uptime(r.started) : ""]));
 /** `shownOf` the list as last drawn. */
 let drawn = "";
 

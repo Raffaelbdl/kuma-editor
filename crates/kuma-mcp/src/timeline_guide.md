@@ -1,257 +1,153 @@
 # kuma timeline guide
 
-The timeline is a JSON project (get it with `get_project`, its
-JSON Schema with `get_schema`). Times are seconds (f64); clip `end` is exclusive; `fps` is rational.
-Tracks composite bottom-up, and overlays always draw over video: every overlay track comes after a
-sequence's video tracks (a video track after an overlay track is refused). Something an overlay must
-draw under, a still or a thumbnail, it draws itself, from a picture in its own folder. Edit with `apply_edits` (RFC 6902 JSON Patch) and pass the `base_revision`
-you read, so you never overwrite a human edit made meanwhile. Every edit is validated atomically and
-undoable; label your edits with `note`. A patch a script wrote goes in a file in the project, and
-`apply_edits` with `patch_path` applies it in one call, whatever its size. A script that builds the
-whole project writes it to a file and calls `apply_plan` (`kuma apply` on the command line), which
-compares documents as kuma stores them: a field at its default is no difference, and `kuma canonical
-plan.json` prints that form.
+## Editing
 
-Everything placeable lives in `bin`, keyed by a short id: media files (`{"source": {"path": …}}`),
-configured overlays (`{"source": {"overlay": "overlays/<name>", "vars": {…}}}`), colours, and *sequences*
-(`{"source": {"tracks": [...], "markers": [...]}}`). A clip is a *placement* of one entry: it carries
-`bin`, `start`, `end`, `in`, `speed` and `effects`, never a source of its own. So changing an
-overlay's text edits its bin entry and every placement follows; to vary the text, add a second entry.
-Add media with `add_media` rather than by hand: `paths` (or a folder, whose media files it adds and
-whose other files it lists as `skipped`) is one edit, with ids minted from the file names. A file
-replaced on disk keeps its old `meta` until `kuma reprobe` reads it again. `kuma unused` lists what
-no clip places, or what only sequences the master never reaches place; removing them is your patch.
-A picture with transparency (`meta.alpha`) shows what is below it, and the master's black where
-nothing is: a drawing made for a white page needs a white colour entry under it. An SVG is refused:
-rasterise it to a PNG, or show it from an overlay.
+- The project is JSON (`get_project`, schema `get_schema`). Times are seconds; a clip's `end` is
+  exclusive; `fps` is rational.
+- `apply_edits` takes a JSON Patch with the `base_revision` you read and a `note`, inline or from a
+  project file (`patch_path`). It lands whole or not at all.
+- `undo` takes back the last edit whoever made it, a person's included.
+- `apply_plan` (`kuma apply`) makes the project the document a script wrote. A field at its default
+  is no difference; `kuma canonical plan.json` prints the stored form.
+- `transcribe` and `sync_audio` take no `base_revision`: their edit is composed when it lands.
 
-An effect acts on the picture or the sound (`mlt` on either): `transform`, `crop`, `blur`, `color`,
-`grade`, `blend`, `fade` and `freeze` on what a clip shows, `volume`, `audio_fade`, `limiter`,
-`auto_level`, `high_pass`, `eq` and `compressor` on what it sounds. A colour, a
-still and an overlay never sound; nothing on an audio track shows. Put only what can act on the clip:
-anything else renders as nothing and comes back as a warning. Every effect with a quantity to move
-(`transform`, `crop`, `blur`, `color`, `volume`) has static values and optional `keyframes`,
-`[{t, <param>: value, ease?}]` with `t` from the clip's start; a parameter a key leaves out is
-the static value. `crop`'s `radius` is a fraction of *half* the shorter side of what the crop
-leaves (1 on a square is a circle), and the crop is of the whole frame: crop a letterboxed still
-to its own edges first. `freeze` `{t}` holds the frame the clip shows `t` s in (anything it
-places, sequences too) for the whole clip; its sound runs on (mute the clip to silence it), its
-other effects act on the held frame and still move. Split the clip to play, then hold.
-`grade`, `color` and `blur` take a `mask`: `{x, y, w, h}` — the rectangle `region` is, in
-composition pixels, so a region read off a sampled frame is a mask as it is — with `shape`
-(`ellipse`, the default, inscribed in it, or `rectangle`), `rotation` (degrees clockwise),
-`feather` (pixels of soft edge) and `invert` (act outside instead). The effect acts inside and
-leaves the rest as it was: a face blurred, a sky darkened, a vignette (an inverted ellipse
-with `exposure` down). A clip has one of each effect over its whole picture and any number
-masked, so each window is an effect of its own; `before: {"without": {"clips": [id],
-"effects": [i]}}` compares one of them. A mask moves with `keyframes: [{t, x?, y?, w?, h?,
-rotation?}]` (`t` from the clip's start, straight lines between keys, no `ease`): read the
-subject's region off frames sampled at the moments it turns, a key each.
-`grade` is a colour grade, every field neutral when left out, applied in this order:
-`input_lut` (a `.cube` under the project, say the maker's conversion of its log), `temperature`
-(-2..2, warmer/cooler; tungsten against daylight is about 1.5) and `tint` (-1..1, magenta/green), `exposure` (stops, -5..5), `lift`, `gamma` and
-`gain` (`{r, g, b}`, each -1..1: shadows, midtones, highlights; equal channels move brightness,
-unequal ones colour), `contrast` (0..3, 1 neutral), `blacks`, `shadows`, `highlights` and
-`whites` (-1..1 each, moving that part of the tonal range on every channel alike: 1 is a
-quarter of white), `curve` (`[[in, out], …]` in 0..1, a monotone cubic through `[0,0]` and
-`[1,1]`) then `curve_r`, `curve_g`, `curve_b` (the same, per channel), the curves of amounts
-(`[[x, amount], …]`, amount -1..1, 0 none): `hue_sat`, `hue_hue` (±1 is half a turn) and
-`hue_luma` against hue (x in turns round the vectorscope from +Cb, 0..1 and below 1, wrapping
-round — skin sits near 0.34), `luma_sat` and `sat_sat` against luma and saturation (through
-`[0,0]`, `[1,0]`), then `saturation` (0..3, 1 neutral) and `vibrance` (-1..1, saturation where
-there is little), then `look` (a `.cube`) mixed by `look_amount` (0..1). It is one LUT for the
-whole clip, except its light: `keyframes` may set `temperature`, `tint` and `exposure` (a walk
-from shade into sun, a drifting auto-exposure), and the rest holds; for more than the light,
-split the clip. A video or image **bin entry** takes `effects: [{"type": "grade", …}]` too —
-still, over the whole picture — applied before every clip that places it: a log conversion
-belongs there, and so does the grade that matches one camera to the rest; a clip's own grade
-then acts on that. **Before and after**: `sample_frames`
-takes `before` — `{"revision": N}` (the document before an edit: the revision
-`apply_edits` answered, less one) or `{"without": {"kinds": ["grade"], "clips"?: [...]}}` (one
-clip and `"effects": [i]` takes out just those of its effects) — and
-return each moment as a pair; with `tile` one sheet, a row per moment, before on the left. Check
-a grade at several moments of each clip it is on, not one.
-`auto_level` `{target (LUFS, -23), window (s, 3), max_gain, min_gain (dB, ±15)}` rides a
-drifting source's gain toward `target`, measured over the last `window`: no keyframes needed for
-a bed that swells and falls; it lags a sudden change by about a window, and after a seek it
-settles within one.
-`high_pass` `{freq (Hz, 80), poles (1 or 2: 6 or 12 dB an octave, 2)}` cuts rumble under a voice.
-`eq` `{bands: [{freq (Hz), gain (dB, ±24), width (octaves, 1)}]}` is peaking bands, one filter
-each. `compressor` `{threshold (dBFS, -20), ratio (3), attack (ms, 5), release (ms, 80), knee
-(dB, 2.8), makeup (dB, 0)}` brings loud syllables down towards quiet ones.
+## The bin, sequences and clips
 
-**A sound file's bin entry carries a chain on its source** (`/bin/<id>/effects`, absent until it
-has one): `high_pass`, `eq`, `compressor`, a still `volume` and `limiter`, each once, before
-every placement's own effects. The entry's `volume` acts at the chain's `volume` (first if none)
-and before the `limiter`; with a compressor, put a `volume` after it so the gain is its makeup.
-`normalize_audio {bin, target}` sets that `volume` to reach `target` LUFS through the chain, so
-put the chain on first.
+- `bin` holds everything placeable, by id: media `{"source": {"path": …}}`, overlays
+  `{"source": {"overlay": "overlays/<name>", "vars": {…}}}`, colours `{"source": {"color": …}}`,
+  sequences `{"source": {"tracks": […], "markers": […]}}`. `{"source": {"folder": true}}` only
+  organises, as do `parent` and `order`.
+- A clip places one entry: `bin`, `start`, `end`, `in`, `speed`, `effects`. Editing an overlay's
+  entry changes every placement; a second wording is a second entry.
+- There is no project-level `tracks`. `master` names the sequence that renders, so a clip is at
+  `/bin/<sequence>/source/tracks/<i>/clips/<j>`. Track and clip ids are unique project-wide.
+- A sequence can be placed on another. It cannot contain itself, change speed (render it and place
+  the file) or be placed empty.
+- Tracks stack bottom-up and every overlay track comes after the video tracks. A picture that must
+  sit over an overlay is drawn by the overlay.
+- A clip reading past its source shows the tracks below and is silent there.
+- Portrait is `width`/`height`: 1080×1920.
 
-**A recording made apart from the picture** (a wireless mic beside the camera):
-`sync_audio {pairs: [{clip, audio}]}`, each the camera clip (whole take, speed 1) and the mic's
-bin entry. One edit for all pairs: each mic under its clip on an audio track, the clip muted,
-both grouped. Check `confidence` (refused under 1.5) and `error_ms` (under half a frame). Sync
-before cutting: a cut of a group cuts both.
+**Media.** `add_media` takes `path`, `paths` or a folder as one edit and lists what it `skipped`; a
+named file that cannot be added refuses the call. SVG is refused: rasterise it. After replacing a file
+on disk, run `kuma reprobe`. `kuma unused` lists entries nothing places. A picture with transparency
+shows what is below it, else black: put a white colour clip under a drawing made for a white page.
 
-**A sequence's `effects` act on its mix** (`/bin/<seq>/source/effects`, always present):
-`volume`, `limiter`, `auto_level`, `high_pass`, `eq` and `compressor` only, keyframes in the
-sequence's own seconds, on every
-placement and when it is rendered itself. The master's are the master stage: e.g.
-`[{"type":"volume","gain":3.2},{"type":"limiter","ceiling":-2.5}]`. `limiter`
-`{ceiling (dBFS, -1), attack (ms, 5), release (ms, 50)}` holds sample peaks at the ceiling and
-never raises anything (the gain before it does); true peak lands up to about a dB over the
-ceiling, so check with `measure_audio`. It delays the sound by `attack`. There is no ducking:
-key the music's `volume` under the speech by hand.
+## Effects
 
-A clip may run past its source's end: the missing frames show the tracks below and are silent,
-and the validator warns only when a whole frame is missing.
+On the picture: `transform`, `crop`, `blur`, `color`, `grade`, `blend`, `fade`, `freeze`. On the sound:
+`volume`, `audio_fade`, `limiter`, `auto_level`, `high_pass`, `eq`, `compressor`. `mlt` on either. One
+that cannot act on its clip does nothing and comes back as a warning.
 
-**There is no project-level `tracks`.** A timeline is a sequence entry in the bin, and `master` names
-the one that gets rendered — so a clip lives at `/bin/<sequence>/source/tracks/<i>/clips/<j>`. A
-sequence placed on another sequence is a nested sequence: edit a part separately, then place it in
-the final cut. `in` offsets into it and trimming works as on any clip; two placements of one sequence
-share its content and keep their own effects. A sequence cannot contain itself (refused), cannot be
-sped up (MLT cannot time-warp a timeline: render it out and place the result as media), and must not
-be empty when placed. Track and clip ids are unique across the *whole project*, not per sequence.
-`sample_frames` and `render` take an optional `sequence` and default to the master.
+- **Keyframes** on `transform`, `crop`, `blur`, `color`, `volume`: `[{t, <param>: value, ease?}]`, `t`
+  from the clip's start. A parameter a key leaves out keeps its static value.
+- **crop** is in fractions of the whole frame, so crop a letterboxed still to its own edges first.
+  `radius` is a fraction of half the shorter side left (1 on a square is a circle).
+- **freeze** `{t}` holds the frame at `t` for the whole clip. Its sound runs on; its other effects
+  still move.
+- **mask** on `grade`, `color`, `blur`: `{x, y, w, h}` in composition pixels, as `sample_frames`' `rect` is, with
+  `shape` (`ellipse` by default, or `rectangle`), `rotation` (degrees clockwise), `feather` (pixels),
+  `invert`, and `keyframes: [{t, x?, y?, w?, h?, rotation?}]` (straight lines, no `ease`). A clip has
+  one of each effect over its whole picture, and any number masked.
+- **auto_level** `{target (LUFS, -23), window (s, 3), max_gain, min_gain (dB, ±15)}` evens out a
+  drifting source. It lags a sudden change by about a window.
+- **high_pass** `{freq (80 Hz), poles (1 or 2)}`. **eq** `{bands: [{freq, gain (dB, ±24), width
+  (octaves, 1)}]}`. **compressor** `{threshold (dBFS, -20), ratio (3), attack (ms, 5), release (ms, 80),
+  knee (dB, 2.8), makeup (dB, 0)}`.
+- **limiter** `{ceiling (dBFS, -1), attack (ms, 5), release (ms, 50)}` holds sample peaks; true peak can
+  land about a dB higher. It delays the sound by `attack`.
+- There is no ducking: key the music's `volume`.
 
-**Markers are notes on moments** (the schema's `Marker`: `t` in its own sequence's seconds, `label`
-the note, `origin` who left it — the daemon stamps it, never write it). A person adds one in the
-editor (P at the playhead) to point at what they want changed, so "see the markers" or "I left
-comments" means: `list_markers`, look at each moment with `sample_frames` and `times` (pass
-`sequence` for a marker on a nested one; in the master it falls at the placing clip's `start` + `t`
-− `in`), and act on each note. `list_markers` lists every sequence's markers, each with an id
-(`<sequence>@<t>`, e.g. `main@8.600`), its number in the editor, `author` (`user`, `agent`, `other`)
-and `waiting`: a person's comment no edit has answered yet — your requests. When an edit answers
-one, pass its id in `apply_edits`' `answers`, and the editor ticks it off against that revision.
-Leave a marker in place unless you are asked to clear it, and say which ones you handled. You can
-add markers too — a moment for the person to review, a TODO, a zone (two markers, its edges): they
-are listed as `author: "agent"`, yours, never waiting, so never answer your own.
+**grade** applies in this order, every field neutral when left out:
 
-If the project directory holds a `design-system/` folder, read `design-system/DESIGN.md` before
-authoring or restyling an overlay and take its colours, type, geometry and motion from there;
-`tokens.css` beside it is the same values as a `:root` block to copy into an overlay. Nothing is
-injected at runtime — a design system is a document, and applying it is your edit.
-`list_libraries` says what design systems the project's libraries offer and which one it carries;
-`apply_design_system` copies one in.
+| Field | Range |
+|---|---|
+| `input_lut` | a `.cube` under the project, such as the maker's log conversion |
+| `temperature`, `tint` | -2..2 warmer/cooler (tungsten to daylight ≈ 1.5), -1..1 magenta/green |
+| `exposure` | stops, -5..5 |
+| `lift`, `gamma`, `gain` | `{r, g, b}`, -1..1: shadows, midtones, highlights |
+| `contrast` | 0..3, 1 neutral |
+| `blacks`, `shadows`, `highlights`, `whites` | -1..1; 1 is a quarter of white |
+| `curve`, then `curve_r`, `curve_g`, `curve_b` | `[[in, out], …]` in 0..1, through [0,0] and [1,1] |
+| `hue_sat`, `hue_hue` (±1 is half a turn), `hue_luma` | `[[hue, amount], …]`, amount -1..1; hue in turns from +Cb, wrapping, 0..1 and below 1; skin ≈ 0.34 |
+| `luma_sat`, `sat_sat` | `[[x, amount], …]`, through [0,0] and [1,0] |
+| `saturation`, `vibrance` | 0..3 (1 neutral), -1..1 |
+| `look`, `look_amount` | a `.cube`, mixed 0..1 |
 
-When the user names a library to use ("use `/path/to/house-style`"), set it up before the first
-edit: `add_library`, read every file in the `docs` it returns, `apply_design_system` with its
-design system, then build from its blueprints and effect presets (`list_blueprints` and
-`list_effect_presets` name each one's library; taking it out of `/libraries` undoes it).
+Its `keyframes` may move only `temperature`, `tint` and `exposure`; for more, split the clip. A video or
+image **bin entry** takes one still grade in its own `effects`, applied before every clip's: put a log
+conversion or a camera match there.
 
-An overlay entry names a folder in the project (`overlays/<name>/`: `index.html` +
-`overlay.json`) plus its `vars`; entries may share a folder. To make one: `new_overlay`, edit,
-`check_overlay`, then `import_overlay` (writing a folder does not add it to the bin). Or copy a
-**blueprint** from the user's library or one the project uses (`list_blueprints`, `add_blueprint`,
-with a `folder` name that says what the copy is for). `make_overlay_unique` before editing a shared
-folder; `save_blueprint` only when the user asks. See `overlay_guide`.
-Overlays are live DOM in the preview and baked to alpha frames at export. For a plain title, the
-`title` and `title-subtitle` blueprints are typography, box, outline, shadow and entrance/exit as
-vars — set those rather than writing markup. A `font` var takes a family name from `list_fonts`;
-`add_font` copies a new one in (a `.ttc` collection is split into its faces, a `.woff2` unwrapped). Each family lists the
-`scripts` it can set: text in any other (kanji in a Latin font, say) is drawn by the baking machine's
-fonts, not the project's, so pick or add a family that covers the text. `validate_project` warns
-about every entry whose `font` var names a family that is not installed, whose text has characters
-none of its fonts can set (it lists them), or that shows CJK text on a page whose `lang` is another
-language; a render's result carries the same `warnings` for what it drew. The page's language is an
-entry's `lang` var where the overlay declares one (`list_blueprints` shows which do): set it to `ja`
-on a Japanese title rather than copying the folder.
+**Presets** (`list_effect_presets`): write a preset's `effects` onto a clip yourself, replacing each
+`"$…"` by the arithmetic it spells (params, `width`, `height`, + - * / and parentheses). Inside an `mlt`
+effect's `properties` the result is a string.
 
-To look at the footage, call `sample_frames` with a time range (and an optional pixel `rect`); it
-returns the composited frames as images plus their PNG paths. To look at an *overlay you are
-authoring*, call it with `overlay` set to the bin entry's id instead: that renders the entry on its
-own over a backdrop, with no placement anywhere, and `t0`/`t1` count from the start of the overlay —
-so an animation can be checked frame by frame before anything is placed in the cut — in another
-frame with `frame: [1080, 1920]`, and over `backdrop` white and black to see whether it stays
-legible over footage you have not seen. It is the same view the editor's overlay workbench gives a
-person, and `overlay_guide` ends with the checklist to run through. To look at chosen moments,
-pass `times` (`[3.5, 41.7, 42.3]`) instead of a range: each bakes only what it shows, and with
-`tile: true` they come back as one captioned contact sheet, so every cut and a moment either side
-of it is one image. One frame comes back 960 px wide, several 480 px each; `width` overrides.
+## Sound
 
-A sample is exact, so every overlay it shows is baked first, for its whole clip: a changed
-overlay costs about 0.1 s per frame at 1080p before the first frame comes back, while an
-unchanged one is cached. Changed overlays bake side by side, so the wait is the longest one's,
-not their sum; but a clip bakes in one process for its whole length, and any change to it rebakes
-all of it. So **compose many short overlays rather than one long one**: a title per scene, a callout
-per point, subtitles in stretches. While you are drawing, sample the overlay entry on its own (seconds),
-several variants with `entries`, and sample the sequence once it looks right. A sample still baking after `wait_seconds` returns
-its job id and what it is baking; call `sample_frames` with `job` set to that id to keep waiting.
-Asking again with the same arguments costs nothing extra either: an overlay already baking is
-waited for, not baked twice.
+- **A sequence's `effects` act on its mix**: `volume`, `limiter`, `auto_level`, `high_pass`, `eq`,
+  `compressor`. The master's are the master stage, such as
+  `[{"type":"volume","gain":3.2},{"type":"limiter","ceiling":-2.5}]`.
+- **A sound file's entry carries a chain** (`/bin/<id>/effects`): `high_pass`, `eq`, `compressor`, a
+  still `volume`, `limiter`, each once, before every clip's own. The entry's own `volume` acts at the
+  chain's `volume` (else first), always before the limiter. `normalize_audio {bin, target}` sets it to
+  reach `target` LUFS; put the chain on first, with a `volume` after any compressor.
+- **A mic recorded apart**: `sync_audio {pairs: [{clip, audio}]}`, the camera clip whole and at speed 1.
+  The mic lands under its clip, the clip is muted, both are grouped. Read `confidence` (2.5 or more is
+  usual; under 1.5 is refused) and `error_ms`. Sync before cutting. `dry_run` only measures.
+- **`measure_audio`** meters a sequence through the real graph: LUFS, range, true peak, overall and per
+  part (each placed sequence, or your `sections`), the loudest moments, silences of a second or more. `solo` and `mute` take track ids and never
+  touch the project. Gain to reach a target: `10^((target − measured)/20)`.
+- **`measure_media`** meters one source (`bin` or `path`, `range`): the same figures, a loudness `curve`
+  every `step` s, and quiet stretches (under `silence_db`, -35, for `silence_min`, 0.15 s). Use 1 s for
+  gaps between takes, -50 dB for where an effect starts.
 
-Long jobs (`render`, `measure_audio`, `transcribe`) likewise wait `wait_seconds`, then
-return the job still running with its id. Keep waiting with `job_status` (`id`, `wait_seconds` about
-100): a client may move a longer call to the background (Claude Code does at 120 s), where it still
-finishes; with a shell, `kuma -p <project> wait <id>` waits for one until it ends. `job_status`
-without an id lists the jobs, to find one again.
+## Looking
 
-Sound: `measure_audio` renders a sequence's sound through the real graph (no overlay is baked) and
-meters it: integrated loudness (LUFS), range and true peak (dBTP), overall and per chapter (each
-clip placing a sequence, or the `sections` you name), the loudest moments and every silent stretch
-of a second or more, after the sequence's own effects. Loudness and peak are whatever the gains
-and the master's limiter make them: measure before a final render, set the master's `volume`
-from the integrated figure (gain = 10^((target − measured)/20)), and read the silences against
-what you meant. To measure one part
-alone, pass track ids as `solo` (the voice, the music bed) or `mute`: they apply to that
-measurement only, never to the project. A soloed track inside a nested sequence is heard through
-the clips placing it, and everything else on the way is silenced.
+- `sample_frames` returns composited frames: a range (`t0`, `t1`), or `times`, with an optional
+  `rect` crop. `tile: true` makes one captioned sheet. One frame is 960 px wide, several 480; `width`
+  overrides.
+- `overlay: "<bin id>"` (or `entries`) shows an overlay entry alone, times from its own start, over
+  `backdrop` and at `frame: [1080, 1920]` if you ask. Nothing needs to place it.
+- `before` returns pairs, before on the left: `{"revision": N}` or `{"without": {"kinds": ["grade"],
+  "clips"?: […], "effects"?: [i]}}` (`effects` with one clip).
+- A changed overlay is baked for its whole clip before the frame comes back, about 0.1 s a frame at
+  1080p. Unchanged ones are cached. **Compose many short overlays, not one long one.**
 
-`measure_media` measures one source instead (a media `bin` entry or a `path` in the project, whole or
-a `range`, in its own seconds), with no ffmpeg by hand: loudness, range and true peak; a loudness
-`curve` to key a music bed's volume by (short-term every `step` seconds, about 120 values by
-default); and its quiet stretches as `{start, end}`. Quiet is every sample under `silence_db`
-(-35) for `silence_min` (0.15 s): speech pauses to cut a voice-over at. Raise `silence_min` to 1 s
-to find the gaps between takes; lower `silence_db` to -50 to find where a sound effect starts (the
-end of the silence before it).
+**Long jobs** return after `wait_seconds` still running, with an id. Keep waiting with `job_status` (`id`,
+`wait_seconds` about 100), with `job` on `sample_frames`, or with `kuma wait <id>` in a background shell.
+Asking for the same sample again does not bake it twice.
 
-Subtitles: `transcribe` runs a local speech-to-text model (whisper.cpp) and adds `subtitles`
-overlay entries whose `cues` var is `[{start, end, text}, …]` in source seconds, one cue per word (the
-overlay groups them by its `words_per_line` var and can stress the word being said), listed under the media
-(`parent`). Cue edges are moved onto the pauses in the sound (`snap`, on by default; `silence_db`,
-`silence_min` say what a pause is), so a gap between cues is a real pause and a sentence boundary taken
-from them can be cut at. Given a `clip`, it also places the subtitles over that clip, aligned; given a `bin`, the
-entries are yours to place (each `offset` var is the source second its clip must start at). Fix a misheard word by
-patching the cue's `text`; re-transcribe with `replace` to overwrite one entry's words in place and keep the
-entry's styling and placement, and with `language` (an ISO 639-1 code) to force the language rather
-than detect it; a new entry then also gets it as its `lang` var, the page's language. `model` picks a larger model than the default (`large-v3`, `medium`: much better
-outside English; `health` lists `whisper_models`). `parent` on a bin entry is organisation only: the entry it is listed under
-in the browser, which can be any entry or a folder (`{"source": {"folder": true}}`, never placeable);
-`order` sorts siblings there (ordered ones first, the rest by id).
+## Markers
 
-**A transcript is cut into entries of about a minute**, since one entry bakes as one clip, again
-after every correction. `transcribe` cuts at the best pause near every `split` seconds (default 60;
-0 for one entry): `<id>-1`, `<id>-2`… each with its own cues and `offset`, returned as `pieces`. From
-a clip, it makes the pieces the clip plays and places each over its stretch. `replace` overwrites one
-entry and refuses `split`: to redo a split transcript, remove its pieces and transcribe again.
+A person leaves notes on moments with P. `list_markers` lists every sequence's: `id`
+(`<sequence>@<t>`), `author`, and `waiting`, which are the requests nobody has answered. Sample the
+moment first (pass the marker's `sequence`), then edit with the ids in `apply_edits`' `answers`. Leave
+markers in place unless asked to clear them. Ones you add are yours and never `waiting`; never write
+`origin`.
 
-**Publishing text beside the render.** `export_subtitles` gives the SRT for a YouTube upload: the
-lines the master's subtitles overlays draw, in master seconds. A hidden subtitles track still counts
-(captions off the picture, in the SRT); `words_per_line` makes captions longer than the burned-in
-lines. `export_chapters` gives the master's chapters (clips placing a sequence, titled by `label`) as
-`M:SS Title` lines, and warns where YouTube would not read them. Both take `sequence` and return
-the text unless `output`/`write` asks for a file.
+## Overlays
 
-Vertical (9:16) is only
-`width`/`height`: patch them to 1080×1920 (or swap them) and every preset renders portrait.
+- `new_overlay`, edit, `check_overlay`, `import_overlay`: writing a folder does not add it to the bin.
+  Or `add_blueprint`, with a `folder` name that says what the copy is for. `overlay_guide` is the
+  contract.
+- Entries may share a folder: `make_overlay_unique` before changing one of them. `save_blueprint` only
+  when the user asks.
+- For a plain title, set the vars of `title` or `title-subtitle` rather than writing markup.
+- A `font` var takes a family from `list_fonts`; `add_font` copies one in. Its `scripts` say what it can
+  set: other text is drawn by the baking machine's fonts. `validate_project` names missing families and
+  characters. Set an entry's `lang` var (`ja`) for CJK text.
+- If the project has `design-system/DESIGN.md`, read it before styling anything.
+- Told to use a library: `add_library`, read every file in its `docs`, `apply_design_system`, then build
+  from its blueprints and presets.
 
-## Tools in detail
+## Subtitles and publishing
 
-What the sections above do not say.
-
-- `add_media`: a named file that cannot be added (missing, unreadable, an SVG) refuses the whole
-  call; `id` names the entry when adding one file; an overlay folder of the project is imported.
-- `transcribe` and `sync_audio` take no `base_revision`: they measure for minutes, and their patch
-  is composed against the project as it is when it lands.
-- `sync_audio`: `confidence` is typically 2.5 or more; each pair answers `offset` (seconds into the
-  audio at the camera's 0); a pair synced before is moved, not placed twice; `dry_run` only measures.
-- `normalize_audio` measures again until within 0.05 LU; a placement's own `volume` and fades still
-  apply on top.
-- `export_subtitles` never writes an empty file, and warns of subtitles entries nothing places and of
-  two showing at once. `export_chapters` warns when the first is not at 0:00, there are fewer than 3,
-  or one is under 10 s. Markers are never chapters.
-- Effect presets are not applied by name: write a preset's `effects` onto a clip with `apply_edits`,
-  replacing each `"$…"` value by the arithmetic it spells (param names, the project's `width` and
-  `height`, numbers, + - * / and parentheses), with the params' defaults for any you leave alone;
-  inside an `mlt` effect's `properties` the result is a string.
+- `transcribe` adds `subtitles` entries whose `cues` are `[{start, end, text}, …]`, one per word, in
+  source seconds, cut into entries of about `split` s (60; 0 for one). Edges sit on real pauses (`snap`),
+  so you can cut in a gap. From a `clip` it places them; from a `bin` you do, each starting at its
+  `offset`.
+- Fix a word by patching its cue. `replace` redoes one entry and refuses `split`: to redo a split
+  transcript, remove its pieces first. `language` forces one. `model` picks another (`large-v3` is much
+  better outside English; `health` lists them).
+- `export_subtitles` gives the SRT in master seconds, hidden tracks included. `export_chapters` gives
+  `M:SS Title` lines, one per clip placing a sequence, titled by its `label`. Read their warnings.

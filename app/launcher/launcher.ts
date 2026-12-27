@@ -59,8 +59,8 @@ interface LauncherBridge {
   create(spec: NewProject): Promise<void>;
   open(file: string): Promise<void>;
   pathForFile(file: File): string;
-  onCommand(fn: (name: string) => void): () => void;
-  onRecentsChanged(fn: () => void): () => void;
+  onCommand(fn: (name: string) => void): void;
+  onRecentsChanged(fn: () => void): void;
 }
 
 declare const launcher: LauncherBridge;

@@ -55,9 +55,3 @@ export async function create(bin: string, repo: string, spec: NewProject): Promi
   }
   return file;
 }
-
-/** What `open` accepts. A project is one JSON file; the folder around it is convention. */
-export const PROJECT_FILTERS = [
-  { name: "kuma project", extensions: ["json"] },
-  { name: "All files", extensions: ["*"] },
-];

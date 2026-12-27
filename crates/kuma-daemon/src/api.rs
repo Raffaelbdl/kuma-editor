@@ -32,7 +32,6 @@ pub fn router(state: Arc<AppState>) -> Router {
         .route("/api/project/undo", post(undo))
         .route("/api/project/redo", post(redo))
         .route("/api/project/validate", get(validate_project))
-        .route("/api/project/canonical", post(canonical_project))
         .route("/api/history", get(history))
         .route("/api/history/restore", post(restore))
         .route("/api/markers", get(markers))
@@ -46,7 +45,6 @@ pub fn router(state: Arc<AppState>) -> Router {
         .route("/api/design-systems/{id}", post(apply_design_system))
         .route("/api/blueprints/thumbs", post(thumbs))
         .route("/api/blueprints/{id}/copy", post(copy_blueprint))
-        .route("/api/blueprints/{id}/lint", get(lint_blueprint))
         .route("/api/overlays", get(overlays))
         .route("/api/overlays/new", post(new_overlay))
         .route("/api/overlays/lint", get(lint_overlay))
@@ -57,7 +55,6 @@ pub fn router(state: Arc<AppState>) -> Router {
         .route("/api/fonts.css", get(fonts_css))
         .route("/fonts/{slug}/{file}", get(font_file))
         .route("/api/presets/effects", get(effect_presets))
-        .route("/api/media/probe", get(probe_media))
         .route("/api/bin", post(add_media))
         .route("/api/transcribe", post(transcribe))
         .route("/api/bin/{id}/source", get(media_source))
@@ -69,7 +66,6 @@ pub fn router(state: Arc<AppState>) -> Router {
         .route("/api/export/subtitles", post(export_subtitles))
         .route("/api/export/chapters", post(export_chapters))
         .route("/api/bake", post(bake))
-        .route("/api/sample", post(sample))
         .route("/api/sample/job", post(sample_job))
         .route("/api/audio/measure", post(measure_audio))
         .route("/api/audio/sync", post(sync_audio))
@@ -208,14 +204,11 @@ struct PatchProject {
     patch_path: Option<String>,
     #[serde(default)]
     base_revision: Option<u64>,
-    #[serde(default = "default_origin")]
+    #[serde(default = "jobs::default_origin")]
     origin: String,
     /// Ids of the markers this edit answers (`GET /api/markers`), recorded on its history entry.
     #[serde(default)]
     answers: Vec<String>,
-}
-fn default_origin() -> String {
-    "ui".into()
 }
 
 // Mutations validate, serialize and write the file under the edit lock.
@@ -327,7 +320,7 @@ struct TickMarker {
     id: String,
     done: bool,
     /// Who ticks it, as an edit's origin: the answer's `done_by` is its author.
-    #[serde(default = "default_origin")]
+    #[serde(default = "jobs::default_origin")]
     origin: String,
 }
 
@@ -370,13 +363,6 @@ async fn open_sequence(State(st): S, Json(req): Json<OpenSequence>) -> ApiResult
     // The engine holds one compiled timeline, so opening a sequence is a reload.
     let reloaded = preview::reload(&st).await.is_ok();
     Ok(Json(json!({ "current": current, "preview_reloaded": reloaded })))
-}
-
-/// A project document a client holds — a script's own, of any version — in the form this daemon
-/// stores one.
-async fn canonical_project(body: String) -> Result<Response, ApiError> {
-    let text = kuma_core::canonical(&body).map_err(ApiError::bad_request)?;
-    Ok(([(header::CONTENT_TYPE, "application/json")], text).into_response())
 }
 
 async fn schema() -> Json<Value> {
@@ -441,7 +427,7 @@ async fn rescan_libraries(State(st): S) -> ApiResult {
 struct LibraryPath {
     /// A folder (relative to the project, or absolute).
     path: PathBuf,
-    #[serde(default = "default_origin")]
+    #[serde(default = "jobs::default_origin")]
     origin: String,
 }
 
@@ -483,11 +469,6 @@ async fn copy_blueprint(State(st): S, Path(id): Path<String>, body: Option<Json<
     let folder = body.and_then(|b| b.0.folder);
     let overlay = blocking(move || crate::overlays::copy_blueprint(&st, &id, folder.as_deref())).await?.map_err(edit_or_bad_request)?;
     Ok(Json(json!({ "overlay": overlay })))
-}
-
-async fn lint_blueprint(State(st): S, Path(id): Path<String>) -> ApiResult {
-    let report = blocking(move || crate::overlays::lint_blueprint(&st, &id)).await?.map_err(edit_or_bad_request)?;
-    Ok(Json(json!(report)))
 }
 
 /// The manifest of every overlay folder the bin uses, or why it does not load.
@@ -546,7 +527,7 @@ struct ImportOverlay {
     how: crate::overlays::Import,
     #[serde(default)]
     base_revision: Option<u64>,
-    #[serde(default = "default_origin")]
+    #[serde(default = "jobs::default_origin")]
     origin: String,
 }
 
@@ -559,7 +540,7 @@ async fn import_overlay(State(st): S, Json(req): Json<ImportOverlay>) -> ApiResu
 #[derive(Deserialize)]
 struct MakeUnique {
     bin: String,
-    #[serde(default = "default_origin")]
+    #[serde(default = "jobs::default_origin")]
     origin: String,
 }
 
@@ -687,9 +668,9 @@ async fn thumbs(State(st): S, Json(asked): Json<Asked<ThumbsReq>>) -> Json<Value
             progress((((wanted.len() + i) * 100) / n) as u8, &format!("thumbnail {id}"));
             // An entry whose folder is broken has nothing to show; validation says why.
             let Ok(r) = crate::overlays::resolve(&s2, overlay) else { continue };
-            let out = bin_asset_path(&s2, id, "png");
+            let out = s2.config.thumb_path(id, "png");
             s2.baker.thumbnail(&r.dir, &r.manifest, vars, &out).map_err(|e| anyhow::anyhow!("{id}: {e}"))?;
-            let motion = bin_asset_path(&s2, id, "webp");
+            let motion = s2.config.thumb_path(id, "webp");
             // A preview is a nicety: an overlay whose still baked and whose animation does not
             // encode (no libwebp in this ffmpeg) must not fail the whole job.
             let preview = s2.baker.preview(&r.dir, &r.manifest, vars, &motion);
@@ -699,11 +680,6 @@ async fn thumbs(State(st): S, Json(asked): Json<Asked<ThumbsReq>>) -> Json<Value
         Ok(json!({ "thumbs": done }))
     });
     Json(json!({ "job": id }))
-}
-
-/// Where a bin entry's generated still (`png`) or moving preview (`webp`) lives.
-fn bin_asset_path(st: &AppState, bin_id: &str, ext: &str) -> PathBuf {
-    st.config.thumb_path(bin_id, ext)
 }
 
 /// A bin entry's still (`thumb.png`) or moving preview (`preview.webp`), both generated by the
@@ -720,7 +696,7 @@ async fn bin_asset(State(st): S, Path((id, file)): Path<(String, String)>) -> Re
         "peaks.json" | "strip.json" => return media_view(st, id, file).await,
         _ => return Err(ApiError::not_found("not found")),
     };
-    file_response(&bin_asset_path(&st, &id, ext))
+    file_response(&st.config.thumb_path(&id, ext))
 }
 
 /// A media entry's file, for the editor's viewer to play.
@@ -753,7 +729,7 @@ async fn media_view(st: Arc<AppState>, id: String, file: String) -> Result<Respo
         _ => return Err(ApiError::not_found("not a media entry")),
     };
     let src = jobs::resolve_path(&st, std::path::Path::new(&path));
-    let out = bin_asset_path(&st, &id, &file);
+    let out = st.config.thumb_path(&id, &file);
     let target = out.clone();
     blocking(move || -> Result<(), String> {
         let source = src.to_string_lossy().into_owned();
@@ -776,7 +752,7 @@ async fn media_view(st: Arc<AppState>, id: String, file: String) -> Result<Respo
         } else {
             let jpg = scratch(".jpg")?;
             let strip = kuma_overlay::filmstrip(&src, &meta, kind == kuma_core::MediaKind::Image, jpg.path())?;
-            jpg.persist(bin_asset_path(&st, &id, "strip.jpg")).map_err(|e| e.to_string())?;
+            jpg.persist(st.config.thumb_path(&id, "strip.jpg")).map_err(|e| e.to_string())?;
             json!({ "source": source, "strip": strip })
         };
         let tmp = scratch(".json")?;
@@ -802,17 +778,6 @@ fn current(out: &std::path::Path, source: &str, stamp: std::time::SystemTime) ->
 // ---------- assets ----------
 
 #[derive(Deserialize)]
-struct PathQuery {
-    path: PathBuf,
-}
-
-async fn probe_media(State(st): S, Query(q): Query<PathQuery>) -> ApiResult {
-    let p = jobs::resolve_path(&st, &q.path);
-    let pr = blocking(move || kuma_overlay::probe(&p)).await?.map_err(ApiError::bad_request)?;
-    Ok(Json(json!({ "kind": pr.kind, "meta": pr.meta })))
-}
-
-#[derive(Deserialize)]
 struct AddMedia {
     /// One file, or a folder.
     #[serde(default)]
@@ -832,7 +797,7 @@ struct AddMedia {
     parent: Option<String>,
     #[serde(default)]
     base_revision: Option<u64>,
-    #[serde(default = "default_origin")]
+    #[serde(default = "jobs::default_origin")]
     origin: String,
 }
 
@@ -852,7 +817,7 @@ struct Reprobe {
     bins: Option<Vec<String>>,
     #[serde(default)]
     base_revision: Option<u64>,
-    #[serde(default = "default_origin")]
+    #[serde(default = "jobs::default_origin")]
     origin: String,
 }
 
@@ -926,12 +891,7 @@ async fn bake(State(st): S, Json(asked): Json<Asked<BakeReq>>) -> Json<Value> {
     Json(json!({ "job": id }))
 }
 
-/// Synchronous: sampling is what the agent waits on.
-async fn sample(State(st): S, Json(req): Json<SampleRequest>) -> ApiResult {
-    Ok(Json(blocking(move || jobs::sample(&st, &req, &|_, _| {}, None)).await??))
-}
-
-/// The same sample as a job, for a caller that must not block on the bakes it needs.
+/// Sampled frames, as a job: the bakes it needs can take minutes.
 async fn sample_job(State(st): S, Json(asked): Json<Asked<SampleRequest>>) -> Json<Value> {
     let (by, req) = asked.split();
     let s2 = st.clone();
@@ -1008,7 +968,7 @@ struct SnapshotQuery {
 async fn snapshot(State(st): S, Query(q): Query<SnapshotQuery>) -> Result<Response, ApiError> {
     // Same overlay scope as the engine preview this stands in for.
     let req = SampleRequest { t0: q.t, width: q.width, overlays: jobs::OverlayScope::Nested, sequence: Some(st.current_sequence()), ..Default::default() };
-    let samples = blocking(move || jobs::sample_frames(&st, &req, &|_, _| {}, None)).await??;
+    let (samples, _) = blocking(move || jobs::sample_frames(&st, read(&st.project).clone(), &req, &|_, _| {}, None)).await??;
     let bytes = std::fs::read(&samples[0].path).map_err(|e| anyhow::anyhow!(e))?;
     Ok(([(header::CONTENT_TYPE, "image/png"), (header::CACHE_CONTROL, "no-store")], bytes).into_response())
 }

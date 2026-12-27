@@ -313,7 +313,7 @@ pub struct AppState {
     pub cache_users: RwLock<()>,
     /// Every revision made and patch refused, and recent documents to restore.
     pub history: Mutex<History>,
-    /// The agent's recent tool calls, as the MCP server reports them.
+    /// Which markers are done, and by whom.
     answers: Mutex<crate::markers::Answers>,
 }
 

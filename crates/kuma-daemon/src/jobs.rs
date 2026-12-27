@@ -399,6 +399,7 @@ pub struct TranscribeRequest {
     #[serde(skip, default = "default_origin")]
     pub origin: String,
 }
+
 pub fn default_origin() -> String {
     "ui".into()
 }
@@ -923,11 +924,6 @@ pub fn compile_xml(project: &Project, opts: &CompileOptions) -> anyhow::Result<S
     Ok(compile(project, opts)?)
 }
 
-/// Compile to `.kuma/<name>.mlt`, replacing the file atomically.
-pub fn compile_project(state: &AppState, project: &Project, opts: &CompileOptions, name: &str) -> anyhow::Result<PathBuf> {
-    write_compiled(state, &compile_xml(project, opts)?, name)
-}
-
 /// Publish already-compiled XML as `.kuma/<name>.mlt`, replacing it atomically.
 pub fn write_compiled(state: &AppState, xml: &str, name: &str) -> anyhow::Result<PathBuf> {
     let path = state.config.cache_dir().join(format!("{name}.mlt"));
@@ -1021,7 +1017,7 @@ fn render_now(state: &AppState, req: &RenderRequest, progress: &dyn Fn(u8, &str)
     (opts.bakes, baked) = bake_for(state, &project, &sequence, OverlayScope::All, None, &|p, m| progress(p / 2, m), Some(cancel))?;
     opts.unbaked = UnbakedPolicy::Error;
     opts.sequence = Some(sequence.clone());
-    let mlt = compile_project(state, &project, &opts, "render")?;
+    let mlt = write_compiled(state, &compile_xml(&project, &opts)?, "render")?;
     let range = req.range.map(|(a, b)| {
         let f = project.fps.clip_frames(a, b);
         (f.in_, f.out)
@@ -1509,20 +1505,9 @@ pub struct Sample {
     pub overlay: Option<String>,
 }
 
-/// Render exact frames of the composite through MLT, optionally cropped.
-pub fn sample_frames(state: &AppState, req: &SampleRequest, progress: &dyn Fn(u8, &str), cancel: Option<&AtomicBool>) -> anyhow::Result<Vec<Sample>> {
-    Ok(sample_frames_warned(state, req, progress, cancel)?.0)
-}
-
-/// [`sample_frames`], with the warnings of the bakes the frames show.
-fn sample_frames_warned(state: &AppState, req: &SampleRequest, progress: &dyn Fn(u8, &str), cancel: Option<&AtomicBool>) -> anyhow::Result<(Vec<Sample>, Vec<Issue>)> {
-    let doc = read(&state.project).clone();
-    sample_frames_of(state, doc, req, progress, cancel)
-}
-
-/// [`sample_frames`] of `doc`, a project that need not be the open one: the open one with something
-/// taken out for a measurement, which is never stored.
-pub(crate) fn sample_frames_of(state: &AppState, doc: Project, req: &SampleRequest, progress: &dyn Fn(u8, &str), cancel: Option<&AtomicBool>) -> anyhow::Result<(Vec<Sample>, Vec<Issue>)> {
+/// Render exact frames of `doc`'s composite through MLT, optionally cropped, with the warnings of
+/// the bakes they show. `doc` need not be the open project: a comparison samples an earlier one.
+pub(crate) fn sample_frames(state: &AppState, doc: Project, req: &SampleRequest, progress: &dyn Fn(u8, &str), cancel: Option<&AtomicBool>) -> anyhow::Result<(Vec<Sample>, Vec<Issue>)> {
     let _cache = read(&state.cache_users);
     // Sampling an entry is sampling a timeline that holds nothing else.
     let (project, sequence, scope) = match req.overlay.as_deref() {
@@ -1634,21 +1619,22 @@ fn publish(dir: &Path, target: &Path, f: &dyn Fn(&Path) -> anyhow::Result<()>) -
     Ok(())
 }
 
-/// What `/api/sample` answers: the frames, and with `tile` the sheet of them.
+/// What a sample answers: the frames, and with `tile` the sheet of them.
 pub fn sample(state: &AppState, req: &SampleRequest, progress: &dyn Fn(u8, &str), cancel: Option<&AtomicBool>) -> anyhow::Result<serde_json::Value> {
     if !req.entries.is_empty() {
         return sample_entries(state, req, progress, cancel);
     }
+    let doc = read(&state.project).clone();
     let Some(before) = &req.before else {
-        let (samples, warnings) = sample_frames_warned(state, req, progress, cancel)?;
+        let (samples, warnings) = sample_frames(state, doc, req, progress, cancel)?;
         let tiles: Vec<_> = samples.iter().map(|s| (s.path.as_path(), format!("{:.2} s", s.t))).collect();
         let sheet = if req.tile { Some(contact_sheet(state, &tiles, req.columns)?) } else { None };
         return Ok(serde_json::json!({ "samples": samples, "sheet": sheet, "warnings": warnings }));
     };
     anyhow::ensure!(req.overlay.is_none(), "`before` compares versions of a timeline; sample an overlay entry without it");
-    let then = before.document(state, &read(&state.project))?;
-    let (samples, warnings) = sample_frames_warned(state, req, &|p, m| progress(p / 2, m), cancel)?;
-    let (earlier, _) = sample_frames_of(state, then, req, &|p, m| progress(50 + p / 2, m), cancel)?;
+    let then = before.document(state, &doc)?;
+    let (samples, warnings) = sample_frames(state, doc, req, &|p, m| progress(p / 2, m), cancel)?;
+    let (earlier, _) = sample_frames(state, then, req, &|p, m| progress(50 + p / 2, m), cancel)?;
     // Each moment a row: before on the left, after on the right.
     let tiles: Vec<_> = earlier.iter().zip(&samples).flat_map(|(b, a)| [(b.path.as_path(), format!("{:.2} s before", b.t)), (a.path.as_path(), format!("{:.2} s after", a.t))]).collect();
     let sheet = if req.tile { Some(contact_sheet(state, &tiles, Some(req.columns.unwrap_or(2)))?) } else { None };
@@ -1691,7 +1677,7 @@ fn sample_entries(state: &AppState, req: &SampleRequest, progress: &dyn Fn(u8, &
                     let Some(&id) = ids.get(i) else { break };
                     let one = SampleRequest { overlay: Some(id.clone()), ..each.clone() };
                     let report = |p: u8, m: &str| drop(tx.send((i, Some((p, m.to_string())), None)));
-                    let got = sample_frames_of(state, doc.clone(), &one, &report, cancel);
+                    let got = sample_frames(state, doc.clone(), &one, &report, cancel);
                     let _ = tx.send((i, None, Some(got)));
                 }
             });

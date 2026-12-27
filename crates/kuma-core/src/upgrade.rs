@@ -91,7 +91,7 @@ mod tests {
     fn a_canonical_document_is_the_one_kuma_stores() {
         let text = V1.replace(
             r#""tracks": []"#,
-            r#""tracks": [{ "id": "v1", "kind": "video", "clips": [{ "id": "c1", "bin": "main", "start": 0, "end": 2, "effects": [
+            r#""tracks": [{ "id": "v1", "kind": "video", "clips": [{ "id": "c1", "bin": "main", "start": 0, "end": 2, "group": "", "effects": [
                 { "type": "transform", "keyframes": [{ "t": 0, "x": 0, "ease": "linear" }, { "t": 1, "x": 10, "ease": "hold" }] }] }] }]"#,
         );
         let once = canonical(&text).expect("canonical");
@@ -99,6 +99,7 @@ mod tests {
         let keys = v.pointer("/bin/main/source/tracks/0/clips/0/effects/0/keyframes").unwrap();
         assert!(keys[0].get("ease").is_none(), "linear is the default, so it is not stored: {keys}");
         assert_eq!(keys[1]["ease"], "hold");
+        assert!(!once.contains("\"group\""), "nor is an empty group: {once}");
         assert_eq!(v["version"], crate::PROJECT_VERSION);
         assert_eq!(canonical(&once).unwrap(), once, "canonical twice is canonical once");
         assert_eq!(once, project_text(&parse_project(&text).unwrap()).unwrap(), "what a project file holds");

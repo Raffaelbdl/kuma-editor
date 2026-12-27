@@ -105,15 +105,11 @@ fn post(addr: &str, path: &str, body: &str) -> (String, Value) {
 #[tokio::test(flavor = "multi_thread")]
 async fn an_overlay_is_scaffolded_checked_and_imported_over_http() {
     let (state, addr, _dir) = daemon().await;
-    let (status, body) = get_body(&addr, "/api/blueprints/probe/lint");
+    let (status, body) = get_body(&addr, "/api/overlays/lint?path=overlays/probe");
     assert!(status.contains("200"), "{status}");
     let report: Value = serde_json::from_str(&body).unwrap();
     assert_eq!(report["overlay"], "probe");
     assert!(report["findings"].is_array());
-    let (status, _) = get(&addr, "/api/blueprints/nope/lint");
-    assert!(status.contains("400"), "{status}");
-    let (status, _) = get(&addr, "/api/overlays/lint?path=overlays/probe");
-    assert!(status.contains("200"), "{status}");
 
     let (status, made) = post(&addr, "/api/overlays/new", r#"{ "id": "fresh", "name": "Fresh" }"#);
     assert!(status.contains("200"), "{status}: {made}");
@@ -480,26 +476,6 @@ async fn a_patch_is_applied_from_a_file_in_the_project() {
         assert!(status.contains("400") && answer["error"].as_str().unwrap().contains(says), "{body}: {status} {answer}");
     }
     assert_eq!(state.project.read().unwrap().revision, rev + 1, "nothing refused was applied");
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn a_document_is_canonicalised_as_the_daemon_stores_it() {
-    let (state, addr, _dir) = daemon().await;
-    let script = PROJECT.replace(r#""version": 7"#, r#""version": 1"#).replace(r#""label": """#, r#""label": "", "group": """#);
-    let rev = state.project.read().unwrap().revision;
-    let (status, _, body) = request(&addr, "POST", "/api/project/canonical", &script, "");
-    assert!(status.contains("200"), "{status}: {body}");
-    assert_eq!(body, kuma_core::canonical(&script).unwrap());
-    assert!(!body.contains("\"group\""), "an empty group is not stored: {body}");
-
-    let (status, _) = post(&addr, "/api/project/patch", &format!(r#"{{ "patch": [{{ "op": "replace", "path": "/name", "value": "t" }}], "base_revision": {rev} }}"#));
-    assert!(status.contains("200"), "{status}");
-    let stored = std::fs::read_to_string(&state.config.project_file).unwrap();
-    assert_eq!(kuma_core::canonical(&stored).unwrap(), stored, "the file is its own canonical form");
-    assert_eq!(body.replace(r#""revision": 0"#, r#""revision": 1"#), stored, "only the revision differs");
-
-    let (status, answer) = post(&addr, "/api/project/canonical", r#"{ "fps": "fast" }"#);
-    assert!(status.contains("400") && answer["error"].is_string(), "{status} {answer}");
 }
 
 #[tokio::test(flavor = "multi_thread")]

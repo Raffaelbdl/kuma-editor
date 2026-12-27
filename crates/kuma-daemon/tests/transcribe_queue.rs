@@ -11,7 +11,7 @@ use serde_json::{json, Value};
 
 const FAKE_WHISPER: &str = r#"#!/bin/sh
 while [ $# -gt 0 ]; do
-  case "$1" in --help) exit 0 ;; -of) base=$2; shift ;; -l) lang=$2; shift ;; esac
+  case "$1" in --help) : > "$0.probed"; exit 0 ;; -of) base=$2; shift ;; -l) lang=$2; shift ;; esac
   shift
 done
 printf 'start %s\n' "$lang" >> "$0.log"
@@ -29,6 +29,14 @@ fn ask(addr: &str, body: Value) -> u64 {
     s.read_to_string(&mut answer).unwrap();
     let v: Value = serde_json::from_str(answer.split_once("\r\n\r\n").unwrap().1).unwrap();
     v["job"].as_u64().unwrap()
+}
+
+fn get(addr: &str, path: &str) -> Value {
+    let mut s = std::net::TcpStream::connect(addr).unwrap();
+    write!(s, "GET {path} HTTP/1.1\r\nHost: {addr}\r\nConnection: close\r\n\r\n").unwrap();
+    let mut answer = String::new();
+    s.read_to_string(&mut answer).unwrap();
+    serde_json::from_str(answer.split_once("\r\n\r\n").unwrap().1).unwrap()
 }
 
 fn wait_for(state: &AppState, id: u64, what: &str, done: impl Fn(&Job) -> bool) -> Job {
@@ -76,6 +84,9 @@ async fn transcriptions_run_one_at_a_time_and_a_waiting_one_cancels() {
     let (state, addr) = serve(config).await.unwrap();
     let addr = addr.to_string();
     kuma_daemon::media::add(&state, &[media], Default::default(), None, "test").unwrap();
+    let health = get(&addr, "/api/health");
+    assert!(health["whisper_models"].is_array(), "{health}");
+    assert!(!fake.with_extension("probed").exists(), "every client asks for health at startup: it runs nothing");
     let runs = fake.with_extension("log");
     let go = |lang: &str| std::fs::write(fake.with_extension(format!("go-{lang}")), "").unwrap();
     let talk = |lang: &str| {

@@ -10,7 +10,7 @@
   project file (`patch_path`). It lands whole or not at all.
 - `undo` takes back the last edit whoever made it, a person's included.
 - `apply_plan` (`kuma apply`) makes the project the document a script wrote. A field at its default
-  is no difference; `kuma canonical plan.json` prints the stored form.
+  is no difference.
 - `transcribe` and `sync_audio` take no `base_revision`: their edit is composed when it lands.
 
 ## The bin, sequences and clips

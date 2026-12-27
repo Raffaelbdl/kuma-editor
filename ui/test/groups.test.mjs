@@ -2,17 +2,11 @@
 
 import { strict as assert } from "node:assert";
 import { after, before, describe, it } from "node:test";
-import fs from "node:fs";
-import os from "node:os";
-import path from "node:path";
 
-import { driver, missing, startDaemon } from "./harness.mjs";
-
-const track = (id, kind, name, clips = []) => ({ id, kind, name, muted: false, hidden: false, transitions: [], clips });
-const clip = (id, bin, start, end) => ({ id, start, end, bin, in: 0, speed: 1, volume: 1, muted: false, effects: [], label: "" });
+import { clip, missing, openProject, track } from "./harness.mjs";
 
 /** `a` on video and `b` on audio are staggered on purpose. */
-const PROJECT = JSON.stringify({
+const PROJECT = {
   version: 1, name: "groups", master: "main",
   fps: { num: 30, den: 1 }, width: 1920, height: 1080, sample_rate: 48000,
   bin: {
@@ -24,12 +18,12 @@ const PROJECT = JSON.stringify({
       track("a1", "audio", "Audio", [clip("b", "red", 0, 4)]),
     ] } },
   },
-}, null, 2);
+};
 
 const why = missing();
 
 describe("clip groups", { skip: why ? `skipping: ${why}` : false }, () => {
-  let tmp, daemon, page;
+  let page, close;
 
   const CLIPS = `fetch("/api/project").then(r => r.json()).then(p => p.bin.main.source.tracks
     .flatMap(t => t.clips.map(c => c.id + "@" + c.start + "-" + c.end + (c.group ? ":" + c.group : ""))).sort().join(" "))`;
@@ -87,20 +81,12 @@ describe("clip groups", { skip: why ? `skipping: ${why}` : false }, () => {
   })()`;
 
   before(async () => {
-    tmp = fs.mkdtempSync(path.join(os.tmpdir(), "kuma-groups-"));
-    const projectFile = path.join(tmp, "groups.kuma.json");
-    fs.writeFileSync(projectFile, PROJECT);
-    daemon = await startDaemon(projectFile);
-    page = await driver(daemon.url);
+    ({ page, close } = await openProject(PROJECT));
     await page.until(`!!document.querySelector('.clip[data-id="a"]')`);
     await page.until(`document.querySelector("#timeline .tl-corner input.zoom").value === "60"`);
   });
 
-  after(() => {
-    page?.close();
-    daemon?.proc.kill("SIGTERM");
-    if (tmp) fs.rmSync(tmp, { recursive: true, force: true });
-  });
+  after(() => close?.());
 
   it("moves a selection of ungrouped clips as one", async () => {
     await page.eval(selectClip("a"));

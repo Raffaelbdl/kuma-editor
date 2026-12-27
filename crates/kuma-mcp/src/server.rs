@@ -9,6 +9,8 @@ use rmcp::handler::server::wrapper::Parameters;
 use rmcp::model::{CallToolRequestParams, CallToolResponse, CallToolResult, ContentBlock, ProgressNotificationParam, ProgressToken, ServerCapabilities, ServerInfo};
 use rmcp::service::RequestContext;
 use rmcp::{schemars, tool, tool_handler, tool_router, ErrorData as McpError, Peer, RoleServer, ServerHandler};
+use kuma_daemon::jobs::{MeasureRequest, MediaMeasureRequest, RenderRequest, TranscribeRequest};
+use kuma_daemon::sound::{NormalizeRequest, SyncRequest};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
@@ -120,10 +122,10 @@ impl KumaServer {
         Ok(id)
     }
 
-    /// Start a background job and wait for it (up to `timeout`).
-    async fn job(&self, path: &str, body: Value, timeout: Duration, ctx: &RequestContext<RoleServer>) -> Result<CallToolResult, McpError> {
-        let id = self.start_job(path, body, ctx).await?;
-        let j = self.wait(id, timeout, ctx).await.map_err(err)?;
+    /// Start a background job and wait for it, `wait` seconds unless the call says.
+    async fn job(&self, path: &str, asked: Waited<impl Serialize>, wait: u64, ctx: &RequestContext<RoleServer>) -> Result<CallToolResult, McpError> {
+        let id = self.start_job(path, json!(asked.req), ctx).await?;
+        let j = self.wait(id, Duration::from_secs(asked.wait_seconds.unwrap_or(wait)), ctx).await.map_err(err)?;
         if let Some(e) = client::failure(id, &j) {
             return Err(err(e));
         }
@@ -224,7 +226,7 @@ fn job_summaries(all: &[Value]) -> Value {
 /// A job as a tool returns it, with how to keep waiting when it has not finished.
 fn resumable(mut j: Value) -> Value {
     if let (false, Some(id)) = (client::is_final(&j), j["id"].as_u64()) {
-        j["next"] = json!(format!("still {}: call job_status with id {id} and wait_seconds (up to about 100) to keep waiting; for a long one (a render, a transcription) run `kuma wait {id}` as a background shell command instead, which ends when the job does; or cancel_job", j["state"].as_str().unwrap_or("running")));
+        j["next"] = json!(format!("still {}: call job_status with id {id} and wait_seconds (up to about 100) to keep waiting; for a long one (a render, a transcription) run `kuma -p <project file> wait {id}` as a background shell command instead, which ends when the job does; or cancel_job", j["state"].as_str().unwrap_or("running")));
     }
     j
 }
@@ -478,46 +480,14 @@ pub struct Rect {
     pub h: u32,
 }
 
+/// A job's request as the daemon takes it, and how long the call waits for it.
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
-pub struct Render {
-    /// Export preset id (see `list_export_presets`). Default `youtube-1080p`.
-    #[serde(default)]
-    pub preset: Option<String>,
-    /// Output path, relative to the project directory. Defaults to `renders/<name>-<preset>.<ext>`.
-    #[serde(default)]
-    pub output: Option<String>,
-    /// Optional `[start, end]` seconds to render only part of the timeline.
-    #[serde(default)]
-    pub range: Option<(f64, f64)>,
-    /// Bin id of the sequence to render. The project's `master` when omitted.
-    #[serde(default)]
-    pub sequence: Option<String>,
-    /// Frames rendered at once (1–64); the machine's default when omitted. The file is the
-    /// same however many; fewer leaves the machine responsive.
-    #[serde(default)]
-    pub threads: Option<usize>,
-    /// Rate factor within the preset's `quality` (see `list_export_presets`): lower is better and
-    /// larger. The preset's own when omitted.
-    #[serde(default)]
-    pub quality: Option<u32>,
-    /// One of the preset's `speed.options`: faster is larger at the same quality. The
-    /// preset's own when omitted.
-    #[serde(default)]
-    pub speed: Option<String>,
-    /// Seconds to wait for completion before returning the job id (default 900).
+pub struct Waited<T> {
+    #[serde(flatten)]
+    pub req: T,
+    /// Seconds to wait before returning the job id instead (default 600; 900 for a render).
     #[serde(default)]
     pub wait_seconds: Option<u64>,
-}
-
-impl Render {
-    /// The `POST /api/render` body: what was given, the rest left to the daemon.
-    fn body(&self) -> Value {
-        json!({
-            "preset": self.preset.clone().unwrap_or_else(|| "youtube-1080p".into()),
-            "output": self.output, "range": self.range, "sequence": self.sequence,
-            "threads": self.threads, "quality": self.quality, "speed": self.speed,
-        })
-    }
 }
 
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
@@ -556,97 +526,6 @@ pub struct ExportChapters {
 }
 
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
-pub struct MeasureAudio {
-    /// Bin id of the sequence to measure. The project's `master` when omitted.
-    #[serde(default)]
-    pub sequence: Option<String>,
-    /// Optional `[start, end]` seconds to measure only part of it.
-    #[serde(default)]
-    pub range: Option<(f64, f64)>,
-    /// Parts to measure one by one, `{start, end, label}` in seconds. By default, every
-    /// clip of the sequence that places another sequence (its chapters).
-    #[serde(default)]
-    pub sections: Option<Vec<Value>>,
-    /// Track ids to silence for this measurement only (the project is not edited).
-    #[serde(default)]
-    pub mute: Option<Vec<String>>,
-    /// Track ids to hear alone, for this measurement only. A track inside a nested sequence
-    /// is heard through the clips that place it; every other track, and every other clip on
-    /// a track on the way, is silenced. Tracks or clips the project mutes stay muted.
-    #[serde(default)]
-    pub solo: Option<Vec<String>>,
-    /// Seconds to wait before returning the job id instead (default 600).
-    #[serde(default)]
-    pub wait_seconds: Option<u64>,
-}
-
-#[derive(Debug, Deserialize, schemars::JsonSchema)]
-pub struct MeasureMedia {
-    /// Bin id of a media entry (audio or video) to measure.
-    #[serde(default)]
-    pub bin: Option<String>,
-    /// Or a file in the project (relative to it). One of the two.
-    #[serde(default)]
-    pub path: Option<String>,
-    /// Optional `[start, end]` source seconds to measure only that stretch.
-    #[serde(default)]
-    pub range: Option<(f64, f64)>,
-    /// Loudness over time: `short_term` (3 s windows, default), `momentary` (400 ms) or `none`.
-    #[serde(default)]
-    pub curve: Option<String>,
-    /// Seconds between curve values (a multiple of 0.1). Default: 0.1, 0.2, 0.5, 1, 2, 5,
-    /// 10… whichever keeps the curve to about 120 values; at most 1200 values.
-    #[serde(default)]
-    pub step: Option<f64>,
-    /// Quiet means every sample under this many dBFS. Default -35 (speech pauses); lower
-    /// it (-50, -60) to find only near-silence, e.g. before a sound effect's onset.
-    #[serde(default)]
-    pub silence_db: Option<f64>,
-    /// …for at least this many seconds. Default 0.15 (a pause between sentences); 1 or
-    /// more to find the gaps between takes.
-    #[serde(default)]
-    pub silence_min: Option<f64>,
-    /// Seconds to wait before returning the job id instead (default 600).
-    #[serde(default)]
-    pub wait_seconds: Option<u64>,
-}
-
-#[derive(Debug, Deserialize, Serialize, schemars::JsonSchema)]
-pub struct SyncAudioPair {
-    /// The camera clip: a placed video whose own sound heard the scene. At speed 1.
-    pub clip: String,
-    /// Bin id of the better recording of the same scene (the mic): an audio or video file.
-    pub audio: String,
-    /// Audio track id for the mic's clip, on the camera clip's sequence. Default: the first
-    /// audio track with room over that stretch, else a new one.
-    #[serde(default)]
-    pub track: Option<String>,
-}
-
-#[derive(Debug, Deserialize, schemars::JsonSchema)]
-pub struct SyncAudio {
-    /// Each camera clip and the mic recording to line up with it; several are one edit.
-    pub pairs: Vec<SyncAudioPair>,
-    /// Only measure the offsets; change nothing.
-    #[serde(default)]
-    pub dry_run: Option<bool>,
-    /// Seconds to wait before returning the job id instead (default 600).
-    #[serde(default)]
-    pub wait_seconds: Option<u64>,
-}
-
-#[derive(Debug, Deserialize, schemars::JsonSchema)]
-pub struct NormalizeAudio {
-    /// Bin id of the media entry whose `volume` is set.
-    pub bin: String,
-    /// Integrated loudness to bring it to, LUFS (-50..-5): a voice is usually -16 to -23.
-    pub target: f64,
-    /// Seconds to wait before returning the job id instead (default 600).
-    #[serde(default)]
-    pub wait_seconds: Option<u64>,
-}
-
-#[derive(Debug, Deserialize, schemars::JsonSchema)]
 pub struct AddMedia {
     /// A media file, or a folder of them, relative to the project directory (or absolute).
     #[serde(default)]
@@ -665,51 +544,6 @@ pub struct AddMedia {
     pub parent: Option<String>,
     #[serde(default)]
     pub base_revision: Option<u64>,
-    /// Probe the named files (`path`, `paths`) and say what each is — kind, duration, size,
-    /// fps, audio — adding nothing: to decide what to add, or where a clip can read to.
-    #[serde(default)]
-    pub dry_run: Option<bool>,
-}
-
-#[derive(Debug, Deserialize, schemars::JsonSchema)]
-pub struct Transcribe {
-    /// Bin id of the media entry (video or audio) to transcribe: the result is added to the bin, unplaced.
-    #[serde(default)]
-    pub bin: Option<String>,
-    /// Or a clip id: transcribe what it plays and place the subtitles over it, aligned. One of the two.
-    #[serde(default)]
-    pub clip: Option<String>,
-    /// Bin id for the subtitles entry (several pieces are `<id>-1`, `<id>-2`…). Defaults to `<bin>-subs`.
-    #[serde(default)]
-    pub id: Option<String>,
-    /// Overwrite the transcript of an entry that already exists (keeping its styling and
-    /// its placement) instead of failing. Re-running otherwise refuses.
-    #[serde(default)]
-    pub replace: Option<bool>,
-    /// ISO 639-1 language code, or `auto` (default).
-    #[serde(default)]
-    pub language: Option<String>,
-    /// Longest cue in characters. Default 1: one cue per word, which the `subtitles` overlay groups into lines itself; 0 keeps whisper's own sentences.
-    #[serde(default)]
-    pub max_chars: Option<u32>,
-    /// Model: a file in the models folder or its size (`large-v3`, `medium`, `small`); `health` lists `whisper_models`. The default model when omitted; a larger one is much better outside English.
-    #[serde(default)]
-    pub model: Option<String>,
-    /// Seconds of transcript per entry, cut at pauses (default 60; 0 for one entry). Several pieces are `<id>-1`, `<id>-2`…; refused with `replace`, which defaults it to 0.
-    #[serde(default)]
-    pub split: Option<f64>,
-    /// Move cue edges onto the pauses in the sound (default true): whisper's word cues are contiguous, so without it a pause is part of a word.
-    #[serde(default)]
-    pub snap: Option<bool>,
-    /// A pause, for snapping, is every sample under this many dBFS (default -35)…
-    #[serde(default)]
-    pub silence_db: Option<f64>,
-    /// …for at least this many seconds (default 0.15).
-    #[serde(default)]
-    pub silence_min: Option<f64>,
-    /// Seconds to wait for the model before returning the job id (default 600).
-    #[serde(default)]
-    pub wait_seconds: Option<u64>,
 }
 
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
@@ -852,28 +686,15 @@ impl KumaServer {
         self.get("/api/presets").await
     }
 
-    #[tool(description = "Probe media and add it to the bin as one undoable edit: a file (`path`), a list (`paths`) or a folder (its media files; `recursive` for subfolders). What is skipped is said, and a file already in the bin is skipped, so adding a folder again adds what is new. Returns `ids` to reference from clips. `dry_run` probes the files and adds nothing. More in `timeline_guide`.")]
+    #[tool(description = "Probe media and add it to the bin as one undoable edit: a file (`path`), a list (`paths`) or a folder (its media files; `recursive` for subfolders). What is skipped is said, and a file already in the bin is skipped, so adding a folder again adds what is new. Returns `ids` to reference from clips. More in `timeline_guide`.")]
     async fn add_media(&self, Parameters(p): Parameters<AddMedia>) -> Result<CallToolResult, McpError> {
-        if p.dry_run.unwrap_or(false) {
-            let mut probed = Vec::new();
-            for path in p.path.iter().chain(p.paths.iter().flatten()) {
-                let mut one = self.client.get_query("/api/media/probe", &[("path", path)]).await.map_err(|e| err(anyhow::anyhow!("`{path}`: {e:#} (a dry run probes files, not folders)")))?;
-                one["path"] = json!(path);
-                probed.push(one);
-            }
-            return Ok(ok_json(&json!({ "probed": probed })));
-        }
         let body = json!({ "path": p.path, "paths": p.paths.unwrap_or_default(), "recursive": p.recursive.unwrap_or(false), "id": p.id, "parent": p.parent, "base_revision": p.base_revision, "origin": "mcp: add media" });
         self.post("/api/bin", &body).await
     }
 
     #[tool(description = "Transcribe a media entry's audio with a local whisper.cpp model into `subtitles` overlay entries listed under it: cues in source seconds, an entry per stretch of about `split` s, cue edges on the pauses. `clip` also places them over that clip; `bin` makes the entries alone. Takes no base_revision. One runs at a time, the rest wait `queued`. More in `timeline_guide`.")]
-    async fn transcribe(&self, Parameters(p): Parameters<Transcribe>, ctx: RequestContext<RoleServer>) -> Result<CallToolResult, McpError> {
-        let body = json!({
-            "bin": p.bin, "clip": p.clip, "id": p.id, "replace": p.replace.unwrap_or(false), "language": p.language, "max_chars": p.max_chars,
-            "model": p.model, "split": p.split, "snap": p.snap, "silence_db": p.silence_db, "silence_min": p.silence_min,
-        });
-        self.job("/api/transcribe", body, Duration::from_secs(p.wait_seconds.unwrap_or(600)), &ctx).await
+    async fn transcribe(&self, Parameters(p): Parameters<Waited<TranscribeRequest>>, ctx: RequestContext<RoleServer>) -> Result<CallToolResult, McpError> {
+        self.job("/api/transcribe", p, 600, &ctx).await
     }
 
     #[tool(description = "Scaffold `overlays/<id>/`, a contract-abiding skeleton to edit, and return its lint report. Does not touch the bin: `import_overlay` it when ready. Refuses an existing id.")]
@@ -984,8 +805,8 @@ impl KumaServer {
     }
 
     #[tool(description = "Render the timeline to a video file with an export preset. Renders the master unless `sequence` names another one. `threads`, `quality` and `speed` change this render only and default to the preset's (see `list_export_presets`). Renders run one at a time: a render asked for while another encodes waits `queued`. `cancel_job` stops it.")]
-    async fn render(&self, Parameters(p): Parameters<Render>, ctx: RequestContext<RoleServer>) -> Result<CallToolResult, McpError> {
-        self.job("/api/render", p.body(), Duration::from_secs(p.wait_seconds.unwrap_or(900)), &ctx).await
+    async fn render(&self, Parameters(p): Parameters<Waited<RenderRequest>>, ctx: RequestContext<RoleServer>) -> Result<CallToolResult, McpError> {
+        self.job("/api/render", p, 900, &ctx).await
     }
 
     #[tool(description = "A sequence's subtitles (the master's by default) as SRT for YouTube captions, through every cut and nesting; hidden tracks count. Returns `text`, or writes the file with `output` or `write`. Reads only. More in `timeline_guide`.")]
@@ -1001,27 +822,23 @@ impl KumaServer {
     }
 
     #[tool(description = "Meter a sequence's sound (the master by default) to EBU R128, through the real graph and after its own effects, no bakes: integrated loudness, loudness range and true peak, overall and per chapter, the loudest moments and the silences. `solo` and `mute` tracks for this measurement only. Check it before a final render. More in `timeline_guide`.")]
-    async fn measure_audio(&self, Parameters(p): Parameters<MeasureAudio>, ctx: RequestContext<RoleServer>) -> Result<CallToolResult, McpError> {
-        let body = json!({ "sequence": p.sequence, "range": p.range, "sections": p.sections, "mute": p.mute.unwrap_or_default(), "solo": p.solo.unwrap_or_default() });
-        self.job("/api/audio/measure", body, Duration::from_secs(p.wait_seconds.unwrap_or(600)), &ctx).await
+    async fn measure_audio(&self, Parameters(p): Parameters<Waited<MeasureRequest>>, ctx: RequestContext<RoleServer>) -> Result<CallToolResult, McpError> {
+        self.job("/api/audio/measure", p, 600, &ctx).await
     }
 
     #[tool(description = "Meter one source, a media entry (`bin`) or a file in the project (`path`), optionally over a `range` of its own seconds: loudness, loudness range, true peak, a loudness `curve`, and its quiet stretches, whose ends are where a take or a sentence starts. Nothing is stored. More in `timeline_guide`.")]
-    async fn measure_media(&self, Parameters(p): Parameters<MeasureMedia>, ctx: RequestContext<RoleServer>) -> Result<CallToolResult, McpError> {
-        let body = json!({ "bin": p.bin, "path": p.path, "range": p.range, "curve": p.curve, "step": p.step, "silence_db": p.silence_db, "silence_min": p.silence_min });
-        self.job("/api/media/measure", body, Duration::from_secs(p.wait_seconds.unwrap_or(600)), &ctx).await
+    async fn measure_media(&self, Parameters(p): Parameters<Waited<MediaMeasureRequest>>, ctx: RequestContext<RoleServer>) -> Result<CallToolResult, McpError> {
+        self.job("/api/media/measure", p, 600, &ctx).await
     }
 
     #[tool(description = "Line a separately recorded mic (`audio`) up with the camera `clip` that heard the same scene, by cross-correlating the two sounds, then in one edit place it under the clip, mute the camera and group the two. Sync before cutting (the camera clip whole, at speed 1); several `pairs` are one edit; `dry_run` only measures. More in `timeline_guide`.")]
-    async fn sync_audio(&self, Parameters(p): Parameters<SyncAudio>, ctx: RequestContext<RoleServer>) -> Result<CallToolResult, McpError> {
-        let body = json!({ "pairs": p.pairs, "dry_run": p.dry_run.unwrap_or(false) });
-        self.job("/api/audio/sync", body, Duration::from_secs(p.wait_seconds.unwrap_or(600)), &ctx).await
+    async fn sync_audio(&self, Parameters(p): Parameters<Waited<SyncRequest>>, ctx: RequestContext<RoleServer>) -> Result<CallToolResult, McpError> {
+        self.job("/api/audio/sync", p, 600, &ctx).await
     }
 
     #[tool(description = "Set a media entry's `volume` so it reaches an integrated loudness (`target`, LUFS), measured through its own effects, for every placement at once; one edit. Put the entry's chain on first. More in `timeline_guide`.")]
-    async fn normalize_audio(&self, Parameters(p): Parameters<NormalizeAudio>, ctx: RequestContext<RoleServer>) -> Result<CallToolResult, McpError> {
-        let body = json!({ "bin": p.bin, "target": p.target });
-        self.job("/api/audio/normalize", body, Duration::from_secs(p.wait_seconds.unwrap_or(600)), &ctx).await
+    async fn normalize_audio(&self, Parameters(p): Parameters<Waited<NormalizeRequest>>, ctx: RequestContext<RoleServer>) -> Result<CallToolResult, McpError> {
+        self.job("/api/audio/normalize", p, 600, &ctx).await
     }
 
     #[tool(description = "A background job's state (queued, running, done, failed, cancelled), percent, message and result; with `wait_seconds`, waits up to that long. Without `id`, lists the jobs and who asked for each (`asked_by.author`: `agent` is you). More in `timeline_guide`.")]
@@ -1034,12 +851,12 @@ impl KumaServer {
         Ok(ok_json(&resumable(j)))
     }
 
-    #[tool(description = "Cancel a render job, whether it is queued or encoding, an audio or media measurement, a bake or a sample still baking, or a transcription still queued (a running one cannot be stopped). melt is stopped and the partial file removed; a bake's renderers are stopped and what they had not finished is dropped (finished bakes stay cached). The job ends in state `cancelled`. Refused for a job that has finished or cannot be stopped.")]
+    #[tool(description = "Cancel a render job, whether it is queued or encoding, an audio or media measurement, a bake or a sample still baking, or a transcription. melt is stopped and the partial file removed; a bake's renderers are stopped and what they had not finished is dropped (finished bakes stay cached). The job ends in state `cancelled`. Refused for a job that has finished or cannot be stopped.")]
     async fn cancel_job(&self, Parameters(p): Parameters<JobArg>) -> Result<CallToolResult, McpError> {
         self.post(&format!("/api/jobs/{}/cancel", p.id), &json!({})).await
     }
 
-    #[tool(description = "Daemon health: project path and revision, hyperframes/browser/preview-engine availability, whisper and the models `transcribe` can name, blueprint library dirs and any blueprint manifest that failed to load.")]
+    #[tool(description = "Daemon health: project path and revision, hyperframes/browser/preview-engine availability, the whisper models `transcribe` can name, blueprint library dirs and any blueprint manifest that failed to load.")]
     async fn health(&self) -> Result<CallToolResult, McpError> {
         let mut h = self.client.get("/api/health").await.map_err(err)?;
         if let Some(obj) = h.as_object_mut() {
@@ -1093,16 +910,13 @@ mod tests {
         assert!(n <= CLIENT_LIMIT, "instructions and note are {n} characters; move detail into timeline_guide.md");
     }
 
-    /// The render options reach the daemon as given, and what is left out stays null for
-    /// the daemon to fill in — the preset's own, or the machine's.
+    /// A job's options reach the daemon as given, and what is left out stays null for it to
+    /// fill in; how long to wait is this server's own.
     #[test]
-    fn render_passes_its_options_to_the_daemon() {
-        let given: Render = serde_json::from_value(json!({ "preset": "draft", "threads": 2, "quality": 30, "speed": "veryfast" })).unwrap();
-        let body = given.body();
-        assert_eq!((&body["preset"], &body["threads"], &body["quality"], &body["speed"]), (&json!("draft"), &json!(2), &json!(30), &json!("veryfast")));
-        let bare = serde_json::from_value::<Render>(json!({})).unwrap().body();
-        assert_eq!(bare["preset"], "youtube-1080p");
-        assert!(bare["threads"].is_null() && bare["quality"].is_null() && bare["speed"].is_null(), "{bare}");
+    fn a_job_passes_its_options_to_the_daemon() {
+        let given: Waited<RenderRequest> = serde_json::from_value(json!({ "preset": "draft", "threads": 2, "range": [1, 2.5], "wait_seconds": 5 })).unwrap();
+        assert_eq!(given.wait_seconds, Some(5));
+        assert_eq!(json!(given.req), json!({ "preset": "draft", "threads": 2, "range": [1.0, 2.5], "output": null, "sequence": null, "quality": null, "speed": null }));
     }
 
     /// The binary a server started from, replaced under it, is noticed, the way a rebuild
@@ -1187,6 +1001,7 @@ mod tests {
     fn an_unfinished_job_says_how_to_resume() {
         let running = resumable(json!({ "id": 3, "state": "queued" }));
         assert!(running["next"].as_str().unwrap().contains("job_status with id 3"), "{running}");
+        assert!(running["next"].as_str().unwrap().contains("kuma -p <project file> wait 3"), "without its project, kuma opens another: {running}");
         assert!(resumable(json!({ "id": 3, "state": "done" })).get("next").is_none());
     }
 

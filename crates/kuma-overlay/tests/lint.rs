@@ -68,6 +68,19 @@ fn the_scaffold_lints_clean() {
     assert!(!overlays.join("2 bad").exists());
 }
 
+/// The name goes into the skeleton's markup and into its script, each with its own escapes.
+#[test]
+fn a_scaffold_takes_any_name() {
+    let tmp = tempfile::tempdir().unwrap();
+    let name = r#"Say "hi" & </script> \ bye"#;
+    let dir = kuma_overlay::new_overlay(tmp.path(), "quoted", name, "").expect("scaffolded");
+    let html = std::fs::read_to_string(dir.join("index.html")).unwrap();
+    assert!(html.contains(r#">Say "hi" &amp; &lt;/script&gt; \ bye</div>"#), "{html}");
+    let label = html.lines().find_map(|l| l.trim().strip_prefix("label: ")?.split_once(", accent:")).expect("the label's default").0;
+    assert_eq!(serde_json::from_str::<String>(label).expect("a string literal"), name);
+    assert_eq!(html.matches("</script>").count(), 3, "the name closes no script: {html}");
+}
+
 #[test]
 fn an_overlay_that_would_not_bake_is_refused() {
     let tmp = tempfile::tempdir().unwrap();

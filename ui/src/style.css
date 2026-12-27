@@ -29,7 +29,6 @@ input[type="range"]::-moz-range-thumb { width: 10px; height: 10px; border: 0; bo
 input[type="range"]:hover::-moz-range-thumb { background: var(--sel); }
 /* A tick is its own size: full width would leave it floating in the middle of the field. */
 input[type="checkbox"] { width: auto; justify-self: start; }
-input[type="color"] { padding: 0; height: 26px; }
 input[type="checkbox"] { width: auto; }
 textarea { font-family: var(--mono); font-size: 12px; min-height: 80px; resize: vertical; }
 /* A section label: the pixel face, small and lower case, as every label in the design is. */
@@ -408,16 +407,6 @@ textarea.comment { font-family: var(--sans); font-size: 13px; min-height: 96px; 
 .kind-sq.color { background: var(--color-clip); }
 .bin-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
-/* Panel tabs, Kdenlive's shape: the strip sits above the content it switches. */
-.tabs { display: flex; gap: 2px; margin: -2px -10px 10px; padding: 0 10px; border-bottom: 1px solid var(--line); }
-button.tab {
-  background: none; border: 0; border-bottom: 2px solid transparent; border-radius: 0;
-  padding: 5px 10px; color: var(--fg-2); font-size: 11px; letter-spacing: 0.08em;
-  text-transform: uppercase; font-weight: 600;
-}
-button.tab:hover { color: var(--fg); }
-button.tab.on { color: var(--fg); border-bottom-color: var(--accent); }
-
 .insp-actions { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 12px; }
 .insp-thumb { width: 100%; border-radius: 0; margin: 6px 0; background: repeating-conic-gradient(var(--check-a) 0 25%, var(--check-b) 0 50%) 0 0 / 12px 12px; }
 .tiny { font-size: 11px; margin: 2px 0 8px; }
@@ -429,14 +418,10 @@ button.linkish:hover { text-decoration: underline; }
 .lib-item:hover { border-color: var(--fg-2); }
 .lib-item .title { font-weight: 600; }
 .lib-item .actions { margin-top: 6px; display: flex; gap: 6px; }
-.lib-item .title { display: flex; align-items: center; gap: 6px; justify-content: space-between; }
-.badge-kind { font: 9px var(--mono); text-transform: uppercase; letter-spacing: 0.06em; padding: 1px 5px; border-radius: 3px; background: var(--line); color: var(--fg-2); font-weight: 400; flex: none; }
-.badge-kind.overlay { background: var(--overlay); color: #fff; }
 .bin-row .caret { width: 12px; padding: 0; font-size: 9px; line-height: 1; background: none; border: 0; color: var(--fg-2); text-align: center; }
 .bin-row.drop { border-color: var(--accent); background: var(--bg-3); }
 .bin-row.drop-before { box-shadow: 0 -2px 0 0 var(--accent); }
 .bin-row.drop-after { box-shadow: 0 2px 0 0 var(--accent); }
-.lib-item.open { outline: 1px solid var(--sel); }
 /* A library's folder in the Blueprints panel: a bin row's shape, full width, above its cards. */
 .lib-group { margin: 2px -10px 6px; width: auto; cursor: pointer; font-weight: 600; }
 .lib-item.selected { border-color: var(--sel); }
@@ -571,22 +556,9 @@ dialog.modal .field { grid-template-columns: 70px 1fr; }
 dialog.modal p { margin-bottom: 10px; }
 .modal-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 14px; }
 
-/* The render dialog: what to render, and the queue of renders, one tab each. */
+/* The render dialog. */
 dialog.modal.render { width: min(560px, 92vw); max-width: min(560px, 92vw); }
-dialog.modal.render .tabs { margin: 0 -18px 12px; padding: 0 18px; }
 dialog.modal.render .field { grid-template-columns: 80px 1fr; }
-.job-list { display: flex; flex-direction: column; gap: 6px; max-height: min(55vh, 420px); overflow: auto; }
-.job { display: flex; gap: 10px; align-items: center; padding: 8px 10px; border: 1px solid var(--line); border-radius: 6px; background: var(--bg-3); }
-.job-main { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 4px; }
-.job-title { font-weight: 600; }
-.job progress { width: 100%; height: 6px; accent-color: var(--accent); }
-.job-state { font-size: 12px; color: var(--fg-2); overflow-wrap: anywhere; }
-.job-path { margin: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.job-actions { display: flex; flex-direction: column; gap: 4px; }
-.job.failed .job-state { color: var(--danger); }
-.job.cancelled, .job.queued { opacity: 0.7; }
-.modal-actions .push-left { margin-right: auto; }
-.modal-actions .cache-size { align-self: center; }
 .render-warning { margin: 4px 0 0 88px; font-size: 12px; color: var(--sel); }
 /* Advanced: folded by default. */
 .render-advanced { margin-top: 8px; padding-top: 8px; border-top: 1px solid var(--line); }
@@ -675,7 +647,7 @@ button.mk-remove:hover { color: var(--danger); }
 .q-job { border: 1px solid var(--line); padding: 10px 12px; margin-bottom: 8px; display: flex; flex-direction: column; gap: 6px; }
 .q-job.queued .q-title { color: var(--fg-body); }
 .q-head { display: flex; justify-content: space-between; gap: 10px; }
-.q-title { font-weight: 500; color: var(--fg); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.q-title { font-weight: 500; color: var(--fg); min-width: 0; overflow-wrap: anywhere; }
 .q-action button.linkish { color: var(--fg-2); }
 .q-action button.linkish:hover { color: var(--fg); text-decoration: none; }
 .q-bar { height: 5px; background: var(--bg-3); }
@@ -683,10 +655,14 @@ button.mk-remove:hover { color: var(--danger); }
 .q-bar > div { height: 100%; background: var(--accent); }
 .q-state { font-size: 10.5px; color: var(--fg-2); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .q-job.done .q-state { color: var(--ok); }
-.q-job.failed .q-state { color: var(--danger); }
-.q-foot { display: flex; gap: 8px; margin-top: 4px; position: sticky; bottom: 0; }
+/* An error is there to be read whole. */
+.q-job.failed .q-state { color: var(--danger); white-space: normal; overflow-wrap: anywhere; }
+.q-foot { display: flex; flex-wrap: wrap; gap: 8px; margin: 4px 0 -14px; padding: 4px 0 14px; position: sticky; bottom: -14px; background: var(--bg-0); }
 .q-foot .q-render { flex: 1; border-radius: 0; padding: 8px; }
 .q-foot .q-done { border-radius: 0; color: var(--fg-body); }
+.q-foot .cache-size { flex: 1 1 60%; font-size: 10.5px; color: var(--fg-2); }
+.q-foot .q-prune { flex: none; font-size: 10.5px; }
+.q-prune:disabled { opacity: 0.45; }
 
 .font-row { padding: 6px 0; border-bottom: 1px solid var(--line-2); }
 .font-name { font-size: 15px; color: var(--fg); }

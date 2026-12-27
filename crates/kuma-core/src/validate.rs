@@ -1,6 +1,6 @@
 //! Structural validation. Errors reject an edit; warnings are surfaced to the UI/agent.
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
@@ -97,8 +97,7 @@ pub fn validate(p: &Project, ctx: &ValidationContext) -> Vec<Issue> {
                     issues.push(Issue::warn(format!("{ip}/source/path"), format!("`{id}`: {why}")));
                 }
                 if ctx.check_files {
-                    let full = if std::path::Path::new(path).is_absolute() { PathBuf::from(path) } else { ctx.root.join(path) };
-                    if !full.is_file() {
+                    if !ctx.root.join(path).is_file() {
                         issues.push(Issue::error(format!("{ip}/source/path"), format!("file not found: {path}")));
                     }
                 }
@@ -276,6 +275,9 @@ fn check_sequence<'a>(
                     "a sequence clip cannot be sped up or slowed down; render the sequence out and place the result as media",
                 ));
             }
+            if !(c.volume >= 0.0 && c.volume.is_finite()) {
+                issues.push(Issue::error(format!("{cp}/volume"), "volume must be >= 0"));
+            }
             match item {
                 None => issues.push(Issue::error(format!("{cp}/bin"), format!("unknown bin entry `{}`", c.bin))),
                 Some(item) => {
@@ -311,26 +313,17 @@ fn check_sequence<'a>(
                     }
                     // An empty sequence compiles to nothing, so a clip placing one would silently
                     // be a gap.
-                    match source_duration(p, c) {
-                        Some(d) if d <= 0.0 && item.is_sequence() => {
-                            issues.push(Issue::error(format!("{cp}/bin"), format!("sequence `{}` is empty; put a clip on it before placing it", c.bin)))
-                        }
-                        Some(d) => {
-                            // Counted in frames, as the compiler cuts: a source a fraction of a
-                            // frame short of the clip is not short at all — MLT plays a frame that
-                            // starts inside the source — so only a whole frame the source does not
-                            // have is worth a word.
-                            let (_, end) = c.source_span(p.fps);
-                            let short = p.source_frames(c).map_or(0, |have| end - have);
-                            if short > 0 {
-                                let frames = if short == 1 { "frame".to_string() } else { format!("{short} frames") };
-                                issues.push(Issue::warn(
-                                    format!("{cp}/end"),
-                                    format!("clip reads past the end of its {d:.2}s source: its last {frames} will show the tracks below and be silent"),
-                                ));
-                            }
-                        }
-                        None => {}
+                    if item.is_sequence() && p.seq_duration(&c.bin) <= 0.0 {
+                        issues.push(Issue::error(format!("{cp}/bin"), format!("sequence `{}` is empty; put a clip on it before placing it", c.bin)));
+                    }
+                    // Counted in frames, as the compiler cuts: MLT plays a frame that starts inside
+                    // the source, so only a whole frame it does not have is worth a word.
+                    let short = p.source_frames(c).map_or(0, |have| c.source_span(p.fps).1 - have);
+                    if short > 0 {
+                        issues.push(Issue::warn(
+                            format!("{cp}/end"),
+                            format!("clip reads past the end of its source: its last {} will show the tracks below and be silent", frames(short)),
+                        ));
                     }
                 }
             }
@@ -354,7 +347,9 @@ fn check_sequence<'a>(
                 check_effect(issues, p.fps, &ep, e, kind, ("clip", c.duration()));
                 match e {
                     Effect::Fade { fade_in, fade_out } | Effect::AudioFade { fade_in, fade_out } => {
-                        if fade_in + fade_out > c.duration() + 1e-9 {
+                        if ![fade_in, fade_out].iter().all(|f| **f >= 0.0 && f.is_finite()) {
+                            issues.push(Issue::error(ep.clone(), "a fade's `in` and `out` must be >= 0"));
+                        } else if fade_in + fade_out > c.duration() + 1e-9 {
                             issues.push(Issue::warn(ep.clone(), "fade in + out exceed the clip duration"));
                         }
                     }
@@ -385,7 +380,7 @@ fn check_sequence<'a>(
         }
 
         // Transitions must join adjacent media clips and have handles.
-        let mut handles: BTreeMap<&str, f64> = BTreeMap::new();
+        let mut handles: HashMap<&str, i64> = HashMap::new();
         let mut pairs = HashSet::new();
         for (xi, x) in t.transitions.iter().enumerate() {
             let xp = format!("{tp}/transitions/{xi}");
@@ -414,30 +409,23 @@ fn check_sequence<'a>(
             if [a, b].iter().any(|c| p.item(c).is_some_and(BinItem::is_overlay)) {
                 issues.push(Issue::error(xp.clone(), "transitions are not supported on overlay clips (bakes carry no handles)"));
             }
-            let half = x.duration / 2.0;
-            for c in [a, b] {
+            let (after, before) = x.handles(p.fps);
+            // How far the dissolve reaches into each clip, two of which must not meet inside one.
+            for (c, more) in [(a, before), (b, after)] {
                 let h = handles.entry(c.id.as_str()).or_default();
-                *h += half;
-                if *h > c.duration() + 1e-9 {
+                *h += more;
+                if *h > p.fps.clip_frames(c.start, c.end).len() {
                     issues.push(Issue::error(format!("{xp}/duration"), format!("transitions on `{}` are longer than the clip", c.id)));
                 }
             }
-            // Handles are in source time: a 2× clip eats twice the material.
-            if p.item(b).is_some_and(BinItem::is_timed_media) {
-                let need = half * b.speed.abs();
-                if b.source_in < need - 1e-9 {
-                    issues.push(Issue::error(format!("{xp}/duration"), format!("`{}` needs {need:.2}s of handle before its in point", b.id)));
-                }
+            if p.item(b).is_some_and(BinItem::is_timed_media) && b.source_span(p.fps).0 < before {
+                // A 2× clip eats twice the material.
+                let need = p.fps.secs(before) * b.speed.abs();
+                issues.push(Issue::error(format!("{xp}/duration"), format!("`{}` needs {need:.2}s of handle before its in point", b.id)));
             }
-            // The `from` side needs material after its out point.
-            if let Some(d) = source_duration(p, a) {
-                let need = a.source_in + (a.duration() + half) * a.speed.abs();
-                if need > d + 1e-6 {
-                    issues.push(Issue::warn(
-                        format!("{xp}/duration"),
-                        format!("`{}` has no {:.2}s of handle after its out point; the dissolve tail will be black", a.id, half * a.speed.abs()),
-                    ));
-                }
+            let short = p.source_frames(a).map_or(0, |have| (a.source_span(p.fps).1 + after - have).min(after));
+            if short > 0 {
+                issues.push(Issue::warn(format!("{xp}/duration"), format!("`{}` lacks its last {} of handle after its out point: the dissolve's tail shows the tracks below", a.id, frames(short))));
             }
             if x.kind == TransitionKind::Wipe {
                 if !(0.0..=1.0).contains(&x.softness) {
@@ -702,16 +690,8 @@ fn check_sequence_effects(issues: &mut Vec<Issue>, p: &Project, seq_id: &str, se
     }
 }
 
-/// How much material a clip's entry has, when that is knowable.
-fn source_duration(p: &Project, c: &Clip) -> Option<f64> {
-    let item = p.item(c)?;
-    if item.is_sequence() {
-        Some(p.seq_duration(&c.bin))
-    } else if item.is_timed_media() {
-        item.meta.as_ref().and_then(|m| m.duration)
-    } else {
-        None
-    }
+fn frames(n: i64) -> String {
+    if n == 1 { "frame".to_string() } else { format!("{n} frames") }
 }
 
 /// Every point an effect is evaluated at — its static values (`None`), then each keyframe — with
@@ -791,7 +771,6 @@ mod tests {
         let entry = |parent: Option<&str>| json!({ "source": { "color": "#000" }, "parent": parent });
         let ok = project(json!({ "bin": { "a": entry(None), "b": entry(Some("a")), "c": entry(Some("b")) }, "tracks": [] }));
         assert!(validate(&ok, &Default::default()).is_empty());
-        assert_eq!(ok.children(Some("a")).into_iter().map(|(id, _)| id.as_str()).collect::<Vec<_>>(), ["b"]);
         let dangling = project(json!({ "bin": { "b": entry(Some("gone")) }, "tracks": [] }));
         assert!(validate(&dangling, &Default::default()).iter().any(|i| i.path == "/bin/b/parent" && i.message.contains("not in the bin")));
         let ring = project(json!({ "bin": { "a": entry(Some("b")), "b": entry(Some("a")), "s": entry(Some("s")) }, "tracks": [] }));
@@ -1249,6 +1228,34 @@ mod tests {
             ], "transitions": [ { "from": "a", "to": "b", "duration": 1.5 }, { "from": "b", "to": "c", "duration": 1.5 } ]}]
         }));
         assert!(messages(&p).iter().any(|m| m.contains("longer than the clip")));
+    }
+
+    /// A dissolve splits an odd number of frames unevenly, so two that fit in seconds may not in
+    /// the frames the compiler lays out.
+    #[test]
+    fn dissolves_are_measured_in_frames() {
+        let p = project(json!({
+            "fps": 25,
+            "bin": { "x": { "source": { "path": "x.mp4" } } },
+            "tracks": [{ "id": "v1", "clips": [
+                { "id": "a", "start": 0, "end": 0.5, "bin": "x" },
+                { "id": "b", "start": 0.5, "end": 0.6, "bin": "x", "in": 2 },
+                { "id": "c", "start": 0.6, "end": 2, "bin": "x", "in": 2 }
+            ], "transitions": [ { "from": "a", "to": "b", "duration": 0.1 }, { "from": "b", "to": "c", "duration": 0.1 } ]}]
+        }));
+        assert!(messages(&p).iter().any(|m| m.contains("longer than the clip")), "{:?}", messages(&p));
+    }
+
+    #[test]
+    fn a_clip_volume_and_fades_are_never_negative() {
+        let p = project(json!({
+            "bin": { "x": { "source": { "path": "x.mp4" } } },
+            "tracks": [{ "id": "v1", "clips": [
+                { "id": "a", "start": 0, "end": 5, "bin": "x", "volume": -3, "effects": [{ "type": "fade", "in": -2 }] }
+            ]}]
+        }));
+        let errors: Vec<_> = validate(&p, &Default::default()).into_iter().filter(|i| i.severity == Severity::Error).map(|i| i.message).collect();
+        assert_eq!(errors, ["volume must be >= 0", "a fade's `in` and `out` must be >= 0"]);
     }
 
     #[test]

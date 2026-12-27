@@ -4,24 +4,23 @@ import { strict as assert } from "node:assert";
 import { spawnSync } from "node:child_process";
 import { after, before, describe, it } from "node:test";
 import fs from "node:fs";
-import os from "node:os";
 import path from "node:path";
 
-import { driver, missing, startDaemon } from "./harness.mjs";
+import { missing, openProject } from "./harness.mjs";
 
-const PROJECT = JSON.stringify({
+const PROJECT = {
   version: 1, name: "drop", master: "main",
   fps: { num: 30, den: 1 }, width: 1920, height: 1080, sample_rate: 48000,
   bin: {
     clips: { name: "Clips", source: { folder: true } },
     main: { name: "Main", source: { markers: [], tracks: [] } },
   },
-});
+};
 
 const why = missing() ?? (spawnSync("ffmpeg", ["-version"]).status === 0 ? null : "no ffmpeg");
 
 describe("dropping files on the bin", { skip: why ? `skipping: ${why}` : false }, () => {
-  let tmp, daemon, page;
+  let tmp, page, close;
 
   const MEDIA = `fetch("/api/project").then(r => r.json()).then(p => Object.entries(p.bin)
     .filter(([, e]) => e.source.path).map(([id, e]) => id + ">" + (e.parent ?? "")).sort().join(" "))`;
@@ -47,27 +46,22 @@ describe("dropping files on the bin", { skip: why ? `skipping: ${why}` : false }
   const empty = (type) => page.eval(`document.querySelector("#timeline").dispatchEvent(new DragEvent("${type}", { bubbles: true, cancelable: true, dataTransfer: new DataTransfer() }))`);
 
   before(async () => {
-    tmp = fs.mkdtempSync(path.join(os.tmpdir(), "kuma-drop-"));
-    for (const n of ["one", "two", "three"]) {
-      const r = spawnSync("ffmpeg", ["-v", "error", "-f", "lavfi", "-i", "sine=duration=1", path.join(tmp, `${n}.wav`)]);
-      assert.equal(r.status, 0, String(r.stderr));
-    }
-    const card = path.join(tmp, "overlays/card");
-    fs.mkdirSync(card, { recursive: true });
-    fs.writeFileSync(path.join(card, "overlay.json"), JSON.stringify({ name: "Card" }));
-    fs.writeFileSync(path.join(card, "index.html"), "<div data-composition-id='main'></div>");
-    const projectFile = path.join(tmp, "drop.kuma.json");
-    fs.writeFileSync(projectFile, PROJECT);
-    daemon = await startDaemon(projectFile);
-    page = await driver(daemon.url);
+    ({ tmp, page, close } = await openProject(PROJECT, {
+      files: (dir) => {
+        for (const n of ["one", "two", "three"]) {
+          const r = spawnSync("ffmpeg", ["-v", "error", "-f", "lavfi", "-i", "sine=duration=1", path.join(dir, `${n}.wav`)]);
+          assert.equal(r.status, 0, String(r.stderr));
+        }
+        const card = path.join(dir, "overlays/card");
+        fs.mkdirSync(card, { recursive: true });
+        fs.writeFileSync(path.join(card, "overlay.json"), JSON.stringify({ name: "Card" }));
+        fs.writeFileSync(path.join(card, "index.html"), "<div data-composition-id='main'></div>");
+      },
+    }));
     await page.until(`!!document.querySelector(${JSON.stringify(FOLDER_ROW)})`);
   });
 
-  after(() => {
-    page?.close();
-    daemon?.proc.kill("SIGTERM");
-    if (tmp) fs.rmSync(tmp, { recursive: true, force: true });
-  });
+  after(() => close?.());
 
   it("says why it cannot in a browser tab, and adds nothing", async () => {
     const before = await page.eval(REVISION);

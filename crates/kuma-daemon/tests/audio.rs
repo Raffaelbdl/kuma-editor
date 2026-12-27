@@ -3,8 +3,11 @@
 use std::sync::Arc;
 
 use kuma_daemon::jobs::{measure_audio, measure_media, MeasureRequest};
+use kuma_daemon::AppState;
 use serde_json::json;
-use kuma_daemon::{AppState, Config, Libraries};
+
+mod common;
+use common::{lavfi, load};
 
 const PROJECT: &str = r##"{
   "version": 7, "name": "t", "master": "main",
@@ -28,17 +31,8 @@ const PROJECT: &str = r##"{
 
 fn fixture() -> (Arc<AppState>, tempfile::TempDir) {
     let dir = tempfile::tempdir().unwrap();
-    let tone = dir.path().join("tone.wav").to_string_lossy().into_owned();
-    kuma_overlay::media::ffmpeg(&["-f", "lavfi", "-i", "sine=frequency=440:duration=5:sample_rate=48000", "-ac", "2", &tone].map(String::from)).unwrap();
-    let project_file = dir.path().join("t.kuma.json");
-    std::fs::write(&project_file, PROJECT).unwrap();
-    let config = Config {
-        project_file,
-        repo_root: std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../.."),
-        libraries: Libraries::new(dir.path().join("library")),
-        bind: "127.0.0.1:0".parse().unwrap(),
-    };
-    (Arc::new(AppState::load(config).unwrap()), dir)
+    lavfi("sine=frequency=440:duration=5:sample_rate=48000", &["-ac", "2"], &dir.path().join("tone.wav"));
+    (Arc::new(load(dir.path(), PROJECT)), dir)
 }
 
 #[test]
@@ -85,10 +79,7 @@ fn a_source_is_measured_in_its_own_seconds() {
         return;
     }
     let (state, dir) = fixture();
-    let make = |name: &str, lavfi: &str| {
-        let out = dir.path().join(name).to_string_lossy().into_owned();
-        kuma_overlay::media::ffmpeg(&["-f", "lavfi", "-i", lavfi, &out].map(String::from)).unwrap();
-    };
+    let make = |name: &str, source: &str| lavfi(source, &[], &dir.path().join(name));
     make("talk.wav", "sine=frequency=440:duration=8:sample_rate=48000:samples_per_frame=48,volume='if(between(t,2,2.5)+between(t,5,5.2),0,if(gt(t,2.5),0.5,1))':eval=frame");
     make("room.wav", "anullsrc=channel_layout=mono:sample_rate=8000:duration=130");
     kuma_daemon::media::add(&state, &["talk.wav".into()], Default::default(), None, "test").unwrap();
@@ -163,14 +154,9 @@ fn a_track_is_heard_alone_wherever_it_is_nested() {
     }
     let dir = tempfile::tempdir().unwrap();
     for (name, tone) in [("voice", "sine=frequency=440:duration=6"), ("music", "sine=frequency=660:duration=20"), ("sfx", "sine=frequency=880:duration=2")] {
-        let out = dir.path().join(format!("{name}.wav")).to_string_lossy().into_owned();
-        kuma_overlay::media::ffmpeg(&["-f".into(), "lavfi".into(), "-i".into(), format!("{tone}:sample_rate=48000"), "-ac".into(), "2".into(), out]).unwrap();
+        lavfi(&format!("{tone}:sample_rate=48000"), &["-ac", "2"], &dir.path().join(format!("{name}.wav")));
     }
-    let project_file = dir.path().join("t.kuma.json");
-    std::fs::write(&project_file, NESTED).unwrap();
-    let repo_root = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
-    let config = Config { project_file, repo_root, libraries: Libraries::new(dir.path().join("library")), bind: "127.0.0.1:0".parse().unwrap() };
-    let state = Arc::new(AppState::load(config).unwrap());
+    let state = load(dir.path(), NESTED);
     let before = serde_json::to_value(&*state.project.read().unwrap()).unwrap();
 
     let ids = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();

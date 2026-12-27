@@ -38,7 +38,6 @@ kbd { font: 10px var(--mono); border: 1px solid var(--line); padding: 0 4px; col
 .notices { display: flex; flex-direction: column; gap: 6px; margin-bottom: 20px; }
 .notice { border: 1px solid var(--line); border-left: 3px solid var(--sel); background: var(--bg); padding: 8px 12px; font: 12.5px/1.45 var(--sans); color: var(--fg-body); overflow-wrap: anywhere; }
 .notice.bad { border-left-color: var(--danger); color: var(--fg); }
-.notice code { font: 11.5px var(--mono); color: var(--fg); }
 
 /* ---- the projects */
 .head { display: flex; align-items: center; gap: 10px; margin-bottom: 12px; }

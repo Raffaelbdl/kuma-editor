@@ -2,7 +2,6 @@
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicUsize, Ordering};
 
 use kuma_core::manifest::MANIFEST;
 use kuma_core::{BinItem, BinSource, Issue, MediaKind, Project};
@@ -199,26 +198,8 @@ fn slug(stem: &str, kind: MediaKind) -> String {
 
 /// Probe every file, a few at a time: ffprobe is a process per file.
 fn probe_all(paths: &[PathBuf]) -> Vec<Result<Probe, String>> {
-    let workers = std::thread::available_parallelism().map_or(4, |n| n.get()).clamp(1, 8).min(paths.len());
-    let next = AtomicUsize::new(0);
-    let mut done: Vec<(usize, Result<Probe, String>)> = std::thread::scope(|s| {
-        let handles: Vec<_> = (0..workers)
-            .map(|_| {
-                s.spawn(|| {
-                    let mut out = Vec::new();
-                    loop {
-                        let i = next.fetch_add(1, Ordering::Relaxed);
-                        let Some(path) = paths.get(i) else { break };
-                        out.push((i, kuma_overlay::probe(path)));
-                    }
-                    out
-                })
-            })
-            .collect();
-        handles.into_iter().flat_map(|h| h.join().unwrap_or_default()).collect()
-    });
-    done.sort_by_key(|(i, _)| *i);
-    done.into_iter().map(|(_, probe)| probe).collect()
+    let workers = std::thread::available_parallelism().map_or(4, |n| n.get()).min(8);
+    crate::jobs::pool(paths, workers, None, |path, _| kuma_overlay::probe(path), |_, _| {}).expect("nothing cancels it")
 }
 
 /// What a re-probe did: per entry, each field that changed with what it was and what it is.

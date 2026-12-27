@@ -912,6 +912,7 @@ dependencies = [
  "kuma-core",
  "kuma-mlt",
  "kuma-overlay",
+ "schemars",
  "serde",
  "serde_json",
  "sha2",
@@ -928,6 +929,7 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
+ "kuma-daemon",
  "reqwest",
  "rmcp",
  "serde",
@@ -956,6 +958,7 @@ dependencies = [
  "hex",
  "kuma-core",
  "kuma-mlt",
+ "schemars",
  "serde",
  "serde_json",
  "sha2",

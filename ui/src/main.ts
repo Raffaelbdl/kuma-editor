@@ -83,8 +83,7 @@ function registerPanels() {
   panels.register({ id: "markers", letter: "m", key: "The markers: notes on frames, for the agent or for you", title: "markers", body: markers.body, note: markers.note, dock: "side", size: { w: 300, h: 300 } });
   const history = historyPanel();
   panels.register({ id: "history", letter: "h", key: "The history: every step, yours and the agent's", title: "history", body: history.body, tools: history.tools, dock: "side", size: { w: 380, h: 340 } });
-  const queue = queuePanel();
-  panels.register({ id: "queue", letter: "r", key: "The render queue", title: "render queue", body: queue.body, tools: queue.tools, dock: "side", size: { w: 330, h: 380 } });
+  panels.register({ id: "queue", letter: "r", key: "The render queue", title: "render queue", body: queuePanel(), dock: "side", size: { w: 330, h: 380 } });
 }
 
 async function main() {

@@ -1,16 +1,10 @@
 // Desktop shell integration.
 
 import { api } from "./api";
-import { Cmd, run } from "./commands";
+import { run } from "./commands";
 import { store, toast } from "./store";
 
 export interface DesktopBridge {
-  version: string;
-  projectFile: string;
-  projectDir: string;
-  daemonUrl: string;
-  /** False when the app attached to a daemon it did not start (and so will not stop it). */
-  ownsDaemon: boolean;
   pickMedia(): Promise<string[]>;
   /** Font files to add, absolute paths. */
   pickFonts(): Promise<string[]>;
@@ -19,16 +13,15 @@ export interface DesktopBridge {
   /** Where a dropped file is on disk, or "". */
   pathForFile(file: File): string;
   reveal(relativePath?: string): Promise<string>;
-  showLauncher(): Promise<void>;
-  onCommand(fn: (name: string) => void): () => void;
+  /** The application menu names a command by its `Cmd` id. */
+  onCommand(fn: (id: string) => void): void;
   /** Top-level application-menu names, for the window's own title bar. */
   menuLabels(): Promise<string[]>;
   /** Drop the real submenu under `label`, at viewport coordinates. Resolves when it closes. */
-  popupMenu(label: string, x: number, y: number): Promise<boolean>;
-  onMenuChanged(fn: (labels: string[]) => void): () => void;
-  windowControl(action: "minimize" | "maximize" | "close"): Promise<{ maximized: boolean } | null>;
-  windowState(): Promise<{ maximized: boolean; fullScreen: boolean }>;
-  onWindowState(fn: (s: { maximized: boolean; fullScreen: boolean }) => void): () => void;
+  popupMenu(label: string, x: number, y: number): Promise<void>;
+  windowControl(action: "minimize" | "maximize" | "close"): Promise<void>;
+  windowState(): Promise<{ maximized: boolean }>;
+  onWindowState(fn: (s: { maximized: boolean }) => void): void;
 }
 
 /** The bridge, or null when this is an ordinary browser tab. */
@@ -36,29 +29,8 @@ export function desktop(): DesktopBridge | null {
   return (globalThis as { kumaApp?: DesktopBridge }).kumaApp ?? null;
 }
 
-/** What the application menu can send (`app/src/main.ts`), by the command it runs. */
-const MENU: Record<string, string> = {
-  "undo": Cmd.undo,
-  "redo": Cmd.redo,
-  "render": Cmd.render,
-  "queue": Cmd.queue,
-  "reload-preview": Cmd.reloadPreview,
-  "new-sequence": Cmd.newSequence,
-  "new-overlay": Cmd.newOverlay,
-  "new-title": Cmd.newTitle,
-  "swap-orientation": Cmd.swapOrientation,
-  "add-media": Cmd.addMedia,
-  "copy-clip": Cmd.copyClip,
-  "cut-clip": Cmd.cutClip,
-  "paste-clip": Cmd.pasteClip,
-  shortcuts: Cmd.shortcuts,
-  palette: Cmd.palette,
-  "group-clips": Cmd.group,
-  "ungroup-clips": Cmd.ungroup,
-};
-
 export function initDesktop(): void {
-  desktop()?.onCommand((name) => { if (MENU[name]) run(MENU[name]); });
+  desktop()?.onCommand((id) => run(id));
 }
 
 /** Add media through the desktop file picker. */

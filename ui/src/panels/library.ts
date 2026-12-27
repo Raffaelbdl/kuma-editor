@@ -297,9 +297,7 @@ function blueprintCard(title: string, blueprint: string): HTMLDivElement {
   item.dataset.sel = `blueprint:${blueprint}`;
   item.draggable = true;
   item.onclick = (e) => { if (!(e.target as HTMLElement).closest("button")) store.selectItem("blueprint", blueprint); };
-  const head = el("div", "title", title);
-  head.appendChild(el("span", "badge-kind overlay", "overlay"));
-  item.appendChild(head);
+  item.appendChild(el("div", "title", title));
   item.ondragstart = (e) => setDragPayload(e, { blueprint });
   return item;
 }

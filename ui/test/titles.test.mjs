@@ -3,24 +3,23 @@
 import { strict as assert } from "node:assert";
 import { after, before, describe, it } from "node:test";
 import fs from "node:fs";
-import os from "node:os";
 import path from "node:path";
 
-import { REPO, driver, missing, startDaemon } from "./harness.mjs";
+import { REPO, missing, openProject, track } from "./harness.mjs";
 
-const PROJECT = JSON.stringify({
+const PROJECT = {
   version: 7, name: "titles", master: "main",
   fps: { num: 30, den: 1 }, width: 1920, height: 1080, sample_rate: 48000,
   bin: {
     intro: { name: "Intro", source: { folder: true } },
-    main: { name: "Main", source: { markers: [], tracks: [{ id: "mo1", kind: "overlay", name: "Overlays", muted: false, hidden: false, transitions: [], clips: [] }] } },
+    main: { name: "Main", source: { markers: [], tracks: [track("mo1", "overlay", "Overlays")] } },
   },
-}, null, 2);
+};
 
 const why = missing();
 
 describe("titles from the bin", { skip: why ? `skipping: ${why}` : false }, () => {
-  let tmp, daemon, page;
+  let tmp, page, close;
 
   const PROJECT_NOW = `fetch("/api/project").then(r => r.json())`;
   const menuItems = `[...document.querySelectorAll(".popup-menu .popup-item")].map(b => b.textContent)`;
@@ -31,19 +30,11 @@ describe("titles from the bin", { skip: why ? `skipping: ${why}` : false }, () =
   const fieldInput = (name, label, sel) => `[...${section(name)}.querySelectorAll(".field")].find(f => f.querySelector("label").textContent === ${JSON.stringify(label)}).querySelector(${JSON.stringify(sel)})`;
 
   before(async () => {
-    tmp = fs.mkdtempSync(path.join(os.tmpdir(), "kuma-titles-"));
-    const projectFile = path.join(tmp, "titles.kuma.json");
-    fs.writeFileSync(projectFile, PROJECT);
-    daemon = await startDaemon(projectFile, path.join(REPO, "library"));
-    page = await driver(daemon.url);
+    ({ tmp, page, close } = await openProject(PROJECT, { library: path.join(REPO, "library") }));
     await page.until(`document.querySelectorAll("#library .bin-row").length === 2`);
   });
 
-  after(() => {
-    page?.close();
-    daemon?.proc.kill("SIGTERM");
-    if (tmp) fs.rmSync(tmp, { recursive: true, force: true });
-  });
+  after(() => close?.());
 
   it("offers the blueprints that say `create`, then the other things a bin makes", async () => {
     await page.eval(`document.querySelector('button[title^="New —"]').click()`);

@@ -27,8 +27,6 @@ export function initTitlebar(app: DesktopBridge, title: string): void {
   };
 
   const renderMenu = (labels: string[]) => {
-    menu.replaceChildren();
-    clear();
     for (const name of labels) {
       const b = noDrag(el("button", "tb-item"));
       b.textContent = name;
@@ -81,7 +79,6 @@ export function initTitlebar(app: DesktopBridge, title: string): void {
   };
 
   void app.menuLabels().then(renderMenu);
-  app.onMenuChanged(renderMenu);
   void app.windowState().then(applyState);
   app.onWindowState(applyState);
 }

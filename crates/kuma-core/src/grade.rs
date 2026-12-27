@@ -1,8 +1,10 @@
 //! What a [`Grade`] does to a colour, and the `.cube` LUTs it reads and becomes.
 
+use std::collections::HashMap;
 use std::fmt::Write;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
+use std::time::SystemTime;
 
 use crate::model::Grade;
 
@@ -10,30 +12,30 @@ use crate::model::Grade;
 pub const GRID: usize = 33;
 
 /// Display encoding, as BT.1886 has it for a studio monitor.
-pub(crate) const DISPLAY_GAMMA: f64 = 2.4;
+const DISPLAY_GAMMA: f64 = 2.4;
 
 /// Rec. 709 luma weights.
-pub(crate) const LUMA: [f64; 3] = [0.2126, 0.7152, 0.0722];
+const LUMA: [f64; 3] = [0.2126, 0.7152, 0.0722];
 
 /// Rec. 709's chroma scales: Cb is (B' − Y') / CB, Cr is (R' − Y') / CR, each ±0.5 at most.
-pub(crate) const CB: f64 = 1.8556;
-pub(crate) const CR: f64 = 1.5748;
+const CB: f64 = 1.8556;
+const CR: f64 = 1.5748;
 
 /// Mid grey: 18% of white's light.
-pub(crate) const MID_GREY: f64 = 0.18;
+const MID_GREY: f64 = 0.18;
 
 /// Rec. 709 luma of a display-encoded colour (or of light, weighted the same).
-pub(crate) fn luma(c: [f64; 3]) -> f64 {
+fn luma(c: [f64; 3]) -> f64 {
     (0..3).map(|i| LUMA[i] * c[i]).sum()
 }
 
 /// The light a display value stands for (BT.1886).
-pub(crate) fn decode(v: f64) -> f64 {
+fn decode(v: f64) -> f64 {
     v.max(0.0).powf(DISPLAY_GAMMA)
 }
 
 /// The display value that stands for `light`, [`decode`]'s inverse.
-pub(crate) fn encode(light: f64) -> f64 {
+fn encode(light: f64) -> f64 {
     light.powf(1.0 / DISPLAY_GAMMA)
 }
 
@@ -119,22 +121,20 @@ enum Table {
 }
 
 impl Lut {
-    /// Parse a `.cube`'s text.
-    pub fn load(path: &Path) -> Result<(Vec<u8>, Lut), String> {
-        let bytes = std::fs::read(path).map_err(|e| e.to_string())?;
-        let lut = Lut::from_bytes(&bytes)?;
-        Ok((bytes, lut))
-    }
-
     /// The LUT at `path`, parsed once and remembered as long as its size and time do not change.
     pub fn cached(path: &Path) -> Result<Arc<Lut>, String> {
-        remembered(path, |p| Lut::load(p).map(|(_, lut)| Arc::new(lut)))
-    }
-
-    /// Parse a `.cube` file's bytes, which are text (stray non-UTF-8 bytes are in comments or
-    /// titles at worst, and do not stop the table reading).
-    pub fn from_bytes(bytes: &[u8]) -> Result<Lut, String> {
-        Lut::parse(&String::from_utf8_lossy(bytes))
+        type Seen = HashMap<PathBuf, ((u64, Option<SystemTime>), Result<Arc<Lut>, String>)>;
+        static SEEN: Mutex<Option<Seen>> = Mutex::new(None);
+        let meta = std::fs::metadata(path).map_err(|e| e.to_string())?;
+        let stamp = (meta.len(), meta.modified().ok());
+        let lock = || SEEN.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some((_, read)) = lock().get_or_insert_default().get(path).filter(|(at, _)| *at == stamp) {
+            return read.clone();
+        }
+        // Stray non-UTF-8 bytes are in comments or titles at worst.
+        let read = std::fs::read(path).map_err(|e| e.to_string()).and_then(|b| Lut::parse(&String::from_utf8_lossy(&b))).map(Arc::new);
+        lock().get_or_insert_default().insert(path.to_path_buf(), (stamp, read.clone()));
+        read
     }
 
     pub fn parse(text: &str) -> Result<Lut, String> {
@@ -240,26 +240,6 @@ impl Lut {
             }
         }
     }
-}
-
-/// What `load` makes of the file at `path`, remembered as long as the file's size and time do not
-/// change.
-pub(crate) fn remembered<T: Clone + Send + 'static>(path: &Path, load: impl FnOnce(&Path) -> Result<T, String>) -> Result<T, String> {
-    type Stamp = (u64, Option<std::time::SystemTime>);
-    type Seen = std::collections::HashMap<(std::any::TypeId, PathBuf), (Stamp, Box<dyn std::any::Any + Send>)>;
-    static SEEN: std::sync::OnceLock<std::sync::Mutex<Seen>> = std::sync::OnceLock::new();
-    let meta = std::fs::metadata(path).map_err(|e| e.to_string())?;
-    let stamp = (meta.len(), meta.modified().ok());
-    let key = (std::any::TypeId::of::<T>(), path.to_path_buf());
-    let lock = || SEEN.get_or_init(Default::default).lock().unwrap_or_else(|p| p.into_inner());
-    if let Some((at, read)) = lock().get(&key) {
-        if let Some(read) = read.downcast_ref::<Result<T, String>>().filter(|_| *at == stamp) {
-            return read.clone();
-        }
-    }
-    let read = load(path);
-    lock().insert(key, (stamp, Box::new(read.clone())));
-    read
 }
 
 /// The files a grade reads, read: its input LUT and its look.

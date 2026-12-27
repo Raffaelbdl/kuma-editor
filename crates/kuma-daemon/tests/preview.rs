@@ -4,8 +4,11 @@ use std::sync::atomic::Ordering;
 use std::sync::Arc;
 
 use kuma_daemon::preview;
-use kuma_daemon::{AppState, Config, Libraries};
+use kuma_daemon::AppState;
 use serde_json::{json, Value};
+
+mod common;
+use common::{edit, load};
 
 const PROJECT: &str = r##"{
   "version": 1, "name": "t", "master": "main",
@@ -25,8 +28,7 @@ const PROJECT: &str = r##"{
 }"##;
 
 fn fixture() -> Option<(Arc<AppState>, tempfile::TempDir)> {
-    let repo = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
-    if !repo.join("engine/build/kuma-preview").is_file() {
+    if !common::repo().join("engine/build/kuma-preview").is_file() {
         eprintln!("preview engine not built; skipping");
         return None;
     }
@@ -36,16 +38,8 @@ fn fixture() -> Option<(Arc<AppState>, tempfile::TempDir)> {
         return None;
     }
     let dir = tempfile::tempdir().unwrap();
-    let project_file = dir.path().join("t.kuma.json");
-    std::fs::write(&project_file, PROJECT).unwrap();
     std::fs::write(dir.path().join("tone.wav"), wav(2)).unwrap();
-    let config = Config {
-        project_file,
-        repo_root: repo,
-        libraries: Libraries::new(dir.path().join("empty-library")),
-        bind: "127.0.0.1:0".parse().unwrap(),
-    };
-    Some((Arc::new(AppState::load(config).unwrap()), dir))
+    Some((Arc::new(load(dir.path(), PROJECT)), dir))
 }
 
 fn wav(secs: u32) -> Vec<u8> {
@@ -68,8 +62,7 @@ fn wav(secs: u32) -> Vec<u8> {
 }
 
 fn patch(state: &AppState, path: &str, value: Value) {
-    let ops: json_patch::Patch = serde_json::from_value(json!([{ "op": "replace", "path": path, "value": value }])).unwrap();
-    state.apply_patch(&ops.0, None, "test", &[]).expect("patch accepted");
+    edit(state, json!([{ "op": "replace", "path": path, "value": value }])).expect("patch accepted");
 }
 
 /// The whole point of moving the decision into the daemon: an edit that cannot reach the compiled
@@ -151,15 +144,14 @@ async fn a_reload_leaves_unbaked_nested_overlays_to_a_background_job() {
     std::fs::create_dir_all(&folder).unwrap();
     std::fs::write(folder.join("overlay.json"), r#"{ "name": "Tag" }"#).unwrap();
     std::fs::write(folder.join("index.html"), "<html><body data-composition-id=\"root\" data-no-timeline></body></html>").unwrap();
-    let ops: json_patch::Patch = serde_json::from_value(json!([
+    edit(&state, json!([
         { "op": "add", "path": "/bin/tag", "value": { "name": "Tag", "source": { "overlay": "overlays/tag", "vars": {} } } },
         { "op": "add", "path": "/bin/inner", "value": { "name": "Inner", "source": { "tracks": [
             { "id": "o1", "kind": "overlay", "name": "O", "muted": false, "hidden": false, "transitions": [],
               "clips": [ { "id": "tag1", "start": 0, "end": 1, "bin": "tag" } ] } ], "markers": [] } } },
         { "op": "add", "path": "/bin/main/source/tracks/0/clips/-", "value": { "id": "nest", "start": 2, "end": 3, "bin": "inner" } }
     ]))
-    .unwrap();
-    state.apply_patch(&ops.0, None, "test", &[]).expect("patch accepted");
+    .expect("patch accepted");
 
     let r = preview::reload(&state).await.unwrap();
     assert_eq!(r.baking, vec!["tag1".to_string()], "left out of the picture, and said");

@@ -2,16 +2,10 @@
 
 import { strict as assert } from "node:assert";
 import { after, before, describe, it } from "node:test";
-import fs from "node:fs";
-import os from "node:os";
-import path from "node:path";
 
-import { driver, missing, startDaemon } from "./harness.mjs";
+import { clip, missing, openProject, track } from "./harness.mjs";
 
-const track = (id, kind, name, clips = []) => ({ id, kind, name, muted: false, hidden: false, transitions: [], clips });
-const clip = (id, bin, start, end) => ({ id, start, end, bin, in: 0, speed: 1, volume: 1, muted: false, effects: [], label: "" });
-
-const PROJECT = JSON.stringify({
+const PROJECT = {
   version: 1, name: "timeline", master: "main",
   fps: { num: 30, den: 1 }, width: 1920, height: 1080, sample_rate: 48000,
   bin: {
@@ -23,12 +17,12 @@ const PROJECT = JSON.stringify({
       track("a1", "audio", "Audio"),
     ] } },
   },
-}, null, 2);
+};
 
 const why = missing();
 
 describe("the timeline's tracks", { skip: why ? `skipping: ${why}` : false }, () => {
-  let tmp, daemon, page;
+  let page, close;
 
   const DRAWN = `[...document.querySelectorAll("#timeline .tl-track")].map(r => r.dataset.tid).join(" ")`;
   const TIME = `document.querySelector("#transport .time").textContent.split(" ")[0]`;
@@ -40,19 +34,11 @@ describe("the timeline's tracks", { skip: why ? `skipping: ${why}` : false }, ()
   const STORED = `fetch("/api/project").then(r => r.json()).then(p => p.bin.main.source.tracks.map(t => t.id).join(" "))`;
 
   before(async () => {
-    tmp = fs.mkdtempSync(path.join(os.tmpdir(), "kuma-timeline-"));
-    const projectFile = path.join(tmp, "timeline.kuma.json");
-    fs.writeFileSync(projectFile, PROJECT);
-    daemon = await startDaemon(projectFile);
-    page = await driver(daemon.url);
+    ({ page, close } = await openProject(PROJECT));
     await page.until(`document.querySelectorAll("#timeline .tl-track").length === 4`);
   });
 
-  after(() => {
-    page?.close();
-    daemon?.proc.kill("SIGTERM");
-    if (tmp) fs.rmSync(tmp, { recursive: true, force: true });
-  });
+  after(() => close?.());
 
   it("draws overlays on top, then video, then audio", async () => {
     assert.equal(await page.eval(DRAWN), "o1 v2 v1 a1");

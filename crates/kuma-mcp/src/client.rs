@@ -10,7 +10,6 @@ pub struct Client {
     http: reqwest::Client,
 }
 
-
 /// Probe a daemon.
 pub async fn health(base: &str) -> Option<Value> {
     let http = reqwest::Client::builder().no_proxy().timeout(Duration::from_secs(3)).build().ok()?;
@@ -51,11 +50,6 @@ impl Client {
         let text = r.text().await.unwrap_or_default();
         let body: Value = serde_json::from_str(&text).unwrap_or(Value::Null);
         if !status.is_success() {
-            // A daemon from before `no_such_route` handed a route it lacked to the UI's file
-            // service, which answers a POST with an empty 405 and a GET with an empty 404.
-            if text.is_empty() && matches!(status, reqwest::StatusCode::METHOD_NOT_ALLOWED | reqwest::StatusCode::NOT_FOUND) {
-                anyhow::bail!("{status}: the daemon has no such route, so it is older than this kuma (another process started it); restart it (`kuma servers` lists it) and try again");
-            }
             let msg = body.get("error").and_then(Value::as_str).unwrap_or(if text.is_empty() { "request failed" } else { text.trim() });
             anyhow::bail!("{status}: {msg}{}", body.get("issues").map(|i| format!(" {i}")).unwrap_or_default());
         }
@@ -74,12 +68,6 @@ impl Client {
         Self::check(self.http.post(self.url(path)).json(body).send().await?).await
     }
 
-    /// Poll a job until it finishes (or `timeout` elapses, returning it still running).
-    pub async fn wait_job(&self, id: u64, timeout: Duration) -> anyhow::Result<Value> {
-        let j = self.poll_job(id, timeout, |_| async {}).await?;
-        failure(id, &j).map_or(Ok(j), Err)
-    }
-
     /// Poll a job until it is final or `timeout` elapses, and return it as it then is, failed
     /// included.
     pub async fn poll_job<F, Fut>(&self, id: u64, timeout: Duration, mut each: F) -> anyhow::Result<Value>
@@ -94,7 +82,8 @@ impl Client {
                 return Ok(j);
             }
             each(j).await;
-            tokio::time::sleep(Duration::from_millis(500)).await;
+            // Often at first, so a job of a moment is not waited on for half a second.
+            tokio::time::sleep((start.elapsed() / 4).clamp(Duration::from_millis(20), Duration::from_millis(500))).await;
         }
     }
 }

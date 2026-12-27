@@ -2,16 +2,10 @@
 
 import { strict as assert } from "node:assert";
 import { after, before, describe, it } from "node:test";
-import fs from "node:fs";
-import os from "node:os";
-import path from "node:path";
 
-import { driver, missing, startDaemon } from "./harness.mjs";
+import { clip, missing, openProject, track } from "./harness.mjs";
 
-const track = (id, kind, name, clips = []) => ({ id, kind, name, muted: false, hidden: false, transitions: [], clips });
-const clip = (id, bin, start, end) => ({ id, start, end, bin, in: 0, speed: 1, volume: 1, muted: false, effects: [], label: "" });
-
-const PROJECT = JSON.stringify({
+const PROJECT = {
   version: 9, name: "markers", master: "main",
   fps: { num: 30, den: 1 }, width: 1920, height: 1080, sample_rate: 48000,
   bin: {
@@ -19,31 +13,23 @@ const PROJECT = JSON.stringify({
     scene: { name: "Scene", source: { markers: [{ t: 1, label: "zoom on the title", origin: "ui" }], tracks: [track("sv", "video", "Video", [clip("s1", "red", 0, 4)])] } },
     main: { name: "Main", source: { markers: [{ t: 0, label: "provisional cut", origin: "mcp" }], tracks: [track("v1", "video", "Video", [clip("c1", "scene", 0, 4)])] } },
   },
-}, null, 2);
+};
 
 const why = missing();
 
 describe("the markers panel", { skip: why ? `skipping: ${why}` : false }, () => {
-  let tmp, daemon, page;
+  let page, close;
   const CARDS = `[...document.querySelectorAll(".mk-list > *")].map(e => e.matches(".mk-seq") ? "# " + e.textContent : e.querySelector(".mk-text")?.textContent ?? "-").join("|")`;
   const STORED = `fetch("/api/project").then(r => r.json()).then(p => p.bin.scene.source.markers.length)`;
 
   before(async () => {
-    tmp = fs.mkdtempSync(path.join(os.tmpdir(), "kuma-markers-"));
-    const projectFile = path.join(tmp, "markers.kuma.json");
-    fs.writeFileSync(projectFile, PROJECT);
-    daemon = await startDaemon(projectFile);
-    page = await driver(daemon.url);
+    ({ page, close } = await openProject(PROJECT));
     await page.until(`document.querySelectorAll("#timeline .tl-track").length === 1`);
     await page.eval(`(window.dispatchEvent(new KeyboardEvent("keydown", { key: "m", bubbles: true })), true)`);
     await page.until(`document.querySelector(".markers-panel") !== null`);
   });
 
-  after(() => {
-    page?.close();
-    daemon?.proc.kill("SIGTERM");
-    if (tmp) fs.rmSync(tmp, { recursive: true, force: true });
-  });
+  after(() => close?.());
 
   it("shows a nested sequence's comment from the master, opens it there, and removes it", async () => {
     await page.until(`${CARDS} === "provisional cut|# Scene|zoom on the title"`);

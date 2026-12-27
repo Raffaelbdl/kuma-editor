@@ -1,6 +1,6 @@
 import { api, subscribeEvents } from "./api";
 import type { BlueprintInfo, Clip, DaemonEvent, Effect, FontFamily, HistoryEntry, Job, LibraryInfo, Marker, MarkerInfo, OverlayInfo, PatchOp, Project, Track, TrackKind, Transition } from "./types";
-import { allClips, clipPathOf, fpsValue, freeId, isFinal, isFileSource, isOverlaySource, nearest, seqDuration, seqPath, sequenceIds, sequenceOf } from "./types";
+import { allClips, clipPathOf, fpsValue, freeId, isFileSource, isOverlaySource, nearest, seqDuration, seqPath, sequenceIds, sequenceOf } from "./types";
 
 /** A clip found in the project: where it is, as the record every edit of it starts from. */
 export interface Found { seq: string; track: Track; ti: number; clip: Clip; ci: number }
@@ -87,22 +87,6 @@ class Store {
       if (last && now.length === last.length && now.every((v, i) => v === last![i])) return;
       last = now;
       fn(s);
-    });
-  }
-
-  /** Job `id` once it has ended, from the events the daemon sends about it. */
-  awaitJob(id: number): Promise<Job> {
-    return new Promise((resolve) => {
-      let ended = false;
-      // `select` calls back at once with what the store has, before `stop` is assigned.
-      const stop = this.select((s) => [s.jobs[id]], (s) => {
-        const job = s.jobs[id];
-        if (ended || !job || !isFinal(job)) return;
-        ended = true;
-        stop?.();
-        resolve(job);
-      });
-      if (ended) stop();
     });
   }
 

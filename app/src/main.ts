@@ -1,18 +1,17 @@
 // The kuma desktop shell.
 
-import { app, BrowserWindow, dialog, ipcMain, Menu, MenuItemConstructorOptions, net, protocol, session, shell } from "electron";
+import { app, BrowserWindow, dialog, ipcMain, Menu, MenuItemConstructorOptions, session, shell } from "electron";
 import fs from "node:fs";
 import path from "node:path";
-import { pathToFileURL } from "node:url";
 
 import * as daemon from "./daemon";
 import type { Daemon } from "./daemon";
 import * as projects from "./projects";
 import { Recents, describe, nameOf } from "./recents";
-import { Kuma, libraryFallback, repoWarnings, resolveKuma, uiBuildProblem } from "./kuma";
+import type { AppInfo, NewProject, RunningRow } from "./types";
+import { Kuma, repoWarnings, resolveKuma, uiBuildProblem } from "./kuma";
 
 const APP_DIR = path.resolve(__dirname, "..");
-const LAUNCHER_ORIGIN = "kuma-app://launcher";
 
 let kuma: Kuma | null = null;
 let kumaError: string | null = null;
@@ -30,31 +29,6 @@ let menuTemplate: MenuItemConstructorOptions[] = [];
 /** Projects with a start in flight, so a double click cannot open two daemons for one. */
 const starting = new Set<string>();
 let quitting = false;
-/** True while a window is being replaced (a daemon restart), so its close is not an exit. */
-let reopening = false;
-
-// ---------------------------------------------------------------- launcher assets
-
-// A real scheme rather than `file://`: ES modules, a meaningful origin for the CSP.
-protocol.registerSchemesAsPrivileged([{ scheme: "kuma-app", privileges: { standard: true, secure: true, supportFetchAPI: true } }]);
-
-function serveLauncher() {
-  const root = path.join(APP_DIR, "dist", "launcher");
-  protocol.handle("kuma-app", async (req) => {
-    const url = new URL(req.url);
-    if (url.host !== "launcher") return new Response("not found", { status: 404 });
-    const rel = decodeURIComponent(url.pathname).replace(/^\/+/, "") || "index.html";
-    const file = path.join(root, rel);
-    // `path.join` normalizes `..` away, so re-check that we stayed inside the root.
-    if (!file.startsWith(root + path.sep)) return new Response("forbidden", { status: 403 });
-    if (!fs.existsSync(file)) return new Response("not found", { status: 404 });
-    const res = await net.fetch(pathToFileURL(file).toString());
-    // These files are read off disk next to the app.
-    const headers = new Headers(res.headers);
-    headers.set("cache-control", "no-store");
-    return new Response(res.body, { status: res.status, headers });
-  });
-}
 
 // ---------------------------------------------------------------- windows
 
@@ -73,7 +47,6 @@ function showLauncher() {
     title: "kuma",
     backgroundColor: BACKGROUND,
     icon: ICON,
-    show: false,
     autoHideMenuBar: true,
     webPreferences: {
       preload: path.join(APP_DIR, "preload", "launcher.cjs"),
@@ -81,33 +54,15 @@ function showLauncher() {
       nodeIntegration: false,
     },
   });
-  launcher.once("ready-to-show", () => launcher?.show());
+  // Closing it with nothing else open quits, as Electron does when the last window closes.
   launcher.on("closed", () => {
     launcher = null;
-    // Closing the launcher with nothing else open means "I am done".
-    if (editors.size === 0 && !quitting) app.quit();
   });
-  launcher.loadURL(`${LAUNCHER_ORIGIN}/index.html`);
+  launcher.loadFile(path.join(APP_DIR, "dist", "launcher", "index.html"));
 }
 
 function hideLauncher() {
   if (launcher && !launcher.isDestroyed()) launcher.hide();
-}
-
-/** The preload's view of which project a window shows. */
-function editorPreferences(d: Daemon): Electron.WebPreferences {
-  return {
-    preload: path.join(APP_DIR, "preload", "editor.cjs"),
-    contextIsolation: true,
-    nodeIntegration: false,
-    // Read by the preload, which has no other way to learn which project this is.
-    additionalArguments: [
-      `--kuma-project=${d.projectFile}`,
-      `--kuma-daemon=${d.url}`,
-      `--kuma-owned=${d.owned ? "1" : "0"}`,
-      `--kuma-version=${app.getVersion()}`,
-    ],
-  };
 }
 
 /** A window carrying the editor's preload may show the daemon's pages and nothing else. */
@@ -137,23 +92,25 @@ function editorFor(d: Daemon): BrowserWindow {
     show: false,
     // The editor draws its own title bar, with the menu in it.
     frame: false,
-    webPreferences: editorPreferences(d),
+    webPreferences: {
+      preload: path.join(APP_DIR, "preload", "editor.cjs"),
+      contextIsolation: true,
+      nodeIntegration: false,
+    },
   });
   // The UI's <title> is just "kuma"; keep the project name in the title bar.
   win.on("page-title-updated", (e) => e.preventDefault());
   win.once("ready-to-show", () => win.show());
-  const sendState = () => win.webContents.send("kuma:window-state", { maximized: win.isMaximized(), fullScreen: win.isFullScreen() });
+  const sendState = () => win.webContents.send("kuma:window-state", { maximized: win.isMaximized() });
   win.on("maximize", sendState);
   win.on("unmaximize", sendState);
-  win.on("enter-full-screen", sendState);
-  win.on("leave-full-screen", sendState);
   guardNavigation(win, d);
   win.on("closed", () => {
     editors.delete(win);
     daemon.stop(d);
     rebuildMenu();
     // Closing the last project window ends the session.
-    if (editors.size === 0 && !quitting && !reopening) app.quit();
+    if (editors.size === 0) app.quit();
   });
   win.loadURL(d.url);
   return win;
@@ -161,16 +118,11 @@ function editorFor(d: Daemon): BrowserWindow {
 
 // ---------------------------------------------------------------- opening
 
-/** Focus the window already showing `file`, if there is one. */
-function existingWindow(file: string): BrowserWindow | null {
-  const want = path.resolve(file);
-  for (const [win, d] of editors) if (path.resolve(d.projectFile) === want) return win;
-  return null;
-}
-
+/** Open `file` in a window, or focus the one it has. What goes wrong is said here: this never
+ *  rejects. */
 async function openProject(file: string, from?: BrowserWindow): Promise<void> {
-  const target = path.resolve(file);
-  const open = existingWindow(target);
+  const target = daemon.realpath(file);
+  const open = [...editors].find(([, d]) => d.projectFile === target)?.[0];
   if (open) {
     open.show();
     open.focus();
@@ -178,22 +130,16 @@ async function openProject(file: string, from?: BrowserWindow): Promise<void> {
     return;
   }
   if (starting.has(target)) return;
-  if (!kuma) throw new Error(kumaError ?? "kuma is not available");
-
-  projects.checkOpenable(target);
-  // A stale or missing `ui/dist` is not a warning to read later.
-  const uiProblem = uiBuildProblem(kuma.repo);
-  if (uiProblem && !(await confirmStaleUi(uiProblem, from))) return;
   starting.add(target);
   try {
-    const d = await daemon.start({
-      bin: kuma.bin,
-      repo: kuma.repo,
-      projectFile: target,
-      onExit: (dead, code, signal) => reportDaemonExit(dead, code, signal),
-    });
-    const win = editorFor(d);
-    editors.set(win, d);
+    if (!kuma) throw new Error(kumaError ?? "kuma is not available");
+    // The daemon would create it.
+    if (!fs.existsSync(target)) throw new Error(`${target} does not exist.`);
+    // A stale or missing `ui/dist` is not a warning to read later.
+    const uiProblem = uiBuildProblem(kuma.repo);
+    if (uiProblem && !(await confirmStaleUi(uiProblem, from))) return;
+    const d = await daemon.start({ bin: kuma.bin, repo: kuma.repo, projectFile: target, onExit: reportDaemonExit });
+    editors.set(editorFor(d), d);
     recents.touch(target);
     hideLauncher();
     rebuildMenu();
@@ -206,9 +152,10 @@ async function openProject(file: string, from?: BrowserWindow): Promise<void> {
       detail: (e as Error).message,
       buttons: ["OK"],
     }, from);
-    throw e;
   } finally {
     starting.delete(target);
+    // Nothing opened and nothing else is: the launcher is the way back in.
+    if (editors.size === 0 && !quitting) showLauncher();
   }
 }
 
@@ -247,25 +194,19 @@ async function reportDaemonExit(dead: Daemon, code: number | null, signal: strin
     defaultId: 0,
     cancelId: 1,
   });
-  editors.delete(win);
   if (response === 0) {
-    reopening = true;
-    try {
-      win.destroy();
-      await openProject(dead.projectFile);
-    } catch {
-      showLauncher();
-    } finally {
-      reopening = false;
-    }
-  } else {
-    // They chose to close it; the dialog already said what happened.
-    win.destroy();
+    // Kept until its replacement is up, and closed without ending the session.
+    editors.delete(win);
+    win.removeAllListeners("closed");
+    win.hide();
+    await openProject(dead.projectFile);
   }
+  win.destroy();
 }
 
 // ---------------------------------------------------------------- menu
 
+/** Run one of the editor's commands (`Cmd` in `ui/src/commands.ts`) in the focused window. */
 function sendCommand(command: string) {
   const win = BrowserWindow.getFocusedWindow();
   if (win && editors.has(win)) win.webContents.send("kuma:command", command);
@@ -284,8 +225,7 @@ function rebuildMenu() {
     .map((r) => ({
       label: r.missing ? `${r.name} (missing)` : r.name,
       enabled: !r.missing,
-      toolTip: r.path,
-      click: () => void openProject(r.path).catch(() => {}),
+      click: () => void openProject(r.path),
     }));
   if (recentItems.length) recentItems.push({ type: "separator" }, { label: "Clear Menu", click: () => { recents.clear(); rebuildMenu(); launcher?.webContents.send("recents:changed"); } });
   else recentItems.push({ label: "No recent projects", enabled: false });
@@ -319,34 +259,34 @@ function rebuildMenu() {
       submenu: [
         // No accelerators: the editor already binds Ctrl+Z, Space and S in the page, where it can
         // tell whether a text field has focus.
-        { label: "Undo Edit", click: () => sendCommand("undo") },
-        { label: "Redo Edit", click: () => sendCommand("redo") },
+        { label: "Undo Edit", click: () => sendCommand("project.undo") },
+        { label: "Redo Edit", click: () => sendCommand("project.redo") },
         { type: "separator" },
         // The timeline's own clipboard, not the text one above.
-        { label: "Copy Clips", click: () => sendCommand("copy-clip") },
-        { label: "Cut Clips", click: () => sendCommand("cut-clip") },
-        { label: "Paste Clips", click: () => sendCommand("paste-clip") },
+        { label: "Copy Clips", click: () => sendCommand("timeline.copy-clip") },
+        { label: "Cut Clips", click: () => sendCommand("timeline.cut-clip") },
+        { label: "Paste Clips", click: () => sendCommand("timeline.paste-clip") },
         { type: "separator" },
         // Grouped clips are selected together and move as a block.
-        { label: "Group Clips", click: () => sendCommand("group-clips") },
-        { label: "Ungroup Clips", click: () => sendCommand("ungroup-clips") },
+        { label: "Group Clips", click: () => sendCommand("timeline.group") },
+        { label: "Ungroup Clips", click: () => sendCommand("timeline.ungroup") },
         { type: "separator" },
-        { label: "Add Media…", click: () => sendCommand("add-media") },
-        { label: "New Sequence…", click: () => sendCommand("new-sequence") },
-        { label: "New Title", click: () => sendCommand("new-title") },
-        { label: "New Overlay…", click: () => sendCommand("new-overlay") },
-        { label: "Switch Orientation", click: () => sendCommand("swap-orientation") },
+        { label: "Add Media…", click: () => sendCommand("project.add-media") },
+        { label: "New Sequence…", click: () => sendCommand("project.new-sequence") },
+        { label: "New Title", click: () => sendCommand("project.new-title") },
+        { label: "New Overlay…", click: () => sendCommand("project.new-overlay") },
+        { label: "Switch Orientation", click: () => sendCommand("project.swap-orientation") },
         { type: "separator" },
-        { label: "Reload Preview", click: () => sendCommand("reload-preview") },
-        { label: "Render", accelerator: "CmdOrCtrl+Shift+E", click: () => sendCommand("render") },
-        { label: "Job Queue", click: () => sendCommand("queue") },
+        { label: "Reload Preview", click: () => sendCommand("preview.reload") },
+        { label: "Render", accelerator: "CmdOrCtrl+Shift+E", click: () => sendCommand("project.render") },
+        { label: "Job Queue", click: () => sendCommand("project.queue") },
       ],
     },
     {
       label: "View",
       submenu: [
         // No accelerators, for the reason Undo has none.
-        { label: "Command Palette…", click: () => sendCommand("palette") },
+        { label: "Command Palette…", click: () => sendCommand("view.palette") },
         { type: "separator" },
         { role: "reload" },
         { role: "forceReload" },
@@ -359,11 +299,11 @@ function rebuildMenu() {
         { role: "togglefullscreen" },
       ],
     },
-    { label: "Window", submenu: [{ role: "minimize" }, { role: "zoom" }, { type: "separator" }, { role: "front" }] },
+    { label: "Window", submenu: [{ role: "minimize" }] },
     {
       label: "Help",
       submenu: [
-        { label: "Keyboard Shortcuts", click: () => sendCommand("shortcuts") },
+        { label: "Keyboard Shortcuts", click: () => sendCommand("help.shortcuts") },
         { type: "separator" },
         { label: "kuma on GitHub", click: () => shell.openExternal("https://github.com/raffaelbdl/kuma-editor") },
         {
@@ -383,24 +323,27 @@ function rebuildMenu() {
   menuTemplate = template;
   // Registered even though no bar is drawn: this is what binds the accelerators.
   Menu.setApplicationMenu(Menu.buildFromTemplate(template));
-  for (const win of editors.keys()) {
-    if (!win.isDestroyed()) win.webContents.send("kuma:menu", topLevelLabels());
-  }
 }
-
-const topLevelLabels = (): string[] => menuTemplate.map((t) => String(t.label ?? ""));
 
 // ---------------------------------------------------------------- flows
 
-async function openProjectFlow(parent?: BrowserWindow) {
-  const win = parent ?? BrowserWindow.getFocusedWindow() ?? undefined;
-  const r = await (win ? dialog.showOpenDialog(win, openOpts()) : dialog.showOpenDialog(openOpts()));
-  if (r.canceled || !r.filePaths[0]) return;
-  await openProject(r.filePaths[0], win).catch(() => {});
+/** A native file picker over `win`: the paths picked, none when cancelled. */
+async function pick(win: BrowserWindow | null, opts: Electron.OpenDialogOptions): Promise<string[]> {
+  const r = await (win ? dialog.showOpenDialog(win, opts) : dialog.showOpenDialog(opts));
+  return r.canceled ? [] : r.filePaths;
 }
 
-function openOpts(): Electron.OpenDialogOptions {
-  return { title: "Open kuma project", properties: ["openFile"], filters: projects.PROJECT_FILTERS };
+/** A project is one JSON file; the folder around it is convention. */
+const PROJECT_PICKER: Electron.OpenDialogOptions = {
+  title: "Open kuma project",
+  properties: ["openFile"],
+  filters: [{ name: "kuma project", extensions: ["json"] }, { name: "All files", extensions: ["*"] }],
+};
+
+async function openProjectFlow() {
+  const win = BrowserWindow.getFocusedWindow();
+  const [file] = await pick(win, PROJECT_PICKER);
+  if (file) await openProject(file, win ?? undefined);
 }
 
 /** "New project" from the menu: pick a folder, then let the launcher collect the details. */
@@ -412,14 +355,11 @@ async function newProjectFlow() {
 // ---------------------------------------------------------------- ipc
 
 function wireIpc() {
-  ipcMain.handle("app:info", () => ({
+  ipcMain.handle("app:info", (): AppInfo => ({
     version: app.getVersion(),
     kuma: kuma ? { bin: kuma.bin, repo: kuma.repo, version: kuma.version } : null,
     error: kumaError,
     warnings: kuma ? repoWarnings(kuma.repo, kuma.version) : [],
-    // Reported rather than done quietly: which templates a project sees is not something the shell
-    // should change behind the user's back without saying so.
-    libraryFallback: kuma ? libraryFallback(kuma.repo) : null,
     defaultParent: app.getPath("home"),
   }));
 
@@ -438,44 +378,28 @@ function wireIpc() {
   /** The daemons already running on this machine — a `kuma mcp` an agent started, a `kuma
    *  serve` in a terminal, this shell's own — so the launcher can offer to open them. One
    *  opened from here is attached to, never doubled (`daemon.start`). */
-  ipcMain.handle("running:list", async () => {
+  ipcMain.handle("running:list", async (): Promise<RunningRow[]> => {
     if (!kuma) return [];
-    const open = new Map([...editors.values()].map((d) => [daemon.realpath(d.projectFile), d]));
+    const open = new Map([...editors.values()].map((d) => [d.projectFile, d]));
     return (await daemon.running(kuma.bin)).map((r) => {
       const here = open.get(daemon.realpath(r.project));
-      // `open`: in a window of this shell; `owned`: this shell also started it.
-      return { ...r, ...describe(r.project), open: !!here, owned: !!here?.owned };
+      return { ...r, ...describe(r.project), open: !!here, owned: !!here?.child };
     });
   });
 
-  ipcMain.handle("project:pick", async (e) => {
-    const win = BrowserWindow.fromWebContents(e.sender);
-    const r = await (win ? dialog.showOpenDialog(win, openOpts()) : dialog.showOpenDialog(openOpts()));
-    return r.canceled ? null : (r.filePaths[0] ?? null);
-  });
+  ipcMain.handle("project:pick", async (e) => (await pick(BrowserWindow.fromWebContents(e.sender), PROJECT_PICKER))[0] ?? null);
 
-  ipcMain.handle("project:pick-parent", async (e) => {
-    const win = BrowserWindow.fromWebContents(e.sender);
-    const opts: Electron.OpenDialogOptions = { title: "Where should the project folder go?", properties: ["openDirectory", "createDirectory"] };
-    const r = await (win ? dialog.showOpenDialog(win, opts) : dialog.showOpenDialog(opts));
-    return r.canceled ? null : (r.filePaths[0] ?? null);
-  });
+  ipcMain.handle("project:pick-parent", async (e) =>
+    (await pick(BrowserWindow.fromWebContents(e.sender), { title: "Where should the project folder go?", properties: ["openDirectory", "createDirectory"] }))[0] ?? null);
 
   ipcMain.handle("project:preview-path", (_e, parentDir: string, name: string) => projects.projectFileFor(parentDir, name));
 
-  ipcMain.handle("project:create", async (_e, spec: projects.NewProject) => {
+  ipcMain.handle("project:create", async (_e, spec: NewProject) => {
     if (!kuma) throw new Error(kumaError ?? "kuma is not available");
-    const file = await projects.create(kuma.bin, kuma.repo, spec);
-    await openProject(file);
-    return file;
+    await openProject(await projects.create(kuma.bin, kuma.repo, spec));
   });
 
-  ipcMain.handle("project:open", async (_e, file: string) => {
-    await openProject(file);
-    return true;
-  });
-
-  ipcMain.handle("app:show-launcher", () => showLauncher());
+  ipcMain.handle("project:open", (_e, file: string) => openProject(file));
 
   // ---- editor-window calls ----
 
@@ -488,26 +412,24 @@ function wireIpc() {
   };
 
   // Fonts are copied in by the daemon, so where they are does not need to be portable.
-  ipcMain.handle("fonts:pick", async (e) => {
+  ipcMain.handle("fonts:pick", (e) => {
     const { win, daemon: d } = editorOf(e);
-    const r = await dialog.showOpenDialog(win, {
+    return pick(win, {
       title: "Add fonts",
       defaultPath: path.dirname(d.projectFile),
       properties: ["openFile", "multiSelections"],
       filters: [{ name: "Fonts", extensions: ["ttf", "otf", "ttc", "otc", "woff", "woff2"] }, { name: "All files", extensions: ["*"] }],
     });
-    return r.canceled ? [] : r.filePaths;
   });
 
   ipcMain.handle("folder:pick", async (e, title: string) => {
     const { win } = editorOf(e);
-    const r = await dialog.showOpenDialog(win, { title: title || "Choose a folder", properties: ["openDirectory"] });
-    return r.canceled ? null : r.filePaths[0] ?? null;
+    return (await pick(win, { title: title || "Choose a folder", properties: ["openDirectory"] }))[0] ?? null;
   });
 
   ipcMain.handle("media:pick", async (e) => {
     const { win, daemon: d } = editorOf(e);
-    const r = await dialog.showOpenDialog(win, {
+    const files = await pick(win, {
       title: "Add media",
       defaultPath: path.dirname(d.projectFile),
       properties: ["openFile", "multiSelections"],
@@ -516,29 +438,25 @@ function wireIpc() {
         { name: "All files", extensions: ["*"] },
       ],
     });
-    if (r.canceled) return [];
     // Relative to the project root when the file is inside it, so the project stays portable;
     // absolute otherwise.
     const root = path.dirname(d.projectFile);
-    return r.filePaths.map((p) => {
+    return files.map((p) => {
       const rel = path.relative(root, p);
       return rel && !rel.startsWith("..") && !path.isAbsolute(rel) ? rel : p;
     });
   });
 
   /** The top-level menu names the title bar draws. */
-  ipcMain.handle("menu:labels", (e) => {
-    editorOf(e);
-    return topLevelLabels();
-  });
+  ipcMain.handle("menu:labels", () => menuTemplate.map((t) => t.label));
 
-  /** Drop one native submenu under its title-bar button. */
+  /** Drop one native submenu under its title-bar button, until it closes. */
   ipcMain.handle("menu:popup", (e, label: string, x: number, y: number) => {
     const { win } = editorOf(e);
     const entry = menuTemplate.find((t) => t.label === label);
-    if (!entry || !Array.isArray(entry.submenu)) return false;
-    Menu.buildFromTemplate(entry.submenu).popup({ window: win, x: Math.round(x), y: Math.round(y) });
-    return true;
+    if (!entry || !Array.isArray(entry.submenu)) return;
+    const menu = Menu.buildFromTemplate(entry.submenu);
+    return new Promise<void>((resolve) => menu.popup({ window: win, x: Math.round(x), y: Math.round(y), callback: resolve }));
   });
 
   ipcMain.handle("window:control", (e, action: string) => {
@@ -549,12 +467,11 @@ function wireIpc() {
       case "maximize": win.isMaximized() ? win.unmaximize() : win.maximize(); break;
       case "close": win.close(); break;
     }
-    return { maximized: win.isDestroyed() ? false : win.isMaximized() };
   });
 
   ipcMain.handle("window:state", (e) => {
     const { win } = editorOf(e);
-    return { maximized: win.isMaximized(), fullScreen: win.isFullScreen() };
+    return { maximized: win.isMaximized() };
   });
 
   ipcMain.handle("shell:reveal", (e, rel: string) => {
@@ -575,7 +492,7 @@ if (!app.requestSingleInstanceLock()) {
 } else {
   app.on("second-instance", (_e, argv) => {
     const file = argv.find((a) => a.endsWith(".json") && fs.existsSync(a));
-    if (file) void openProject(file).catch(() => {});
+    if (file) void openProject(file);
     else showLauncher();
   });
 
@@ -589,23 +506,13 @@ if (!app.requestSingleInstanceLock()) {
     // Everything an editor window loads comes from a daemon on loopback, so there is nothing worth
     // keeping between runs.
     session.defaultSession.clearCache().catch((e) => console.error("kuma: could not clear the cache:", e));
-    serveLauncher();
     wireIpc();
     rebuildMenu();
 
     // `kuma-app project.kuma.json` opens straight into the editor.
     const arg = process.argv.slice(1).find((a) => a.endsWith(".json") && fs.existsSync(a));
-    if (arg && kuma) void openProject(arg).catch(() => showLauncher());
+    if (arg && kuma) void openProject(arg);
     else showLauncher();
-
-    app.on("activate", () => {
-      if (BrowserWindow.getAllWindows().length === 0) showLauncher();
-    });
-  });
-
-  app.on("open-file", (e, file) => {
-    e.preventDefault();
-    void openProject(file).catch(() => {});
   });
 
   // Every daemon this shell started goes with it.
@@ -613,10 +520,6 @@ if (!app.requestSingleInstanceLock()) {
     quitting = true;
   });
   app.on("will-quit", () => {
-    for (const d of editors.values()) daemon.stop(d);
-    editors.clear();
-  });
-  app.on("window-all-closed", () => {
-    if (process.platform !== "darwin" && quitting) app.quit();
+    daemon.stopAll();
   });
 }

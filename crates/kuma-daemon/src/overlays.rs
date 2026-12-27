@@ -150,16 +150,18 @@ pub fn make_unique(state: &AppState, bin: &str, origin: &str) -> anyhow::Result<
 pub fn save_blueprint(state: &AppState, bin: &str, id: &str, force: bool) -> anyhow::Result<PathBuf> {
     anyhow::ensure!(kuma_core::is_valid_id(id), "`{id}` must match [A-Za-z_][A-Za-z0-9_-]*");
     let (rel, vars) = overlay_entry(&read(&state.project), bin)?;
-    let src = folder(state, &rel)?;
-    let dst = state.config.user_blueprint_dir().join(id);
-    if dst.exists() {
-        anyhow::ensure!(force, "blueprint `{id}` already exists at {}", dst.display());
-        std::fs::remove_dir_all(&dst)?;
-    }
-    copy_dir(&src, &dst)?;
+    let src = resolve(state, &rel)?.dir;
+    let library = state.config.user_blueprint_dir();
+    let dst = library.join(id);
+    anyhow::ensure!(force || !dst.exists(), "blueprint `{id}` already exists at {}", dst.display());
+    // Made whole beside the one it replaces, which leaves with the scratch folder.
+    std::fs::create_dir_all(&library)?;
+    let scratch = tempfile::Builder::new().prefix(".tmp-").tempdir_in(&library)?;
+    let made = scratch.path().join("new");
+    copy_dir(&src, &made)?;
     if !vars.is_empty() {
         // Edited as JSON so nothing else in the manifest changes.
-        let path = dst.join(MANIFEST);
+        let path = made.join(MANIFEST);
         let mut manifest: Value = serde_json::from_str(&std::fs::read_to_string(&path)?)?;
         for (k, v) in vars {
             if let Some(spec) = manifest.pointer_mut(&format!("/vars/{k}")).and_then(Value::as_object_mut) {
@@ -168,6 +170,10 @@ pub fn save_blueprint(state: &AppState, bin: &str, id: &str, force: bool) -> any
         }
         std::fs::write(&path, format!("{}\n", serde_json::to_string_pretty(&manifest)?))?;
     }
+    if dst.exists() {
+        std::fs::rename(&dst, scratch.path().join("old"))?;
+    }
+    std::fs::rename(&made, &dst)?;
     state.reload_blueprints();
     Ok(dst)
 }

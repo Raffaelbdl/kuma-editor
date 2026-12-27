@@ -8,7 +8,7 @@ import { desktop } from "../desktop";
 import { askForm } from "../modal";
 import { panels } from "../panelhost";
 import { isEntryTab, store, toast } from "../store";
-import type { BinItem, Clip, Cue, Ease, Effect, FontFamily, Keyframe, Mask, PatchOp, Project, Streams, Transition, VarSpec } from "../types";
+import type { BinItem, Clip, Cue, Ease, Effect, FontFamily, Mask, PatchOp, Project, Streams, Transition, VarSpec } from "../types";
 import { pickRegion } from "../regionpick";
 import { blueprintActions, copyEffects, makeOverlayUnique, removeTransition, setTransitionDuration, setTransitionKind, updateTransition, manifestOf, moveBinItem, normalizeAudio, overlayError, placeBinItem, previewImg, renderPreview, saveAsBlueprint, sharersOf } from "../edits";
 import { Animation, animationOf } from "../keyframes";
@@ -17,7 +17,7 @@ import { icon, svgEl } from "../icons";
 import type { Axis, NumberOpts } from "../props";
 import { keyStrip, numberField, showNumber, sliderField, vectorField } from "../props";
 import { colorField } from "../colorfield";
-import { LUMAS, MASK_KEYED, maskAt, SEQUENCE_EFFECTS, entryTakes, sounds, sourceAfter, actsOn, ANIMATABLE, binItem, binPath, canPlace, canTimeWarp, childrenOf, clipStreams, covers, expandPreset, hasAudio, isColorSource, isFileSource, isFolderSource, isOverlaySource, isSequenceSource, isTimedMedia, itemKind, mediaFacts, placementsOf, seqDuration, seqPath, sequenceOf, sequenceStreams, streamsOf, wouldNest } from "../types";
+import { LUMAS, SEQUENCE_EFFECTS, entryTakes, sounds, sourceAfter, actsOn, ANIMATABLE, binItem, binPath, canPlace, canTimeWarp, childrenOf, clipStreams, covers, expandPreset, hasAudio, isColorSource, isFileSource, isFolderSource, isOverlaySource, isSequenceSource, isTimedMedia, itemKind, mediaFacts, placementsOf, seqDuration, seqPath, sequenceOf, sequenceStreams, streamsOf, wouldNest } from "../types";
 
 const presetsPromise = api.effectPresets().catch(() => []);
 
@@ -869,7 +869,7 @@ export class Inspector {
       const timed = (key: string) => animatable(key) && anim!.animated;
       const ctx: PropCtx = {
         read: (key) => (animatable(key) ? anim!.at(key) : cur(key)),
-        write: (key, v) => (timed(key) ? anim!.setAt(key, Number(v)) : set(key, v)),
+        write: (key, v) => (timed(key) ? anim!.setAt({ [key]: Number(v) }) : set(key, v)),
         // A keyed field follows the playhead: one subscription per effect updates the values in
         // place, because re-rendering this panel 25 times a second is what `store.select` exists to
         // prevent.
@@ -976,67 +976,32 @@ function maskControls(ctx: PropCtx): HTMLElement {
 
   // A moving mask: its fields read and write the shape at the playhead, a key there made when there
   // is none.
-  const a = ctx.anim;
-  const keys = m.keyframes ?? [];
-  const keyed = keys.length > 0 && !!a;
-  const now = () => maskAt(m, a?.local ?? 0);
-  const keyIndex = () => (a ? keys.findIndex((k) => Math.abs(k.t - a.local) < store.halfFrame) : -1);
-  /** The keys, copied, with `fields` in the key at the playhead. */
-  const keyedHere = (at: Animation, fields: Partial<Mask>): Keyframe[] => {
-    const ks = keys.map((k) => ({ ...k }));
-    let i = keyIndex();
-    if (i < 0) {
-      const cur = now();
-      const key: Keyframe = { t: at.clampT(at.local) };
-      for (const f of MASK_KEYED) key[f] = cur[f] ?? 0;
-      i = ks.findIndex((k) => k.t > key.t);
-      if (i < 0) i = ks.length;
-      ks.splice(i, 0, key);
-    }
-    Object.assign(ks[i], fields);
-    return ks;
-  };
-  /** `fields` written: into the key at the playhead when the mask moves, else static. */
-  const setShape = (fields: Partial<Mask>) => ctx.write("mask", keyed ? { ...m, keyframes: keyedHere(a!, fields) } : { ...m, ...fields });
-  const live = (f: (typeof MASK_KEYED)[number]) => ({
-    readOnly: keyed && !a!.inside,
-    live: keyed ? (set: (v: number) => void) => ctx.follow(() => set(now()[f] ?? 0)) : undefined,
-  });
+  const a = ctx.anim!.ofMask(m, (next) => ctx.write("mask", next));
+  const setShape = (fields: Record<string, number>) => (a.animated ? a.setAt(fields) : ctx.write("mask", { ...m, ...fields }));
+  const live = (f: string) => (a.animated ? { readOnly: !a.inside, live: (set: (v: number) => void) => ctx.follow(() => set(a.at(f))) } : {});
   const part = (f: "x" | "y" | "w" | "h", tag: string, axis: Axis, title: string) => (
-    { key: `mask.${f}`, tag, axis, step: 1, suffix: "px", title, value: now()[f], commit: (v: number) => setShape({ [f]: v }), ...live(f) });
+    { key: `mask.${f}`, tag, axis, step: 1, suffix: "px", title, value: a.at(f), commit: (v: number) => setShape({ [f]: v }), ...live(f) });
   // Two rows: composition pixels run to four digits, and four fields abreast clip them.
   wrap.appendChild(vectorField([part("x", "X", "x", "The shape's left edge, in composition pixels"), part("y", "Y", "y", "Its top edge")]));
   wrap.appendChild(vectorField([part("w", "W", "z", "Its width"), part("h", "H", "w", "Its height")]));
-  const turn = numberField(now().rotation ?? 0, (v) => setShape({ rotation: v }), { step: 1, suffix: "°", title: "Turned clockwise about its centre", ...live("rotation") });
+  const turn = numberField(a.at("rotation"), (v) => setShape({ rotation: v }), { step: 1, suffix: "°", title: "Turned clockwise about its centre", ...live("rotation") });
   const feather = numberField(m.feather ?? 0, (v) => ctx.write("mask.feather", v), { step: 1, min: 0, suffix: "px", title: "Pixels of soft edge, centred on the shape's edge" });
   const invert = el("label", "mask-invert");
   invert.append(checkbox(!!m.invert, (v) => ctx.write("mask.invert", v || undefined)), document.createTextNode("outside"));
   invert.title = "Act outside the shape instead of inside";
   const draw = button("Draw", async () => {
     const r = await pickRegion("Where the effect acts");
-    if (r) setShape(r);
-  }, keyed ? "Drag the shape's rectangle over the picture: a key here" : "Drag the shape's rectangle over the picture");
+    if (r) setShape({ ...r });
+  }, a.animated ? "Drag the shape's rectangle over the picture: a key here" : "Drag the shape's rectangle over the picture");
   wrap.appendChild(row("mask-more", turn, feather, invert, draw));
 
-  // Keys: one where the playhead is, holding the shape it has there, or that one taken out.
-  if (a) {
-    const add = button("+ key", () => {
-      const cur = now();
-      ctx.write("mask", { ...m, keyframes: keyedHere(a, Object.fromEntries(MASK_KEYED.map((f) => [f, cur[f] ?? 0]))) });
-    }, "Key the shape where the playhead is: between keys it moves in a straight line");
-    const del = button("− key", () => {
-      const i = keyIndex();
-      if (i < 0) return;
-      const ks = keys.filter((_, j) => j !== i);
-      // The last key gone, the mask holds still where it was.
-      ctx.write("mask", ks.length ? { ...m, keyframes: ks } : { ...m, ...now(), keyframes: undefined });
-    }, "Take out the key at the playhead");
-    add.disabled = !a.inside;
-    del.disabled = keyIndex() < 0;
-    ctx.follow(() => { add.disabled = !a.inside; del.disabled = keyIndex() < 0; });
-    const said = el("span", "muted tiny", keys.length ? plural(keys.length, "key") : "still");
-    wrap.appendChild(row("mask-keys", add, del, said));
-  }
+  const add = button("+ key", () => a.addKey(), "Key the shape where the playhead is: between keys it moves in a straight line");
+  // The last key gone, the mask holds still where it was.
+  const del = button("− key", () => (a.keys.length > 1 ? a.removeKey() : a.clear()), "Take out the key at the playhead");
+  const refresh = () => { add.disabled = !a.inside || a.index >= 0; del.disabled = a.index < 0; };
+  refresh();
+  ctx.follow(refresh);
+  wrap.appendChild(row("mask-keys", add, del, el("span", "muted tiny", a.animated ? plural(a.keys.length, "key") : "still")));
   return wrap;
 }
 
@@ -1181,7 +1146,8 @@ export async function addFonts(use: (family: string) => void = () => {}): Promis
   let first: string | undefined;
   for (const p of paths) {
     try {
-      first ??= (await api.addFont(p, where.value === "shared")).family;
+      const { family } = await api.addFont(p, where.value === "shared");
+      first ??= family;
     } catch (e) {
       toast(`${p}: ${(e as Error).message}`, "err", 8000);
     }

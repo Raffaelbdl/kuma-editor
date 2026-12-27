@@ -7,8 +7,21 @@ use crate::model::Project;
 /// Parse a project file, upgrading it to the current format on the way in.
 pub fn parse_project(text: &str) -> serde_json::Result<Project> {
     let mut v: Value = serde_json::from_str(text)?;
-    upgrade(&mut v).map_err(serde::de::Error::custom)?;
+    recognise(&v).and_then(|()| upgrade(&mut v)).map_err(serde::de::Error::custom)?;
     serde_json::from_value(v)
+}
+
+/// Refuse a document that is no kuma project: serde would fill in what is missing, and the first
+/// edit save a project over it.
+fn recognise(v: &Value) -> Result<(), String> {
+    if v.get("bin").is_some_and(Value::is_object) {
+        return Ok(());
+    }
+    Err(match v.get("tracks") {
+        Some(_) => "this project is in the format from before the `bin`, with `tracks` of its own, which kuma no longer reads",
+        None => "this is not a kuma project: it has no `bin`",
+    }
+    .into())
 }
 
 /// The text of a project file, as every writer of one writes it.
@@ -16,67 +29,20 @@ pub fn project_text(p: &Project) -> serde_json::Result<String> {
     serde_json::to_string_pretty(p)
 }
 
-/// `text`, a project document of any version, in the form kuma stores it.
-pub fn canonical(text: &str) -> serde_json::Result<String> {
-    project_text(&parse_project(text)?)
-}
-
-/// Bring `v` forward to [`crate::PROJECT_VERSION`], one version at a time.
+/// Bring `v` forward to [`crate::PROJECT_VERSION`]. Every bump so far only added fields that default
+/// to what their absence meant, but one: before 7, an overlay entry named a library template.
 fn upgrade(v: &mut Value) -> Result<(), String> {
     // A missing version means "the current one" to serde, so it means that here too.
-    let Some(mut version) = v.get("version").and_then(Value::as_u64) else { return Ok(()) };
-    if version == 1 {
-        // 1 → 2: keyframes gained `ease`, whose default — `linear` — is exactly what a version 1
-        // keyframe always did.
-        version = 2;
+    let Some(version) = v.get("version").and_then(Value::as_u64) else { return Ok(()) };
+    if !(1..=u64::from(crate::PROJECT_VERSION)).contains(&version) {
+        return Err(format!("the project is format version {version}, and this kuma reads 1 to {}", crate::PROJECT_VERSION));
     }
-    if version == 2 {
-        // 2 → 3: crop, blur and color took `keyframes`, defaulting to none.
-        version = 3;
-    }
-    if version == 3 {
-        // 3 → 4: a clip may carry a `group`, and no group is the absent field.
-        version = 4;
-    }
-    if version == 4 {
-        // 4 → 5: `volume` gained a static `gain`, defaulting to 1.
-        version = 5;
-    }
-    if version == 5 {
-        // 5 → 6: a bin entry may carry a `volume`, absent meaning 1. A stamp.
-        version = 6;
-    }
-    if version == 6 {
-        // 6 → 7: overlay entries name a project folder (`overlay`), not a library template
-        // (`template`).
+    if version < 7 {
         if let Some((id, template)) = template_overlay(v) {
             return Err(format!("bin entry `{id}` names template `{template}` (before v7): copy the blueprint to `overlays/{template}/` and set its source to {{ \"overlay\": \"overlays/{template}\" }}"));
         }
-        version = 7;
     }
-    if version == 7 {
-        // 7 → 8: a sequence may carry `effects`, defaulting to none, and `limiter`, `auto_level`
-        // and `freeze` are new kinds.
-        version = 8;
-    }
-    if version == 8 {
-        // 8 → 9: a marker may carry an `origin`, who left it.
-        version = 9;
-    }
-    if version == 9 {
-        // 9 → 10: a project may name the `libraries` it uses, absent meaning none.
-        version = 10;
-    }
-    if version == 10 {
-        // 10 → 11: `grade` is a new effect kind, so no older document has one.
-        version = 11;
-    }
-    if version == 11 {
-        // 11 → 12: `high_pass`, `eq` and `compressor` are new kinds, and an entry's sound effects
-        // are new.
-        version = 12;
-    }
-    v["version"] = Value::from(version);
+    v["version"] = Value::from(crate::PROJECT_VERSION);
     Ok(())
 }
 
@@ -128,28 +94,39 @@ mod tests {
         assert!(e.contains("`tag`") && e.contains("overlays/location-tag"), "{e}");
     }
 
-    /// What a script writes and what kuma stores agree once both are canonical.
+    /// A document is stored without the defaults a script wrote out, and reads back as itself.
     #[test]
-    fn a_canonical_document_is_the_one_kuma_stores() {
+    fn a_stored_document_leaves_out_defaults() {
+        let stored = |text: &str| project_text(&parse_project(text).unwrap()).unwrap();
         let text = V1.replace(
             r#""tracks": []"#,
-            r#""tracks": [{ "id": "v1", "kind": "video", "clips": [{ "id": "c1", "bin": "main", "start": 0, "end": 2, "effects": [
+            r#""tracks": [{ "id": "v1", "kind": "video", "clips": [{ "id": "c1", "bin": "main", "start": 0, "end": 2, "group": "", "effects": [
                 { "type": "transform", "keyframes": [{ "t": 0, "x": 0, "ease": "linear" }, { "t": 1, "x": 10, "ease": "hold" }] }] }] }]"#,
         );
-        let once = canonical(&text).expect("canonical");
+        let once = stored(&text);
         let v: Value = serde_json::from_str(&once).unwrap();
         let keys = v.pointer("/bin/main/source/tracks/0/clips/0/effects/0/keyframes").unwrap();
         assert!(keys[0].get("ease").is_none(), "linear is the default, so it is not stored: {keys}");
         assert_eq!(keys[1]["ease"], "hold");
+        assert!(!once.contains("\"group\""), "nor is an empty group: {once}");
         assert_eq!(v["version"], crate::PROJECT_VERSION);
-        assert_eq!(canonical(&once).unwrap(), once, "canonical twice is canonical once");
-        assert_eq!(once, project_text(&parse_project(&text).unwrap()).unwrap(), "what a project file holds");
+        assert_eq!(stored(&once), once);
     }
 
     #[test]
-    fn a_version_from_the_future_is_left_for_the_validator_to_refuse() {
-        let text = V1.replace("\"version\": 1", "\"version\": 99");
-        let p = parse_project(&text).expect("parse");
-        assert_eq!(p.version, 99, "an unknown version is reported, not silently adopted");
+    fn what_is_no_project_is_refused_in_words() {
+        for text in ["{}", "[]", "null", r#"{ "name": "app", "version": "1.0.0" }"#, r#"{ "bin": "x", "master": "main" }"#] {
+            let e = parse_project(text).expect_err(text).to_string();
+            assert!(e.contains("not a kuma project"), "{text}: {e}");
+        }
+        let e = parse_project(r#"{ "version": 1, "tracks": [], "assets": {} }"#).unwrap_err().to_string();
+        assert!(e.contains("before the `bin`"), "{e}");
+        assert!(parse_project(r#"{ "bin": {} }"#).is_ok(), "a script may leave out what has a default");
+    }
+
+    #[test]
+    fn a_version_from_the_future_is_refused_by_its_number() {
+        let text = V1.replace("\"version\": 1", "\"version\": 99, \"later\": 1");
+        assert!(parse_project(&text).unwrap_err().to_string().contains("version 99"));
     }
 }

@@ -88,14 +88,10 @@ fn scalar_text(v: &Value) -> String {
     }
 }
 
-/// What a value always lost: anything that could close the declaration or the block.
-fn css_safe(s: &str) -> String {
-    s.replace([';', '{', '}', '<', '>', '\n'], " ")
-}
-
-/// A var's value as the right-hand side of its custom property.
-pub fn css_value(s: &str) -> String {
-    let c: Vec<char> = css_safe(s).replace(['\r', '\x0c'], " ").chars().collect();
+/// A var's value as the right-hand side of its custom property: nothing in it can close the
+/// declaration or the block.
+fn css_value(s: &str) -> String {
+    let c: Vec<char> = s.replace([';', '{', '}', '<', '>', '\n', '\r', '\x0c'], " ").chars().collect();
     // The index of the quote closing a string opened just before `from`, skipping escapes.
     let closing = |from: usize, q: char| {
         let mut j = from;
@@ -134,25 +130,12 @@ pub fn css_value(s: &str) -> String {
     out
 }
 
-/// The declarations `css_value` writes differently from how kuma wrote them before it repaired
-/// unclosed quotes, for the bake key.
-pub fn repaired_css(vars: &Map<String, Value>, font_vars: &[String]) -> String {
-    scalars(vars)
-        .filter(|(name, _)| !font_vars.contains(name))
-        .filter_map(|(name, v)| {
-            let s = scalar_text(v);
-            let written = css_value(&s);
-            (written != css_safe(&s)).then(|| format!("\n{name}: {written}"))
-        })
-        .collect()
-}
-
 /// An opening tag (or comment/doctype) in the markup: its name and byte span.
 pub(crate) struct Tag<'a> {
     pub(crate) name: &'a str,
     pub(crate) text: &'a str,
-    start: usize,
-    end: usize,
+    pub(crate) start: usize,
+    pub(crate) end: usize,
 }
 
 /// Every `<…>` in document order, skipping text and the contents of `<script>`, `<style>` and
@@ -161,28 +144,56 @@ pub(crate) struct Tag<'a> {
 pub(crate) fn tags(html: &str) -> impl Iterator<Item = Tag<'_>> {
     let mut pos = 0;
     std::iter::from_fn(move || {
-        let lt = pos + html[pos..].find('<')?;
-        let rest = &html[lt..];
-        let (end, skip_to) = if let Some(r) = rest.strip_prefix("<!--") {
-            let e = lt + 4 + r.find("-->").map(|i| i + 3).unwrap_or(r.len());
-            (e, e)
+        let start = pos + html[pos..].find('<')?;
+        let rest = &html[start..];
+        let name = rest[1..].split(|c: char| c.is_whitespace() || c == '>' || c == '/').next().unwrap_or("");
+        let len = if let Some(comment) = rest.strip_prefix("<!--") {
+            comment.find("-->").map(|i| i + 7)
         } else {
-            let gt = lt + rest.find('>').map(|i| i + 1).unwrap_or(rest.len());
-            let name_end = rest[1..].find(|c: char| c.is_whitespace() || c == '>' || c == '/').map(|i| i + 1).unwrap_or(rest.len().min(gt - lt));
-            let name = &rest[1..name_end];
-            // Raw-text elements: jump past the closing tag.
-            let lower = name.to_ascii_lowercase();
-            let skip = if lower == "script" || lower == "style" {
-                let close = format!("</{lower}");
-                html[gt..].to_ascii_lowercase().find(&close).map(|i| gt + i).unwrap_or(html.len())
-            } else {
-                gt
-            };
-            (gt, skip)
+            // A `>` inside a quoted value does not end the tag.
+            let last_value = attrs(rest).filter_map(|(_, v)| v).last().map_or(0, |v| v.1);
+            rest[last_value..].find('>').map(|i| last_value + i + 1)
         };
-        let tag = Tag { name: html[lt + 1..end].split(|c: char| c.is_whitespace() || c == '>' || c == '/').next().unwrap_or(""), text: &html[lt..end], start: lt, end };
-        pos = skip_to;
-        Some(tag)
+        let end = start + len.unwrap_or(rest.len());
+        // Raw-text elements: jump past the closing tag.
+        let lower = name.to_ascii_lowercase();
+        pos = if lower == "script" || lower == "style" {
+            html[end..].to_ascii_lowercase().find(&format!("</{lower}")).map_or(html.len(), |i| end + i)
+        } else {
+            end
+        };
+        Some(Tag { name, text: &html[start..end], start, end })
+    })
+}
+
+/// Each attribute of the tag `tag` begins with: its name, and its value's byte span if it has one.
+pub(crate) fn attrs(tag: &str) -> impl Iterator<Item = (&str, Option<(usize, usize)>)> {
+    let b = tag.as_bytes();
+    let skip = move |from: usize, over: fn(u8) -> bool| (from..b.len()).find(|&i| !over(b[i])).unwrap_or(b.len());
+    let mut i = skip(0, |c| !c.is_ascii_whitespace() && !matches!(c, b'>' | b'/'));
+    std::iter::from_fn(move || {
+        let from = skip(i, |c| c.is_ascii_whitespace() || c == b'/');
+        if from == b.len() || b[from] == b'>' {
+            return None;
+        }
+        let to = skip(from + 1, |c| !c.is_ascii_whitespace() && !matches!(c, b'=' | b'>' | b'/'));
+        i = to;
+        let eq = skip(to, |c| c.is_ascii_whitespace());
+        let value = (b.get(eq) == Some(&b'=')).then(|| {
+            let v = skip(eq + 1, |c| c.is_ascii_whitespace());
+            match b.get(v) {
+                Some(&q @ (b'"' | b'\'')) => {
+                    let end = tag[v + 1..].find(q as char).map_or(b.len(), |n| v + 1 + n);
+                    i = end + 1;
+                    (v + 1, end)
+                }
+                _ => {
+                    i = skip(v, |c| !c.is_ascii_whitespace() && c != b'>');
+                    (v, i)
+                }
+            }
+        });
+        Some((&tag[from..to], value))
     })
 }
 
@@ -256,10 +267,10 @@ fn attr_num(tag: &str, name: &str) -> Option<f64> {
     tag[vs..ve].trim().parse().ok()
 }
 
-/// An attribute's value in an opening tag; a bare one runs to the end of the tag.
+/// An attribute's value in an opening tag.
 pub(crate) fn attr<'t>(tag: &'t str, name: &str) -> Option<&'t str> {
     let (a, b) = attr_value_span(tag, name)?;
-    Some(tag[a..b].trim_end_matches(['>', '/']).trim())
+    Some(tag[a..b].trim())
 }
 
 /// An element that has no closing tag, so it holds nothing.
@@ -272,28 +283,8 @@ pub(crate) fn is_void(name: &str, text: &str) -> bool {
 }
 
 /// Byte span of the value of attribute `name` inside an opening tag (quoted or bare).
-pub(crate) fn attr_value_span(tag: &str, name: &str) -> Option<(usize, usize)> {
-    let mut from = 0;
-    while let Some(rel) = tag[from..].find(name) {
-        let i = from + rel;
-        let boundary = i == 0 || !(tag.as_bytes()[i - 1].is_ascii_alphanumeric() || matches!(tag.as_bytes()[i - 1], b'-' | b':'));
-        let after = &tag[i + name.len()..];
-        let trimmed = after.trim_start();
-        if boundary && trimmed.starts_with('=') {
-            let eq = i + name.len() + (after.len() - trimmed.len());
-            let rest = &tag[eq + 1..];
-            let vs0 = eq + 1 + (rest.len() - rest.trim_start().len());
-            return Some(match tag[vs0..].chars().next() {
-                Some(q @ ('"' | '\'')) => {
-                    let vs = vs0 + 1;
-                    (vs, tag[vs..].find(q).map(|x| vs + x).unwrap_or(tag.len()))
-                }
-                _ => (vs0, tag[vs0..].find(char::is_whitespace).map(|x| vs0 + x).unwrap_or(tag.len())),
-            });
-        }
-        from = i + name.len();
-    }
-    None
+fn attr_value_span(tag: &str, name: &str) -> Option<(usize, usize)> {
+    attrs(tag).find(|(n, _)| *n == name)?.1
 }
 
 /// Replace (or append) an attribute value in an opening tag (with or without its `>`).
@@ -328,6 +319,9 @@ mod tests {
         assert!(out.contains("data-duration='8'"), "{out}");
         let out = stamp_root("<div data-composition-id=\"main\">", 2.25, 1920, 1080);
         assert_eq!(out, "<div data-composition-id=\"main\" data-duration=\"2.25\" data-width=\"1920\" data-height=\"1080\">");
+        // A `>` in a value is text, a bare value ends at the tag's, and a name in a value is no attribute.
+        let out = stamp_root("<div title=\"data-width = 1 > 0\" data-composition-id=main data-duration=4><p data-duration=4></p>", 8.0, 64, 36);
+        assert_eq!(out, "<div title=\"data-width = 1 > 0\" data-composition-id=main data-duration=8 data-width=\"64\" data-height=\"36\"><p data-duration=8></p>");
         assert_eq!(fmt_secs(32.633), "32.633");
         assert_eq!(fmt_secs(4.0), "4");
     }
@@ -442,16 +436,5 @@ mod tests {
         let c = |lang| Contract { vars: &none, fps: Fps::new(30, 1), width: 1920, height: 1080, duration: 2.0, speed: 1.0, bake: true, clip: None, head_extra: "", fonts: FontCss::default(), lang };
         assert!(c(Some("ja")).apply(page).starts_with("<!doctype html><html lang=\"ja\"><head>"));
         assert!(c(None).apply(page).starts_with("<!doctype html><html lang=\"en\"><head>"));
-    }
-
-    /// Only a var the repair changed moves its bake key.
-    #[test]
-    fn only_a_repaired_var_needs_a_new_bake() {
-        let repaired = |v: serde_json::Value, fonts: &[String]| repaired_css(v.as_object().unwrap(), fonts);
-        assert_eq!(repaired(json!({ "label": "Hello", "at": { "x": 0.5 }, "cues": [{ "text": "it's" }] }), &[]), "");
-        assert_eq!(repaired(json!({ "label": "a; b { c }" }), &[]), "", "what was always replaced is not a repair");
-        assert_eq!(repaired(json!({ "label": "Let's go" }), &[]), "\nlabel: Let\\'s go");
-        assert_eq!(repaired(json!({ "at": { "x": "it's" } }), &[]), "\nat-x: it\\'s");
-        assert_eq!(repaired(json!({ "font": "Rock 'n' Roll One's" }), &["font".into()]), "");
     }
 }

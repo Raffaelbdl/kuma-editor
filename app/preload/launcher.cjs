@@ -17,14 +17,6 @@ contextBridge.exposeInMainWorld("launcher", {
   /** Where a dropped file is on disk, or "" (`File.path` went in Electron 32). */
   pathForFile: (file) => webUtils.getPathForFile(file),
   /** Menu-driven actions that the launcher page has to react to ("New Project…"). */
-  onCommand: (fn) => {
-    const h = (_e, name) => fn(String(name));
-    ipcRenderer.on("kuma:command", h);
-    return () => ipcRenderer.off("kuma:command", h);
-  },
-  onRecentsChanged: (fn) => {
-    const h = () => fn();
-    ipcRenderer.on("recents:changed", h);
-    return () => ipcRenderer.off("recents:changed", h);
-  },
+  onCommand: (fn) => void ipcRenderer.on("kuma:command", (_e, name) => fn(name)),
+  onRecentsChanged: (fn) => void ipcRenderer.on("recents:changed", () => fn()),
 });

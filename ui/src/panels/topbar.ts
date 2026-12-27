@@ -11,7 +11,7 @@ import { openRenderDialog } from "./render";
 import { mountTabs } from "./tabs";
 
 export function mountTopbar(host: HTMLElement): void {
-  command(Cmd.render, "Render…", () => openRenderDialog("render"));
+  command(Cmd.render, "Render…", () => openRenderDialog());
   command(Cmd.queue, "Render queue", () => panels.show("queue"));
 
   // 12×10, drawn at a whole number of pixels per pixel: anything else blurs.

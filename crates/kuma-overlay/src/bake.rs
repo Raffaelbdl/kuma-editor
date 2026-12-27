@@ -284,9 +284,6 @@ impl Baker {
         let vars = req.manifest.resolve_vars(req.vars);
         h.update(serde_json::to_vec(&vars).unwrap_or_default());
         let fonts = self.fonts(req.manifest, &vars);
-        // A var the contract now writes differently (an unclosed quote, escaped) is a different
-        // document from the one an older kuma baked; no other var is.
-        h.update(crate::inject::repaired_css(&vars, &fonts.vars));
         // The fonts drawn, by content: the same family name can be different files on another
         // machine, or after a font is replaced.
         for family in fonts.families {
@@ -304,12 +301,8 @@ impl Baker {
         Ok(hex::encode(h.finalize())[..24].to_string())
     }
 
-    /// The bake already in the cache for `req`, rendering nothing: `None` when there is none.
-    pub fn cached(&self, req: &BakeRequest) -> Result<Option<BakeResult>, BakeError> {
-        self.cached_keyed(req, None)
-    }
-
-    /// [`cached`](Self::cached), given `req`'s [`key`](Self::key) when the caller has it.
+    /// The bake already in the cache for `req`, rendering nothing: `None` when there is none. `key`
+    /// is `req`'s [`key`](Self::key) when the caller has it.
     pub fn cached_keyed(&self, req: &BakeRequest, key: Option<&str>) -> Result<Option<BakeResult>, BakeError> {
         let key = match key {
             Some(k) => k.to_string(),
@@ -564,12 +557,10 @@ fn first_frame_rgba(frames: &Path) -> Result<(), String> {
     if !png_lacks_alpha(&first) {
         return Ok(());
     }
-    // Named as scratch until renamed: a cached bake is repaired in place, under readers.
-    let tmp = tempfile::Builder::new().prefix(".tmp-").suffix(".png").tempfile_in(frames).map_err(|e| e.to_string())?;
-    let args = ["-i".into(), first.to_string_lossy().into_owned(), "-pix_fmt".into(), "rgba".into(), tmp.path().to_string_lossy().into_owned()];
+    let tmp = frames.with_file_name("first.png");
+    let args = ["-i".into(), first.to_string_lossy().into_owned(), "-pix_fmt".into(), "rgba".into(), tmp.to_string_lossy().into_owned()];
     crate::media::ffmpeg(&args).map_err(|e| format!("could not add an alpha channel to the first frame: {e}"))?;
-    tmp.persist(&first).map_err(|e| e.to_string())?;
-    Ok(())
+    std::fs::rename(&tmp, &first).map_err(|e| e.to_string())
 }
 
 /// How hyperframes marks, on stderr, an error a script on the page threw.
@@ -608,7 +599,7 @@ impl Drop for WorkDir {
     }
 }
 
-/// A finished cache entry, if `dir` holds one.
+/// A key being baked; dropping it lets whoever waits for the same key in.
 struct Claim<'a>(&'a (Mutex<HashSet<String>>, Condvar), String);
 
 impl Drop for Claim<'_> {
@@ -630,12 +621,9 @@ impl Drop for Slot<'_> {
     }
 }
 
+/// A finished cache entry, if `dir` holds one.
 fn read_done(dir: &Path) -> Option<BakeResult> {
     let mut r: BakeResult = serde_json::from_slice(&std::fs::read(dir.join("done.json")).ok()?).ok()?;
-    // A bake cached before its first frame was made RGBA is repaired rather than re-keyed.
-    if let Err(e) = first_frame_rgba(&dir.join("frames")) {
-        eprintln!("kuma: bake {}: {e}", dir.display());
-    }
     r.resource = dir.join("frames").join(r.resource.file_name()?);
     r.dir = dir.to_path_buf();
     r.cached = true;
@@ -820,15 +808,6 @@ mod tests {
         (tmp, baker, overlay)
     }
 
-    /// How the key hashed `_vendor/` while the first folder that existed won whole.
-    fn whole_folder_digest(overlay: &Path, vendor: &Path) -> String {
-        let mut h = Sha256::new();
-        h.update(b"kuma-bake-v5\n");
-        h.update(hash_dir(overlay).unwrap().as_bytes());
-        h.update(hash_dir(vendor).unwrap().as_bytes());
-        hex::encode(h.finalize())
-    }
-
     /// Each `_vendor/` file comes from the first folder that has it — the overlay's own, the one
     /// beside it, the library's — in what is staged and in what the preview resolves.
     #[test]
@@ -897,24 +876,19 @@ mod tests {
         assert_ne!(ja_key, own_key);
     }
 
-    /// The key hashes the `_vendor/` that is staged.
+    /// The key hashes the `_vendor/` that is staged: a library file moves it only while no nearer
+    /// folder has one of that name.
     #[test]
     fn a_key_moves_only_when_a_vendor_file_falls_through() {
         let (tmp, baker, overlay) = vendor_fixture();
         let library = tmp.path().join("library/_vendor");
-        assert_eq!(baker.folder_digest(&overlay).unwrap(), whole_folder_digest(&overlay, &library), "no own or sibling `_vendor/`");
-
-        let own = overlay.join("_vendor");
-        std::fs::create_dir_all(&own).unwrap();
-        std::fs::write(own.join("kuma.js"), "own kuma").unwrap();
-        std::fs::write(own.join("gsap.min.js"), "own gsap").unwrap();
-        assert_eq!(baker.folder_digest(&overlay).unwrap(), whole_folder_digest(&overlay, &own), "an own `_vendor/` that shadows every library file");
-
-        std::fs::remove_file(own.join("gsap.min.js")).unwrap();
-        let partial = baker.folder_digest(&overlay).unwrap();
-        assert_ne!(partial, whole_folder_digest(&overlay, &own), "the library's gsap is staged now, and hashed");
+        std::fs::create_dir_all(overlay.join("_vendor")).unwrap();
+        std::fs::write(overlay.join("_vendor/kuma.js"), "own kuma").unwrap();
+        let before = baker.folder_digest(&overlay).unwrap();
+        std::fs::write(library.join("kuma.js"), "library kuma, changed").unwrap();
+        assert_eq!(baker.folder_digest(&overlay).unwrap(), before, "the overlay's own kuma.js is staged");
         std::fs::write(library.join("gsap.min.js"), "library gsap, changed").unwrap();
-        assert_ne!(baker.folder_digest(&overlay).unwrap(), partial, "so a change to it moves the key");
+        assert_ne!(baker.folder_digest(&overlay).unwrap(), before, "the library's gsap is staged");
     }
 
     #[test]

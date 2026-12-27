@@ -184,6 +184,33 @@ export async function driver(url) {
   };
 }
 
+/** A track and a clip as the format writes them; `extra` sets any field otherwise. */
+export const track = (id, kind, name = kind, clips = [], extra = {}) => ({ id, kind, name, muted: false, hidden: false, transitions: [], clips, ...extra });
+export const clip = (id, bin, start, end, extra = {}) => ({ id, start, end, bin, in: 0, speed: 1, volume: 1, muted: false, effects: [], label: "", ...extra });
+
+/** `project` in a temporary folder of its own, a daemon on it and a page open at `at`. `files` puts
+ *  in the folder what the project needs; `library` is a path in it, or an absolute one. */
+export async function openProject(project, { files, library, at = "" } = {}) {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), `kuma-${project.name}-`));
+  let daemon, page;
+  const close = () => {
+    page?.close();
+    daemon?.proc.kill("SIGTERM");
+    fs.rmSync(tmp, { recursive: true, force: true });
+  };
+  try {
+    files?.(tmp);
+    const projectFile = path.join(tmp, `${project.name}.kuma.json`);
+    fs.writeFileSync(projectFile, JSON.stringify(project, null, 2));
+    daemon = await startDaemon(projectFile, library && path.resolve(tmp, library));
+    page = await driver(daemon.url + at);
+    return { tmp, url: daemon.url, page, close };
+  } catch (e) {
+    close();
+    throw e;
+  }
+}
+
 export const have = (bin) => spawnSync(bin, ["-version"], { stdio: "ignore" }).status === 0;
 
 export const selectClip = (page, id) => page.eval(`(() => { const c = document.querySelector('.clip[data-id="${id}"]'); const r = c.getBoundingClientRect();

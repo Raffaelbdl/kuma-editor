@@ -12,7 +12,7 @@ pub mod validate;
 pub use edit::{apply_patch, diff, EditError};
 pub use model::*;
 pub use manifest::{OverlayManifest, VarSpec, VarType};
-pub use upgrade::{canonical, parse_project, project_text};
+pub use upgrade::{parse_project, project_text};
 pub use time::{ClipFrames, Fps};
 pub use validate::{is_library, stays_inside, validate, Issue, Severity, ValidationContext, LIBRARY_KINDS};
 

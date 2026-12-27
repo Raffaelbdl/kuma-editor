@@ -92,6 +92,51 @@ fn a_measure_leaves_stdin_alone() {
     assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stdout));
 }
 
+/// `f`'s answer, or a failure when it has none after 30 s: what it waits on may never come.
+fn soon<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> T {
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || tx.send(f()));
+    rx.recv_timeout(std::time::Duration::from_secs(30)).expect("still waiting on ffmpeg")
+}
+
+/// ffmpeg complains of a damaged recording by the hundred kilobytes, far more than a pipe holds.
+#[test]
+fn a_damaged_recording_is_read_for_what_it_still_holds() {
+    if !media::ffprobe_available() {
+        eprintln!("ffmpeg unavailable; skipping damaged recording test");
+        return;
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let file = make(tmp.path(), "take.aac", &["-f", "lavfi", "-i", "anoisesrc=duration=300:seed=1", "-c:a", "aac", "-b:a", "64k"]);
+    let mut bytes = std::fs::read(&file).unwrap();
+    bytes.iter_mut().skip(5000).step_by(397).for_each(|b| *b ^= 0xff);
+    std::fs::write(&file, bytes).unwrap();
+
+    let src = file.clone();
+    let peaks = soon(move || media::peaks(&src)).unwrap();
+    assert!(peaks.len() > 100 * media::PEAK_RATE as usize, "{} peaks of a 300 s recording", peaks.len());
+    let found = soon(move || kuma_overlay::sync::align(&file, &file, 600.0, &false.into())).unwrap();
+    assert!(found.offset == 0.0 && found.is_match(), "{found:?}");
+}
+
+/// A pipe nobody writes to: ffmpeg waits on it for ever.
+#[test]
+fn a_sync_stops_when_cancelled_while_ffmpeg_waits() {
+    let tmp = tempfile::tempdir().unwrap();
+    let pipe = tmp.path().join("take.wav");
+    if !media::ffprobe_available() || !std::process::Command::new("mkfifo").arg(&pipe).status().is_ok_and(|s| s.success()) {
+        eprintln!("ffmpeg or mkfifo unavailable; skipping cancel test");
+        return;
+    }
+    let cancel = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let stop = cancel.clone();
+    std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        stop.store(true, std::sync::atomic::Ordering::SeqCst);
+    });
+    assert_eq!(soon(move || kuma_overlay::sync::align(&pipe, &pipe, 600.0, &cancel)).unwrap_err(), "cancelled");
+}
+
 #[test]
 fn a_picture_with_an_alpha_channel_says_so_and_an_opaque_one_does_not() {
     if !media::ffprobe_available() {

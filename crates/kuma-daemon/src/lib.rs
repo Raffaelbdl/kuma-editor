@@ -26,24 +26,35 @@ pub const BUILD: &str = concat!(env!("CARGO_PKG_VERSION"), " (", env!("KUMA_GIT"
 
 pub use state::{add_missing, copy_tree, user_library, AppState, Config, Libraries, LibrarySource};
 
-/// Start serving. Resolves when the listener is bound; the server runs in the background.
+/// Start serving, noted for `kuma servers`. Resolves when the listener is bound; the server runs in
+/// the background.
 pub async fn serve(config: Config) -> anyhow::Result<(Arc<AppState>, SocketAddr)> {
-    let state = Arc::new(AppState::load(config)?);
+    let (state, addr) = start(config, true).await?;
     if let Some(shipped) = &state.config.libraries.starter {
         tracing::info!("no library installed; reading the starter set in {} (`kuma library` installs it)", shipped.display());
     }
+    tracing::info!("kuma daemon listening on http://{addr}");
+    Ok((state, addr))
+}
+
+/// [`serve`] for one command's own use: not noted, or another command would join a daemon about to
+/// exit.
+pub async fn serve_unlisted(config: Config) -> anyhow::Result<(Arc<AppState>, SocketAddr)> {
+    start(config, false).await
+}
+
+async fn start(config: Config, listed: bool) -> anyhow::Result<(Arc<AppState>, SocketAddr)> {
+    let state = Arc::new(AppState::load(config)?);
     let app = api::router(state.clone());
     let listener = tokio::net::TcpListener::bind(state.config.bind).await?;
     let addr = listener.local_addr()?;
-    tracing::info!("kuma daemon listening on http://{addr}");
-    let st = state.clone();
-    // Noted for `kuma servers` for as long as this task runs, which is as long as it serves.
-    let note = running::register(addr, &state.config.project_file);
+    // Noted for as long as this task runs, which is as long as it serves.
+    let note = listed.then(|| running::register(addr, &state.config.project_file));
     tokio::spawn(async move {
         if let Err(e) = axum::serve(listener, app).await {
             tracing::error!("server error: {e}");
         }
-        drop((st, note));
+        drop(note);
     });
     Ok((state, addr))
 }

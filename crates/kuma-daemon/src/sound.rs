@@ -2,23 +2,24 @@
 
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use kuma_core::{BinSource, Clip, MediaKind, Project, Track, TrackKind};
 use kuma_overlay::sync::Alignment;
+use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use crate::jobs::{bin_op, bin_remove_op, bin_replace_op, db, default_origin, resolve_path, scan_sound, secs};
+use crate::jobs::{bin_op, bin_remove_op, bin_replace_op, db, default_origin, pool, resolve_path, scan_sound, secs, Step};
 use crate::state::{read, AppState};
 
 /// How many pairs are decoded and correlated at once.
 const SYNC_AT_ONCE: usize = 4;
 
-#[derive(Debug, Clone, Deserialize, Serialize)]
+#[derive(Debug, Clone, Deserialize, Serialize, JsonSchema)]
 pub struct SyncRequest {
-    /// Each camera clip and the recording to line up with it.
+    /// Each camera clip and the mic recording to line up with it; several are one edit.
     pub pairs: Vec<SyncPair>,
-    /// Only measure: answer the offsets and change nothing.
+    /// Only measure the offsets; change nothing.
     #[serde(default)]
     pub dry_run: bool,
     /// The edit's origin, which the handler sets from the request's.
@@ -26,13 +27,14 @@ pub struct SyncRequest {
     pub origin: String,
 }
 
-#[derive(Debug, Clone, Deserialize, Serialize)]
+#[derive(Debug, Clone, Deserialize, Serialize, JsonSchema)]
 pub struct SyncPair {
-    /// A clip whose source recorded the scene with its own sound: the camera. At speed 1.
+    /// The camera clip: a placed video whose own sound heard the scene. At speed 1.
     pub clip: String,
-    /// The bin entry that recorded the same scene better: the mic, an audio or video file.
+    /// Bin id of the better recording of the same scene (the mic): an audio or video file.
     pub audio: String,
-    /// The audio track the mic's clip goes on, in the camera clip's sequence.
+    /// Audio track id for the mic's clip, on the camera clip's sequence. Default: the first
+    /// audio track with room over that stretch, else a new one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub track: Option<String>,
 }
@@ -106,24 +108,14 @@ pub fn sync(state: &AppState, req: &SyncRequest, progress: &dyn Fn(u8, &str), ca
     let distinct: Vec<&Work> = work.iter().filter(|w| seen.insert((&w.camera, &w.mic))).collect();
     let total = distinct.len();
     progress(0, &format!("listening to {total} pair{}", if total == 1 { "" } else { "s" }));
-    let mut found: HashMap<(&PathBuf, &PathBuf), Result<Alignment, String>> = HashMap::new();
-    let next = AtomicUsize::new(0);
-    std::thread::scope(|s| {
-        let (tx, rx) = std::sync::mpsc::channel();
-        for _ in 0..SYNC_AT_ONCE.min(total) {
-            let (tx, next, distinct) = (tx.clone(), &next, &distinct);
-            s.spawn(move || {
-                while let Some(w) = distinct.get(next.fetch_add(1, Ordering::Relaxed)) {
-                    let _ = tx.send((*w, kuma_overlay::sync::align(&w.camera, &w.mic, w.camera_len.unwrap_or(0.0) + w.mic_len, cancel)));
-                }
-            });
+    let mut done = 0;
+    let aligned = pool(&distinct, SYNC_AT_ONCE, Some(cancel), |w, _| kuma_overlay::sync::align(&w.camera, &w.mic, w.camera_len.unwrap_or(0.0) + w.mic_len, cancel), |_, step| {
+        if let Step::Done = step {
+            done += 1;
+            progress((done * 90 / total) as u8, &format!("lined up {done} of {total}"));
         }
-        drop(tx);
-        for (n, (w, alignment)) in rx.into_iter().enumerate() {
-            found.insert((&w.camera, &w.mic), alignment);
-            progress(((n + 1) * 90 / total) as u8, &format!("lined up {} of {total}", n + 1));
-        }
-    });
+    })?;
+    let found: HashMap<_, _> = distinct.iter().map(|w| (&w.camera, &w.mic)).zip(aligned).collect();
     anyhow::ensure!(!cancel.load(Ordering::Relaxed), "cancelled");
     let measured: Vec<(&Work, &Result<Alignment, String>)> = work.iter().map(|w| (w, &found[&(&w.camera, &w.mic)])).collect();
     let matched: Vec<(&Work, Alignment)> = measured.iter().filter_map(|&(w, a)| hit(a).map(|a| (w, a))).collect();
@@ -263,11 +255,11 @@ fn known_length(len: Option<f64>, id: &str) -> anyhow::Result<f64> {
     len.ok_or_else(|| anyhow::anyhow!("`{id}` has no known length: probe it again (`reprobe`)"))
 }
 
-#[derive(Debug, Clone, Deserialize, Serialize)]
+#[derive(Debug, Clone, Deserialize, Serialize, JsonSchema)]
 pub struct NormalizeRequest {
-    /// The media entry: its `volume` is what is set.
+    /// Bin id of the media entry whose `volume` is set.
     pub bin: String,
-    /// The integrated loudness it is brought to, LUFS (-50..-5).
+    /// Integrated loudness to bring it to, LUFS (-50..-5): a voice is usually -16 to -23.
     pub target: f64,
     /// The edit's origin, which the handler sets from the request's.
     #[serde(skip, default = "default_origin")]

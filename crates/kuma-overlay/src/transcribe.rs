@@ -1,10 +1,10 @@
 //! Speech to text for subtitles: whisper.cpp as a subprocess, the way melt and ffmpeg are.
 
-use std::collections::VecDeque;
-use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::Command;
+use std::sync::atomic::AtomicBool;
 
+use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use crate::loudness::{self, Quiet};
@@ -18,22 +18,21 @@ pub struct Cue {
     pub text: String,
 }
 
-#[derive(Debug, Clone, Default, Deserialize)]
+#[derive(Debug, Clone, Default, Deserialize, Serialize, JsonSchema)]
 pub struct TranscribeOptions {
-    /// ISO 639-1 code (`en`, `fr`, …) or `auto` (the default).
+    /// ISO 639-1 language code, or `auto` (default).
     #[serde(default)]
     pub language: Option<String>,
-    /// Longest cue in characters: whisper re-splits its segments on word boundaries to fit.
+    /// Longest cue in characters. Default 1: one cue per word, which the `subtitles` overlay groups into lines itself; 0 keeps whisper's own sentences.
     #[serde(default)]
     pub max_chars: Option<u32>,
-    /// Which model: a file in the models folder (`ggml-large-v3.bin`) or its size (`large-v3`,
-    /// `medium`, `small`).
+    /// Model: a file in the models folder or its size (`large-v3`, `medium`, `small`); `health` lists `whisper_models`. The default model when omitted; a larger one is much better outside English.
     #[serde(default)]
     pub model: Option<String>,
-    /// Move cue edges onto the pauses in the sound (the default).
+    /// Move cue edges onto the pauses in the sound (default true): whisper's word cues are contiguous, so without it a pause is part of a word.
     #[serde(default)]
     pub snap: Option<bool>,
-    /// What a pause is, for that: every sample under this many dBFS (default -35)…
+    /// A pause, for snapping, is every sample under this many dBFS (default -35)…
     #[serde(default)]
     pub silence_db: Option<f64>,
     /// …for at least this many seconds (default 0.15).
@@ -139,7 +138,7 @@ impl Transcriber {
 
     /// Transcribe a media file's audio. `work_dir` receives the WAV and the JSON, under a fresh
     /// directory per call so two jobs on one file never share a name.
-    pub fn transcribe(&self, media: &Path, work_dir: &Path, opts: &TranscribeOptions, progress: &dyn Fn(u8)) -> Result<Vec<Cue>, String> {
+    pub fn transcribe(&self, media: &Path, work_dir: &Path, opts: &TranscribeOptions, progress: &dyn Fn(u8), cancel: &AtomicBool) -> Result<Vec<Cue>, String> {
         let model = self.model_named(opts.model.as_deref())?;
         let model = model.as_path();
         std::fs::create_dir_all(work_dir).map_err(|e| format!("{}: {e}", work_dir.display()))?;
@@ -158,24 +157,20 @@ impl Transcriber {
         if max_chars > 0 {
             cmd.args(["-ml", &max_chars.to_string(), "-sow"]);
         }
-        let mut child = cmd.stdout(Stdio::null()).stderr(Stdio::piped()).spawn().map_err(|e| format!("{}: {e}", self.cli.display()))?;
-        let stderr = child.stderr.take().expect("stderr is piped");
-        // Read it line by line rather than waiting for the process.
-        let mut tail: VecDeque<String> = VecDeque::new();
-        for line in BufReader::new(stderr).lines().map_while(Result::ok) {
-            match parse_progress(&line) {
-                Some(p) => progress(p),
-                None => {
-                    if tail.len() == 10 {
-                        tail.pop_front();
-                    }
-                    tail.push_back(line);
-                }
+        let mut log = String::new();
+        let code = kuma_mlt::melt::run_cancellable(cmd, cancel, |line| match parse_progress(line) {
+            Some(p) => progress(p),
+            None => {
+                log.push_str(line);
+                log.push('\n');
             }
-        }
-        let status = child.wait().map_err(|e| format!("{}: {e}", self.cli.display()))?;
-        if !status.success() {
-            return Err(format!("whisper failed: {}", Vec::from(tail).join("\n").trim()));
+        })
+        .map_err(|e| match e {
+            kuma_mlt::MeltError::Cancelled => "cancelled".to_string(),
+            e => format!("{}: {e}", self.cli.display()),
+        })?;
+        if code != Some(0) {
+            return Err(format!("whisper failed: {}", crate::media::tail(&log, 10)));
         }
         let json = std::fs::read_to_string(base.with_extension("json")).map_err(|e| format!("whisper wrote no transcript: {e}"))?;
         let mut cues = parse_whisper_json(&json)?;

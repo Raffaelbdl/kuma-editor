@@ -1,10 +1,12 @@
 //! The session state the editor reads beside the document.
 
-use std::io::{Read as _, Write as _};
 use std::sync::Arc;
 
-use kuma_daemon::{serve, AppState, Config, Libraries};
+use kuma_daemon::AppState;
 use serde_json::{json, Value};
+
+mod common;
+use common::{call, get, post, request, revision};
 
 const PROJECT: &str = r##"{
   "version": 9, "name": "t", "master": "main",
@@ -21,62 +23,8 @@ const PROJECT: &str = r##"{
 
 async fn daemon() -> (Arc<AppState>, String, tempfile::TempDir) {
     let dir = tempfile::tempdir().unwrap();
-    let project_file = dir.path().join("t.kuma.json");
-    std::fs::write(&project_file, PROJECT).unwrap();
-    let config = Config { project_file, repo_root: dir.path().join("repo"), libraries: Libraries::new(dir.path().join("library")), bind: "127.0.0.1:0".parse().unwrap() };
-    std::env::set_var("KUMA_DAEMONS_DIR", dir.path().join("daemons"));
-    let (state, addr) = serve(config).await.unwrap();
-    (state, addr.to_string(), dir)
-}
-
-fn request(addr: &str, method: &str, path: &str, body: &str) -> (String, Vec<u8>) {
-    let mut s = std::net::TcpStream::connect(addr).unwrap();
-    s.set_read_timeout(Some(std::time::Duration::from_secs(10))).unwrap();
-    let typed = if body.is_empty() { "" } else { "Content-Type: application/json\r\n" };
-    write!(s, "{method} {path} HTTP/1.1\r\nHost: {addr}\r\nConnection: close\r\n{typed}Content-Length: {}\r\n\r\n{body}", body.len()).unwrap();
-    let mut raw = Vec::new();
-    let mut byte = [0u8; 1];
-    while !raw.ends_with(b"\r\n\r\n") {
-        match s.read(&mut byte) {
-            Ok(0) => break,
-            Ok(_) => raw.push(byte[0]),
-            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
-            Err(e) => panic!("{path}: {e}"),
-        }
-    }
-    let head = String::from_utf8_lossy(&raw).to_string();
-    let status = head.lines().next().unwrap_or_default().to_string();
-    let len: usize = head
-        .lines()
-        .filter_map(|l| l.split_once(':'))
-        .find(|(k, _)| k.trim().eq_ignore_ascii_case("content-length"))
-        .and_then(|(_, v)| v.trim().parse().ok())
-        .unwrap_or(0);
-    let mut out = vec![0u8; len];
-    s.read_exact(&mut out).unwrap();
-    (status, out)
-}
-
-fn call(addr: &str, method: &str, path: &str, body: Value) -> (String, Value) {
-    let text = if body.is_null() { String::new() } else { body.to_string() };
-    let (status, bytes) = request(addr, method, path, &text);
-    (status, serde_json::from_slice(&bytes).unwrap_or(Value::Null))
-}
-
-fn get(addr: &str, path: &str) -> Value {
-    let (status, v) = call(addr, "GET", path, Value::Null);
-    assert!(status.contains("200"), "{path}: {status} {v}");
-    v
-}
-
-fn post(addr: &str, path: &str, body: Value) -> Value {
-    let (status, v) = call(addr, "POST", path, body.clone());
-    assert!(status.contains("200"), "{path} {body}: {status} {v}");
-    v
-}
-
-fn revision(state: &AppState) -> u64 {
-    state.project.read().unwrap().revision
+    let (state, addr) = common::daemon(dir.path(), PROJECT).await;
+    (state, addr, dir)
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -170,6 +118,31 @@ async fn undo_walks_back_through_many_edits() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_step_that_cannot_be_saved_is_still_there_to_take() {
+    let (state, addr, dir) = daemon().await;
+    post(&addr, "/api/project/patch", json!({ "patch": [{ "op": "replace", "path": "/bin/black/name", "value": "Ink" }] }));
+    let now = || (revision(&state), state.project.read().unwrap().bin["black"].name.clone());
+    let (file, aside) = (dir.path().join("t.kuma.json"), dir.path().join("aside"));
+    // A folder where the project file goes, which nothing can be renamed over.
+    let refused = |step: &dyn Fn() -> anyhow::Result<Option<u64>>| {
+        let before = now();
+        std::fs::rename(&file, &aside).unwrap();
+        std::fs::create_dir(&file).unwrap();
+        assert!(step().is_err());
+        assert_eq!(now(), before, "a failed step changes nothing");
+        std::fs::remove_dir(&file).unwrap();
+        std::fs::rename(&aside, &file).unwrap();
+        assert_eq!(step().unwrap(), Some(before.0 + 1), "and can be taken again");
+    };
+    refused(&|| state.undo(None));
+    assert_eq!(now().1, "Black");
+    assert_eq!(state.undo(None).unwrap(), None);
+    refused(&|| state.redo(None));
+    assert_eq!(now().1, "Ink");
+    assert_eq!(state.redo(None).unwrap(), None);
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn the_lists_read_as_they_always_did() {
     let (state, addr, _dir) = daemon().await;
     post(&addr, "/api/project/patch", json!({ "patch": [{ "op": "replace", "path": "/bin/black/name", "value": "Ink" }], "origin": "mcp: rename", "answers": ["main@8.600"] }));
@@ -178,9 +151,9 @@ async fn the_lists_read_as_they_always_did() {
     assert!(status.contains("422") || status.contains("409") || status.contains("400"), "{status}");
 
     let raw = |path: &str| {
-        let (status, body) = request(&addr, "GET", path, "");
+        let (status, _, body) = request(&addr, "GET", path, "", "");
         assert!(status.contains("200"), "{path}: {status}");
-        String::from_utf8(body).unwrap()
+        body
     };
     let history = json!({ "current": revision(&state), "entries": state.history.lock().unwrap().newest(kuma_daemon::history::ENTRIES) }).to_string();
     assert_eq!(raw("/api/history"), history);

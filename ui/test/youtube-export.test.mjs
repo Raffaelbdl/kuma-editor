@@ -4,14 +4,11 @@
 import { strict as assert } from "node:assert";
 import { after, before, describe, it } from "node:test";
 import fs from "node:fs";
-import os from "node:os";
 import path from "node:path";
 
-import { REPO, driver, missing, startDaemon } from "./harness.mjs";
+import { REPO, clip, missing, openProject, track } from "./harness.mjs";
 
-const clip = (id, start, end, bin, extra = {}) => ({ id, start, end, bin, in: 0, speed: 1, volume: 1, muted: false, effects: [], label: "", ...extra });
-const track = (id, kind, clips) => ({ id, kind, name: id, muted: false, hidden: false, transitions: [], clips });
-const PROJECT = JSON.stringify({
+const PROJECT = {
   version: 9, name: "yt", master: "main",
   fps: { num: 30, den: 1 }, width: 320, height: 240, sample_rate: 48000,
   bin: {
@@ -19,41 +16,37 @@ const PROJECT = JSON.stringify({
     subs: { name: "Subs", source: { overlay: "overlays/subtitles", vars: { words_per_line: 3, cues: [
       { start: 0.5, end: 1.0, text: "Hello" }, { start: 1.0, end: 1.5, text: "from" }, { start: 1.5, end: 2.0, text: "kuma." },
     ] } } },
-    intro: { name: "Intro", source: { markers: [], tracks: [track("v1", "video", [clip("c1", 0, 12, "navy")]), track("o1", "overlay", [clip("s1", 0, 12, "subs")])] } },
-    body: { name: "Body", source: { markers: [], tracks: [track("v2", "video", [clip("c2", 0, 20, "navy")])] } },
-    main: { name: "Main", source: { markers: [], tracks: [track("v3", "video", [
-      clip("m1", 0, 12, "intro"), clip("m2", 12, 32, "body", { label: "The middle" }), clip("m3", 32, 44, "body"),
+    intro: { name: "Intro", source: { markers: [], tracks: [track("v1", "video", "v1", [clip("c1", "navy", 0, 12)]), track("o1", "overlay", "o1", [clip("s1", "subs", 0, 12)])] } },
+    body: { name: "Body", source: { markers: [], tracks: [track("v2", "video", "v2", [clip("c2", "navy", 0, 20)])] } },
+    main: { name: "Main", source: { markers: [], tracks: [track("v3", "video", "v3", [
+      clip("m1", "intro", 0, 12), clip("m2", "body", 12, 32, { label: "The middle" }), clip("m3", "body", 32, 44),
     ])] } },
   },
-}, null, 2);
+};
 
 const why = missing();
 
 describe("exporting for YouTube from the render dialog", { skip: why ? `skipping: ${why}` : false }, () => {
-  let tmp, daemon, page;
+  let tmp, page, close;
   const dialog = `document.querySelector("dialog.modal.render")`;
   const click = (label) => `[...${dialog}.querySelectorAll(".render-export button")].find(b => b.textContent === ${JSON.stringify(label)}).click()`;
   const note = `${dialog}.querySelector(".render-export-note").textContent`;
 
   before(async () => {
-    tmp = fs.mkdtempSync(path.join(os.tmpdir(), "kuma-yt-"));
-    const projectFile = path.join(tmp, "yt.kuma.json");
-    fs.writeFileSync(projectFile, PROJECT);
-    fs.mkdirSync(path.join(tmp, "overlays/subtitles"), { recursive: true });
-    for (const f of ["overlay.json", "index.html"]) fs.copyFileSync(path.join(REPO, "library/blueprints/subtitles", f), path.join(tmp, "overlays/subtitles", f));
-    fs.mkdirSync(path.join(tmp, "library/blueprints"), { recursive: true });
-    daemon = await startDaemon(projectFile, path.join(tmp, "library"));
-    page = await driver(daemon.url);
+    ({ tmp, page, close } = await openProject(PROJECT, {
+      files: (dir) => {
+        fs.mkdirSync(path.join(dir, "overlays/subtitles"), { recursive: true });
+        for (const f of ["overlay.json", "index.html"]) fs.copyFileSync(path.join(REPO, "library/blueprints/subtitles", f), path.join(dir, "overlays/subtitles", f));
+        fs.mkdirSync(path.join(dir, "library/blueprints"), { recursive: true });
+      },
+      library: "library",
+    }));
     await page.until(`document.querySelector("#topbar button.primary")`);
     await page.eval(`document.querySelector("#topbar button.primary").click()`);
     await page.until(`${dialog}?.querySelector(".render-export")`);
   });
 
-  after(() => {
-    page?.close();
-    daemon?.proc.kill("SIGTERM");
-    if (tmp) fs.rmSync(tmp, { recursive: true, force: true });
-  });
+  after(() => close?.());
 
   it("writes the master's subtitles as an SRT beside the renders", async () => {
     await page.eval(click("Export subtitles (.srt)"));

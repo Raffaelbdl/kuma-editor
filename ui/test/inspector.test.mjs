@@ -3,31 +3,27 @@
 import { strict as assert } from "node:assert";
 import { after, before, describe, it } from "node:test";
 import fs from "node:fs";
-import os from "node:os";
 import path from "node:path";
 
-import { driver, missing, selectClip, settled as caughtUp, startDaemon } from "./harness.mjs";
+import { clip, missing, openProject, selectClip, settled as caughtUp, track } from "./harness.mjs";
 
-const clip = (effects) => ({ id: "c1", start: 0, end: 8, bin: "red", in: 0, speed: 1, volume: 1, muted: false, label: "", effects });
-
-const PROJECT = JSON.stringify({
+const PROJECT = {
   version: 1, name: "props", master: "main",
   fps: { num: 30, den: 1 }, width: 1920, height: 1080, sample_rate: 48000,
   bin: {
     red: { name: "Red", source: { color: "#ff0000" } },
     main: { name: "Main", source: { markers: [], tracks: [
-      { id: "v1", kind: "video", name: "Video", muted: false, hidden: false, transitions: [], clips: [
-        clip([{ type: "transform", x: 0, y: 0, scale: 1, rotation: 0, opacity: 1, keyframes: [] }]),
-      ] },
+      track("v1", "video", "Video", [
+        clip("c1", "red", 0, 8, { effects: [{ type: "transform", x: 0, y: 0, scale: 1, rotation: 0, opacity: 1, keyframes: [] }] }),
+      ]),
     ] } },
   },
-}, null, 2);
+};
 
 const why = missing();
 
-
 describe("the inspector's property fields", { skip: why ? `skipping: ${why}` : false }, () => {
-  let tmp, daemon, page;
+  let page, close;
 
   const EFFECT = `fetch("/api/project").then(r => r.json()).then(p => p.bin.main.source.tracks[0].clips[0].effects[0])`;
   const REVISION = `fetch("/api/project").then(r => r.json()).then(p => p.revision)`;
@@ -62,21 +58,13 @@ describe("the inspector's property fields", { skip: why ? `skipping: ${why}` : f
   };
 
   before(async () => {
-    tmp = fs.mkdtempSync(path.join(os.tmpdir(), "kuma-props-"));
-    const projectFile = path.join(tmp, "props.kuma.json");
-    fs.writeFileSync(projectFile, PROJECT);
-    daemon = await startDaemon(projectFile);
-    page = await driver(daemon.url);
+    ({ page, close } = await openProject(PROJECT));
     await page.until(`!!document.querySelector('.clip[data-id="c1"]')`);
     await selectClip(page, "c1");
     await page.until(`!!document.querySelector(".effect .num.axis-x")`);
   });
 
-  after(() => {
-    page?.close();
-    daemon?.proc.kill("SIGTERM");
-    if (tmp) fs.rmSync(tmp, { recursive: true, force: true });
-  });
+  after(() => close?.());
 
   it("gives the transform a position row wearing its axis colours", async () => {
     assert.deepEqual(await page.eval(`[...document.querySelectorAll(".effect .vec .num")].map(n => n.className + "|" + n.querySelector(".tag").textContent)`),
@@ -175,26 +163,26 @@ describe("the inspector's property fields", { skip: why ? `skipping: ${why}` : f
 // ---------------------------------------------------------------------------------
 // Keyframes.
 
-const KEYED = JSON.stringify({
+const KEYED = {
   version: 1, name: "keys", master: "main",
   fps: { num: 30, den: 1 }, width: 1920, height: 1080, sample_rate: 48000,
   bin: {
     red: { name: "Red", source: { color: "#ff0000" } },
     main: { name: "Main", source: { markers: [], tracks: [
-      { id: "v1", kind: "video", name: "Video", muted: false, hidden: false, transitions: [], clips: [
-        { id: "c1", start: 2, end: 10, bin: "red", in: 0, speed: 1, volume: 1, muted: false, label: "", effects: [
+      track("v1", "video", "Video", [
+        clip("c1", "red", 2, 10, { effects: [
           { type: "transform", x: 0, y: 0, scale: 1, rotation: 0, opacity: 1, keyframes: [
             { t: 0, x: 0, y: 0, scale: 1, rotation: 0, opacity: 1 },
             { t: 4, x: 100, y: 0, scale: 1, rotation: 0, opacity: 1 },
           ] },
-        ] },
-      ] },
+        ] }),
+      ]),
     ] } },
   },
-}, null, 2);
+};
 
 describe("keyframes", { skip: why ? `skipping: ${why}` : false }, () => {
-  let tmp, daemon, page;
+  let page, close;
 
   const EFFECT = `fetch("/api/project").then(r => r.json()).then(p => p.bin.main.source.tracks[0].clips[0].effects[0])`;
   const KEYS = `${EFFECT}.then(e => e.keyframes.map(k => k.t + ":" + k.x).join(" "))`;
@@ -227,21 +215,13 @@ describe("keyframes", { skip: why ? `skipping: ${why}` : false }, () => {
   const type = (value) => `(() => { const i = document.querySelector(".effect .num.axis-x input"); i.value = ${JSON.stringify(value)}; i.dispatchEvent(new Event("change", { bubbles: true })); return true; })()`;
 
   before(async () => {
-    tmp = fs.mkdtempSync(path.join(os.tmpdir(), "kuma-keys-"));
-    const projectFile = path.join(tmp, "keys.kuma.json");
-    fs.writeFileSync(projectFile, KEYED);
-    daemon = await startDaemon(projectFile);
-    page = await driver(daemon.url);
+    ({ page, close } = await openProject(KEYED));
     await page.until(`!!document.querySelector('.clip[data-id="c1"]')`);
     await selectClip(page, "c1");
     await page.until(`!!document.querySelector(".effect .kfs-key")`);
   });
 
-  after(() => {
-    page?.close();
-    daemon?.proc.kill("SIGTERM");
-    if (tmp) fs.rmSync(tmp, { recursive: true, force: true });
-  });
+  after(() => close?.());
 
   it("draws a key per keyframe, in the panel and on the clip", async () => {
     assert.equal(await page.eval(`document.querySelectorAll(".effect .kfs-key").length`), 2);
@@ -401,7 +381,6 @@ describe("keyframes", { skip: why ? `skipping: ${why}` : false }, () => {
     await page.until(`document.querySelector("#transport .time").textContent.startsWith("00:06.15")`); // 6s and 15 frames
   });
 
-
   it("shows the curve on request, and moves a point in two axes at once", async () => {
     const box = `[...document.querySelectorAll(".effect")][0]`;
     assert.equal(await page.eval(`!!${box}.querySelector(".kf-curve")`), false);
@@ -468,45 +447,36 @@ function silentWav(file) {
   fs.writeFileSync(file, b);
 }
 
-const OFFERED = JSON.stringify({
+const OFFERED = {
   version: 5, name: "offered", master: "main",
   fps: { num: 30, den: 1 }, width: 1920, height: 1080, sample_rate: 48000,
   bin: {
     red: { name: "Red", source: { color: "#ff0000" } },
     song: { name: "Song", source: { path: "song.wav", kind: "audio" } },
     main: { name: "Main", source: { markers: [], tracks: [
-      { id: "v1", kind: "video", name: "Video", muted: false, hidden: false, transitions: [], clips: [
-        { id: "c1", start: 0, end: 4, bin: "red", in: 0, speed: 1, volume: 1, muted: false, label: "", effects: [{ type: "volume", gain: 0.5 }] },
-      ] },
-      { id: "a1", kind: "audio", name: "Audio", muted: false, hidden: false, transitions: [], clips: [
-        { id: "c2", start: 0, end: 1, bin: "song", in: 0, speed: 1, volume: 1, muted: true, label: "", effects: [] },
-      ] },
+      track("v1", "video", "Video", [
+        clip("c1", "red", 0, 4, { effects: [{ type: "volume", gain: 0.5 }] }),
+      ]),
+      track("a1", "audio", "Audio", [
+        clip("c2", "song", 0, 1, { muted: true }),
+      ]),
     ] } },
   },
-}, null, 2);
+};
 
 describe("the effects a clip is offered", { skip: why ? `skipping: ${why}` : false }, () => {
-  let tmp, daemon, page;
+  let tmp, page, close;
 
   const ADD = `[...document.querySelectorAll("#inspector select")].find(s => s.options[0]?.textContent === "+ add effect…")`;
   const offered = () => page.eval(`[...${ADD}.options].slice(1).map(o => o.value).join(" ")`);
   const labels = () => page.eval(`[...document.querySelectorAll("#inspector .field > label")].map(l => l.textContent).join(" ")`);
 
   before(async () => {
-    tmp = fs.mkdtempSync(path.join(os.tmpdir(), "kuma-offered-"));
-    silentWav(path.join(tmp, "song.wav"));
-    const projectFile = path.join(tmp, "offered.kuma.json");
-    fs.writeFileSync(projectFile, OFFERED);
-    daemon = await startDaemon(projectFile);
-    page = await driver(daemon.url);
+    ({ tmp, page, close } = await openProject(OFFERED, { files: (dir) => silentWav(path.join(dir, "song.wav")) }));
     await page.until(`!!document.querySelector('.clip[data-id="c2"]')`);
   });
 
-  after(() => {
-    page?.close();
-    daemon?.proc.kill("SIGTERM");
-    if (tmp) fs.rmSync(tmp, { recursive: true, force: true });
-  });
+  after(() => close?.());
 
   it("offers a colour the picture's effects (nothing to freeze), and says a volume on it does nothing", async () => {
     await selectClip(page, "c1");

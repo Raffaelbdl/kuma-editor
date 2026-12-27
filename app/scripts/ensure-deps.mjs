@@ -9,8 +9,7 @@ const needed = ["typescript", "electron"].filter((p) => !existsSync(join(app, "n
 if (!needed.length) process.exit(0);
 
 console.log(`kuma app: installing ${needed.join(", ")} (first run)…`);
-const npm = process.platform === "win32" ? "npm.cmd" : "npm";
-const r = spawnSync(npm, ["install", "--no-audit", "--no-fund"], { cwd: app, stdio: "inherit" });
+const r = spawnSync("npm", ["install", "--no-audit", "--no-fund"], { cwd: app, stdio: "inherit" });
 if (r.status !== 0) {
   console.error("\nkuma app: `npm install` failed in app/. Run it there by hand to see why.");
   process.exit(r.status ?? 1);

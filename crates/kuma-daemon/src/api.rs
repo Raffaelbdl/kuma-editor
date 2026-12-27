@@ -1,6 +1,7 @@
 //! HTTP + WebSocket API. Everything the UI and the MCP server do goes through here.
 
 use std::path::PathBuf;
+use std::sync::atomic::AtomicBool;
 use std::sync::Arc;
 
 use axum::body::Bytes;
@@ -17,7 +18,7 @@ use serde_json::{json, Value};
 use tower_http::services::ServeDir;
 use tower_http::set_header::SetResponseHeaderLayer;
 
-use crate::jobs::{self, Asked, MeasureRequest, MediaMeasureRequest, RenderRequest, SampleRequest, TranscribeRequest};
+use crate::jobs::{self, Asked, Lane, MeasureRequest, MediaMeasureRequest, New, RenderRequest, SampleRequest, TranscribeRequest};
 use crate::preview::{self, EngineEvent};
 use crate::state::{lock, read, AppState};
 
@@ -32,7 +33,6 @@ pub fn router(state: Arc<AppState>) -> Router {
         .route("/api/project/undo", post(undo))
         .route("/api/project/redo", post(redo))
         .route("/api/project/validate", get(validate_project))
-        .route("/api/project/canonical", post(canonical_project))
         .route("/api/history", get(history))
         .route("/api/history/restore", post(restore))
         .route("/api/markers", get(markers))
@@ -46,7 +46,6 @@ pub fn router(state: Arc<AppState>) -> Router {
         .route("/api/design-systems/{id}", post(apply_design_system))
         .route("/api/blueprints/thumbs", post(thumbs))
         .route("/api/blueprints/{id}/copy", post(copy_blueprint))
-        .route("/api/blueprints/{id}/lint", get(lint_blueprint))
         .route("/api/overlays", get(overlays))
         .route("/api/overlays/new", post(new_overlay))
         .route("/api/overlays/lint", get(lint_overlay))
@@ -57,7 +56,6 @@ pub fn router(state: Arc<AppState>) -> Router {
         .route("/api/fonts.css", get(fonts_css))
         .route("/fonts/{slug}/{file}", get(font_file))
         .route("/api/presets/effects", get(effect_presets))
-        .route("/api/media/probe", get(probe_media))
         .route("/api/bin", post(add_media))
         .route("/api/transcribe", post(transcribe))
         .route("/api/bin/{id}/source", get(media_source))
@@ -69,7 +67,6 @@ pub fn router(state: Arc<AppState>) -> Router {
         .route("/api/export/subtitles", post(export_subtitles))
         .route("/api/export/chapters", post(export_chapters))
         .route("/api/bake", post(bake))
-        .route("/api/sample", post(sample))
         .route("/api/sample/job", post(sample_job))
         .route("/api/audio/measure", post(measure_audio))
         .route("/api/audio/sync", post(sync_audio))
@@ -190,7 +187,6 @@ async fn health(State(st): S) -> Json<Value> {
         "preview_running": st.preview.get().is_some(),
         "sequence": st.current_sequence(),
         "preview_error": lock(&st.preview.last_error).clone(),
-        "whisper": st.transcriber.available().map(|m| json!(m)).unwrap_or_else(|e| json!({ "error": e })),
         // What `transcribe` can name as its `model`.
         "whisper_models": st.transcriber.models(),
     }))
@@ -209,14 +205,11 @@ struct PatchProject {
     patch_path: Option<String>,
     #[serde(default)]
     base_revision: Option<u64>,
-    #[serde(default = "default_origin")]
+    #[serde(default = "jobs::default_origin")]
     origin: String,
     /// Ids of the markers this edit answers (`GET /api/markers`), recorded on its history entry.
     #[serde(default)]
     answers: Vec<String>,
-}
-fn default_origin() -> String {
-    "ui".into()
 }
 
 // Mutations validate, serialize and write the file under the edit lock.
@@ -224,7 +217,7 @@ async fn patch_project(State(st): S, Json(req): Json<PatchProject>) -> ApiResult
     let out = blocking(move || -> Result<Value, ApiError> {
         let patch = match (req.patch, req.patch_path) {
             (Some(patch), None) => patch,
-            (None, Some(path)) => read_patch(&st, &path).map_err(bad_request_err)?,
+            (None, Some(path)) => read_patch(&st, &path).map_err(edit_or_bad_request)?,
             _ => return Err(ApiError::bad_request("pass the operations as `patch`, or a file in the project holding them as `patch_path`: one of the two")),
         };
         let (rev, warnings) = st.apply_patch(&patch.0, req.base_revision, &req.origin, &req.answers)?;
@@ -328,7 +321,7 @@ struct TickMarker {
     id: String,
     done: bool,
     /// Who ticks it, as an edit's origin: the answer's `done_by` is its author.
-    #[serde(default = "default_origin")]
+    #[serde(default = "jobs::default_origin")]
     origin: String,
 }
 
@@ -371,13 +364,6 @@ async fn open_sequence(State(st): S, Json(req): Json<OpenSequence>) -> ApiResult
     // The engine holds one compiled timeline, so opening a sequence is a reload.
     let reloaded = preview::reload(&st).await.is_ok();
     Ok(Json(json!({ "current": current, "preview_reloaded": reloaded })))
-}
-
-/// A project document a client holds — a script's own, of any version — in the form this daemon
-/// stores one.
-async fn canonical_project(body: String) -> Result<Response, ApiError> {
-    let text = kuma_core::canonical(&body).map_err(ApiError::bad_request)?;
-    Ok(([(header::CONTENT_TYPE, "application/json")], text).into_response())
 }
 
 async fn schema() -> Json<Value> {
@@ -425,7 +411,7 @@ struct ApplyDesignSystem {
 /// Copy a design system of the project's libraries into its `design-system/`.
 async fn apply_design_system(State(st): S, Path(id): Path<String>, body: Option<Json<ApplyDesignSystem>>) -> ApiResult {
     let force = body.is_some_and(|b| b.0.force);
-    Ok(Json(blocking(move || crate::libraries::apply_design_system(&st, &id, force)).await?.map_err(bad_request_err)?))
+    Ok(Json(blocking(move || crate::libraries::apply_design_system(&st, &id, force)).await?.map_err(edit_or_bad_request)?))
 }
 
 /// Read the libraries again — the list of added ones included — and answer as `libraries`.
@@ -442,7 +428,7 @@ async fn rescan_libraries(State(st): S) -> ApiResult {
 struct LibraryPath {
     /// A folder (relative to the project, or absolute).
     path: PathBuf,
-    #[serde(default = "default_origin")]
+    #[serde(default = "jobs::default_origin")]
     origin: String,
 }
 
@@ -455,25 +441,21 @@ async fn add_library(State(st): S, Json(req): Json<LibraryPath>) -> ApiResult {
         Ok(json!({ "library": library, "revision": revision }))
     })
     .await?
-    .map_err(bad_request_err)?;
+    .map_err(edit_or_bad_request)?;
     Ok(Json(out))
 }
 
 /// Stop naming a library in this project, as one edit.
 async fn remove_library(State(st): S, Json(req): Json<LibraryPath>) -> ApiResult {
-    let revision = blocking(move || crate::libraries::remove(&st, &req.path.to_string_lossy(), &req.origin)).await?.map_err(bad_request_err)?;
+    let revision = blocking(move || crate::libraries::remove(&st, &req.path.to_string_lossy(), &req.origin)).await?.map_err(edit_or_bad_request)?;
     Ok(Json(json!({ "revision": revision })))
-}
-
-fn bad_request_err(e: anyhow::Error) -> ApiError {
-    ApiError::bad_request(format!("{e:#}"))
 }
 
 /// A bad request, except an edit refusal, which keeps its 409/422.
 fn edit_or_bad_request(e: anyhow::Error) -> ApiError {
     match e.downcast::<EditError>() {
         Ok(edit) => ApiError::from(edit),
-        Err(other) => bad_request_err(other),
+        Err(other) => ApiError::bad_request(format!("{other:#}")),
     }
 }
 
@@ -486,13 +468,8 @@ struct CopyBlueprint {
 /// Copy a blueprint into the project, without an edit.
 async fn copy_blueprint(State(st): S, Path(id): Path<String>, body: Option<Json<CopyBlueprint>>) -> ApiResult {
     let folder = body.and_then(|b| b.0.folder);
-    let overlay = blocking(move || crate::overlays::copy_blueprint(&st, &id, folder.as_deref())).await?.map_err(bad_request_err)?;
+    let overlay = blocking(move || crate::overlays::copy_blueprint(&st, &id, folder.as_deref())).await?.map_err(edit_or_bad_request)?;
     Ok(Json(json!({ "overlay": overlay })))
-}
-
-async fn lint_blueprint(State(st): S, Path(id): Path<String>) -> ApiResult {
-    let report = blocking(move || crate::overlays::lint_blueprint(&st, &id)).await?.map_err(bad_request_err)?;
-    Ok(Json(json!(report)))
 }
 
 /// The manifest of every overlay folder the bin uses, or why it does not load.
@@ -540,7 +517,7 @@ struct OverlayPath {
 }
 
 async fn lint_overlay(State(st): S, Query(q): Query<OverlayPath>) -> ApiResult {
-    let report = blocking(move || crate::overlays::lint_overlay(&st, &q.path)).await?.map_err(bad_request_err)?;
+    let report = blocking(move || crate::overlays::lint_overlay(&st, &q.path)).await?.map_err(edit_or_bad_request)?;
     Ok(Json(json!(report)))
 }
 
@@ -551,7 +528,7 @@ struct ImportOverlay {
     how: crate::overlays::Import,
     #[serde(default)]
     base_revision: Option<u64>,
-    #[serde(default = "default_origin")]
+    #[serde(default = "jobs::default_origin")]
     origin: String,
 }
 
@@ -564,7 +541,7 @@ async fn import_overlay(State(st): S, Json(req): Json<ImportOverlay>) -> ApiResu
 #[derive(Deserialize)]
 struct MakeUnique {
     bin: String,
-    #[serde(default = "default_origin")]
+    #[serde(default = "jobs::default_origin")]
     origin: String,
 }
 
@@ -582,7 +559,7 @@ struct SaveBlueprint {
 }
 
 async fn save_blueprint(State(st): S, Json(req): Json<SaveBlueprint>) -> ApiResult {
-    let dir = blocking(move || crate::overlays::save_blueprint(&st, &req.bin, &req.id, req.force)).await?.map_err(bad_request_err)?;
+    let dir = blocking(move || crate::overlays::save_blueprint(&st, &req.bin, &req.id, req.force)).await?.map_err(edit_or_bad_request)?;
     Ok(Json(json!({ "dir": dir })))
 }
 
@@ -606,7 +583,7 @@ struct AddFont {
 
 /// Copy a font file in.
 async fn add_font(State(st): S, Json(req): Json<AddFont>) -> ApiResult {
-    let out = blocking(move || crate::fonts::add_font(&st, &req.path, req.shared)).await?.map_err(bad_request_err)?;
+    let out = blocking(move || crate::fonts::add_font(&st, &req.path, req.shared)).await?.map_err(edit_or_bad_request)?;
     Ok(Json(out))
 }
 
@@ -659,56 +636,34 @@ struct ThumbsReq {
 /// job.
 async fn thumbs(State(st): S, Json(asked): Json<Asked<ThumbsReq>>) -> Json<Value> {
     let (by, req) = asked.split();
-    let s2 = st.clone();
-    let id = jobs::spawn_with(st, "thumbs", Value::Null, by, move |progress| {
-        let _cache = read(&s2.cache_users);
+    started(&st, New { kind: "thumbs", asked_by: by, ..Default::default() }, move |st, progress, _| {
+        let _cache = read(&st.cache_users);
         let all = req.blueprints.is_none() && req.bins.is_none();
         let wants = |list: &Option<Vec<String>>, id: &String| all || list.as_ref().is_some_and(|l| l.contains(id));
-        let blueprints = read(&s2.blueprints).loaded.clone();
-        let wanted: Vec<_> = blueprints.iter().filter(|(id, _)| wants(&req.blueprints, id)).collect();
-        // Every overlay bin entry too, rendered with its own vars.
-        let entries: Vec<(String, String, serde_json::Map<String, Value>)> = read(&s2.project)
-            .bin
-            .iter()
-            .filter(|(id, _)| wants(&req.bins, id))
-            .filter_map(|(id, item)| match &item.source {
-                BinSource::Overlay { overlay, vars } => Some((id.clone(), overlay.clone(), vars.clone())),
-                _ => None,
-            })
-            .collect();
-        let n = (wanted.len() + entries.len()).max(1);
-        let mut done = Vec::new();
-        let empty = serde_json::Map::new();
-        // A still and a moving preview of the same thing.
-        for (i, (id, (dir, manifest))) in wanted.iter().enumerate() {
-            progress(((i * 100) / n) as u8, &format!("thumbnail {id}"));
-            let out = dir.join("thumb.png");
-            s2.baker.thumbnail(dir, manifest, &empty, &out).map_err(|e| anyhow::anyhow!("{id}: {e}"))?;
-            let motion = dir.join("preview.webp");
-            let preview = s2.baker.preview(dir, manifest, &empty, &motion);
-            done.push(json!({ "blueprint": id, "thumb": out, "preview": preview.as_ref().ok().map(|_| motion), "preview_error": preview.err().map(|e| e.to_string()) }));
+        // What to draw: which key names it, its id, folder, manifest and vars, its still and its preview.
+        let mut wanted = Vec::new();
+        for (id, (dir, manifest)) in read(&st.blueprints).loaded.iter().filter(|(id, _)| wants(&req.blueprints, id)) {
+            wanted.push(("blueprint", id.clone(), dir.clone(), manifest.clone(), serde_json::Map::new(), dir.join("thumb.png"), dir.join("preview.webp")));
         }
-        for (i, (id, overlay, vars)) in entries.iter().enumerate() {
-            progress((((wanted.len() + i) * 100) / n) as u8, &format!("thumbnail {id}"));
+        let project = read(&st.project).clone();
+        for (id, item) in project.bin.iter().filter(|(id, _)| wants(&req.bins, id)) {
+            let BinSource::Overlay { overlay, vars } = &item.source else { continue };
             // An entry whose folder is broken has nothing to show; validation says why.
-            let Ok(r) = crate::overlays::resolve(&s2, overlay) else { continue };
-            let out = bin_asset_path(&s2, id, "png");
-            s2.baker.thumbnail(&r.dir, &r.manifest, vars, &out).map_err(|e| anyhow::anyhow!("{id}: {e}"))?;
-            let motion = bin_asset_path(&s2, id, "webp");
+            let Ok(r) = crate::overlays::resolve(st, overlay) else { continue };
+            wanted.push(("bin", id.clone(), r.dir, r.manifest, vars.clone(), st.config.thumb_path(id, "png"), st.config.thumb_path(id, "webp")));
+        }
+        let mut done = Vec::new();
+        for (i, (key, id, dir, manifest, vars, still, motion)) in wanted.iter().enumerate() {
+            progress((i * 100 / wanted.len()) as u8, &format!("thumbnail {id}"));
+            st.baker.thumbnail(dir, manifest, vars, still).map_err(|e| anyhow::anyhow!("{id}: {e}"))?;
             // A preview is a nicety: an overlay whose still baked and whose animation does not
             // encode (no libwebp in this ffmpeg) must not fail the whole job.
-            let preview = s2.baker.preview(&r.dir, &r.manifest, vars, &motion);
-            done.push(json!({ "bin": id, "thumb": out, "preview": preview.as_ref().ok().map(|_| motion), "preview_error": preview.err().map(|e| e.to_string()) }));
+            let preview = st.baker.preview(dir, manifest, vars, motion);
+            done.push(json!({ *key: id, "thumb": still, "preview": preview.as_ref().ok().map(|_| motion), "preview_error": preview.err().map(|e| e.to_string()) }));
         }
-        s2.reload_blueprints();
+        st.reload_blueprints();
         Ok(json!({ "thumbs": done }))
-    });
-    Json(json!({ "job": id }))
-}
-
-/// Where a bin entry's generated still (`png`) or moving preview (`webp`) lives.
-fn bin_asset_path(st: &AppState, bin_id: &str, ext: &str) -> PathBuf {
-    st.config.thumb_path(bin_id, ext)
+    })
 }
 
 /// A bin entry's still (`thumb.png`) or moving preview (`preview.webp`), both generated by the
@@ -725,7 +680,7 @@ async fn bin_asset(State(st): S, Path((id, file)): Path<(String, String)>) -> Re
         "peaks.json" | "strip.json" => return media_view(st, id, file).await,
         _ => return Err(ApiError::not_found("not found")),
     };
-    file_response(&bin_asset_path(&st, &id, ext))
+    file_response(&st.config.thumb_path(&id, ext))
 }
 
 /// A media entry's file, for the editor's viewer to play.
@@ -758,7 +713,7 @@ async fn media_view(st: Arc<AppState>, id: String, file: String) -> Result<Respo
         _ => return Err(ApiError::not_found("not a media entry")),
     };
     let src = jobs::resolve_path(&st, std::path::Path::new(&path));
-    let out = bin_asset_path(&st, &id, &file);
+    let out = st.config.thumb_path(&id, &file);
     let target = out.clone();
     blocking(move || -> Result<(), String> {
         let source = src.to_string_lossy().into_owned();
@@ -781,7 +736,7 @@ async fn media_view(st: Arc<AppState>, id: String, file: String) -> Result<Respo
         } else {
             let jpg = scratch(".jpg")?;
             let strip = kuma_overlay::filmstrip(&src, &meta, kind == kuma_core::MediaKind::Image, jpg.path())?;
-            jpg.persist(bin_asset_path(&st, &id, "strip.jpg")).map_err(|e| e.to_string())?;
+            jpg.persist(st.config.thumb_path(&id, "strip.jpg")).map_err(|e| e.to_string())?;
             json!({ "source": source, "strip": strip })
         };
         let tmp = scratch(".json")?;
@@ -807,17 +762,6 @@ fn current(out: &std::path::Path, source: &str, stamp: std::time::SystemTime) ->
 // ---------- assets ----------
 
 #[derive(Deserialize)]
-struct PathQuery {
-    path: PathBuf,
-}
-
-async fn probe_media(State(st): S, Query(q): Query<PathQuery>) -> ApiResult {
-    let p = jobs::resolve_path(&st, &q.path);
-    let pr = blocking(move || kuma_overlay::probe(&p)).await?.map_err(ApiError::bad_request)?;
-    Ok(Json(json!({ "kind": pr.kind, "meta": pr.meta })))
-}
-
-#[derive(Deserialize)]
 struct AddMedia {
     /// One file, or a folder.
     #[serde(default)]
@@ -837,7 +781,7 @@ struct AddMedia {
     parent: Option<String>,
     #[serde(default)]
     base_revision: Option<u64>,
-    #[serde(default = "default_origin")]
+    #[serde(default = "jobs::default_origin")]
     origin: String,
 }
 
@@ -857,7 +801,7 @@ struct Reprobe {
     bins: Option<Vec<String>>,
     #[serde(default)]
     base_revision: Option<u64>,
-    #[serde(default = "default_origin")]
+    #[serde(default = "jobs::default_origin")]
     origin: String,
 }
 
@@ -868,16 +812,26 @@ async fn reprobe_media(State(st): S, Json(req): Json<Reprobe>) -> ApiResult {
 }
 
 /// Speech to text on a media entry, as a job.
-async fn transcribe(State(st): S, Json(asked): Json<Asked<TranscribeRequest>>) -> Json<Value> {
+async fn transcribe(State(st): S, Json(asked): Json<Asked<TranscribeRequest>>) -> ApiResult {
     // The job's origin is its edit's too.
     let (by, origin, mut req) = asked.split_with_origin();
     req.origin = origin;
-    let s2 = st.clone();
+    // One that is refused says so now, whatever is waiting.
+    let (s2, asked) = (st.clone(), req.clone());
+    let lane = blocking(move || jobs::transcribable(&s2, &asked).is_ok()).await?.then_some(Lane::Transcriptions);
     let params = json!({ "bin": req.bin, "clip": req.clip });
-    Json(json!({ "job": jobs::spawn_cancellable_while_queued(st, "transcribe", params, by, move |progress, cancel| jobs::transcribe_in_turn(&s2, &req, progress, cancel)) }))
+    Ok(started(&st, New { kind: "transcribe", params, asked_by: by, cancellable: true, lane }, move |st, progress, cancel| jobs::transcribe(st, &req, progress, cancel)))
 }
 
 // ---------- jobs ----------
+
+/// Start a job, and answer with its id.
+fn started<F>(st: &Arc<AppState>, new: New, f: F) -> Json<Value>
+where
+    F: FnOnce(&Arc<AppState>, &dyn Fn(u8, &str), &AtomicBool) -> anyhow::Result<Value> + Send + 'static,
+{
+    Json(json!({ "job": jobs::spawn(st, new, f) }))
+}
 
 /// `jobs::render_target` off the async threads: it can try a hardware encoder.
 async fn target(st: &Arc<AppState>, req: &RenderRequest) -> Result<(String, &'static kuma_mlt::ExportPreset, PathBuf), ApiError> {
@@ -895,9 +849,7 @@ async fn render(State(st): S, Json(asked): Json<Asked<RenderRequest>>) -> ApiRes
     });
     req.sequence = Some(sequence);
     req.output = Some(output);
-    let s2 = st.clone();
-    let id = jobs::spawn_cancellable(st, "render", params, by, move |progress, cancel| jobs::render(&s2, &req, progress, cancel));
-    Ok(Json(json!({ "job": id })))
+    Ok(started(&st, New { kind: "render", params, asked_by: by, cancellable: true, lane: Some(Lane::Renders) }, move |st, progress, cancel| jobs::render(st, &req, progress, cancel)))
 }
 
 /// Where a render would write and what it would replace — a file there, or unfinished renders to
@@ -919,69 +871,51 @@ struct BakeReq {
 
 async fn bake(State(st): S, Json(asked): Json<Asked<BakeReq>>) -> Json<Value> {
     let (by, req) = asked.split();
-    let s2 = st.clone();
-    let id = jobs::spawn_cancellable(st, "bake", json!({ "clips": req.clips }), by, move |progress, cancel| {
-        // A cancellable job reads `queued` until it reports; this one never waits a turn.
-        progress(0, "starting");
-        let project = read(&s2.project).clone();
-        let (bakes, warnings) = jobs::bake_all(&s2, &project, req.clips.as_deref(), progress, Some(cancel))?;
+    started(&st, New { kind: "bake", params: json!({ "clips": req.clips }), asked_by: by, cancellable: true, lane: None }, move |st, progress, cancel| {
+        let project = read(&st.project).clone();
+        let (bakes, warnings) = jobs::bake_all(st, &project, req.clips.as_deref(), progress, Some(cancel))?;
         // How many, not which: a whole project's list is thousands of tokens nobody reads.
         Ok(json!({ "baked": bakes.len(), "warnings": warnings }))
-    });
-    Json(json!({ "job": id }))
+    })
 }
 
-/// Synchronous: sampling is what the agent waits on.
-async fn sample(State(st): S, Json(req): Json<SampleRequest>) -> ApiResult {
-    Ok(Json(blocking(move || jobs::sample(&st, &req, &|_, _| {}, None)).await??))
-}
-
-/// The same sample as a job, for a caller that must not block on the bakes it needs.
+/// Sampled frames, as a job: the bakes it needs can take minutes.
 async fn sample_job(State(st): S, Json(asked): Json<Asked<SampleRequest>>) -> Json<Value> {
     let (by, req) = asked.split();
-    let s2 = st.clone();
     // The sequence it samples, the master unless named, so the queue can say so.
     let sequence = req.overlay.is_none().then(|| req.sequence.clone().unwrap_or_else(|| read(&st.project).master.clone()));
     let params = json!({ "sequence": sequence, "overlay": req.overlay, "times": req.times, "t0": req.t0, "t1": req.t1, "rect": req.rect, "before": req.before });
-    let id = jobs::spawn_cancellable(st, "sample", params, by, move |progress, cancel| {
-        progress(0, "starting");
-        jobs::sample(&s2, &req, progress, Some(cancel))
-    });
-    Json(json!({ "job": id }))
+    started(&st, New { kind: "sample", params, asked_by: by, cancellable: true, lane: None }, move |st, progress, cancel| jobs::sample(st, &req, progress, Some(cancel)))
 }
 
 /// How loud a sequence is, as a cancellable job.
 async fn measure_audio(State(st): S, Json(asked): Json<Asked<MeasureRequest>>) -> Json<Value> {
     let (by, req) = asked.split();
-    let s2 = st.clone();
     let params = json!({ "sequence": req.sequence, "mute": req.mute, "solo": req.solo });
-    Json(json!({ "job": jobs::spawn_cancellable(st, "measure", params, by, move |progress, cancel| jobs::measure_audio(&s2, &req, progress, cancel)) }))
+    started(&st, New { kind: "measure", params, asked_by: by, cancellable: true, lane: None }, move |st, progress, cancel| jobs::measure_audio(st, &req, progress, cancel))
 }
 
 /// Line mic recordings up with their camera clips, as a cancellable job.
 async fn sync_audio(State(st): S, Json(asked): Json<Asked<crate::sound::SyncRequest>>) -> Json<Value> {
     let (by, origin, mut req) = asked.split_with_origin();
     req.origin = origin;
-    let s2 = st.clone();
     let params = json!({ "pairs": req.pairs, "dry_run": req.dry_run });
-    Json(json!({ "job": jobs::spawn_cancellable(st, "sync-audio", params, by, move |progress, cancel| crate::sound::sync(&s2, &req, progress, cancel)) }))
+    started(&st, New { kind: "sync-audio", params, asked_by: by, cancellable: true, lane: None }, move |st, progress, cancel| crate::sound::sync(st, &req, progress, cancel))
 }
 
 /// Bring an entry to a loudness by its `volume`, as a cancellable job.
 async fn normalize_audio(State(st): S, Json(asked): Json<Asked<crate::sound::NormalizeRequest>>) -> Json<Value> {
     let (by, origin, mut req) = asked.split_with_origin();
     req.origin = origin;
-    let s2 = st.clone();
     let params = json!({ "bin": req.bin, "target": req.target });
-    Json(json!({ "job": jobs::spawn_cancellable(st, "normalize-audio", params, by, move |progress, cancel| crate::sound::normalize(&s2, &req, progress, cancel)) }))
+    started(&st, New { kind: "normalize-audio", params, asked_by: by, cancellable: true, lane: None }, move |st, progress, cancel| crate::sound::normalize(st, &req, progress, cancel))
 }
 
 /// How loud one source is and where it is quiet, as a cancellable job.
 async fn measure_media(State(st): S, Json(asked): Json<Asked<MediaMeasureRequest>>) -> Json<Value> {
     let (by, req) = asked.split();
-    let s2 = st.clone();
     let params = json!({ "bin": req.bin, "path": req.path, "range": req.range });
-    Json(json!({ "job": jobs::spawn_cancellable(st, "measure-media", params, by, move |progress, cancel| jobs::measure_media(&s2, &req, progress, cancel)) }))
+    started(&st, New { kind: "measure-media", params, asked_by: by, cancellable: true, lane: None }, move |st, progress, cancel| jobs::measure_media(st, &req, progress, cancel))
 }
 
 async fn cache_usage(State(st): S) -> ApiResult {
@@ -997,9 +931,7 @@ struct PruneReq {
 /// A job: it waits for renders using the cache.
 async fn cache_prune(State(st): S, Json(asked): Json<Asked<PruneReq>>) -> Json<Value> {
     let (by, req) = asked.split();
-    let s2 = st.clone();
-    let id = jobs::spawn_with(st, "prune", json!({ "all": req.all }), by, move |progress| Ok(json!(crate::cache::prune(&s2, req.all, progress)?)));
-    Json(json!({ "job": id }))
+    started(&st, New { kind: "prune", params: json!({ "all": req.all }), asked_by: by, ..Default::default() }, move |st, progress, _| Ok(json!(crate::cache::prune(st, req.all, progress)?)))
 }
 
 #[derive(Deserialize)]
@@ -1013,7 +945,7 @@ struct SnapshotQuery {
 async fn snapshot(State(st): S, Query(q): Query<SnapshotQuery>) -> Result<Response, ApiError> {
     // Same overlay scope as the engine preview this stands in for.
     let req = SampleRequest { t0: q.t, width: q.width, overlays: jobs::OverlayScope::Nested, sequence: Some(st.current_sequence()), ..Default::default() };
-    let samples = blocking(move || jobs::sample_frames(&st, &req, &|_, _| {}, None)).await??;
+    let (samples, _) = blocking(move || jobs::sample_frames(&st, read(&st.project).clone(), &req, &|_, _| {}, None)).await??;
     let bytes = std::fs::read(&samples[0].path).map_err(|e| anyhow::anyhow!(e))?;
     Ok(([(header::CONTENT_TYPE, "image/png"), (header::CACHE_CONTROL, "no-store")], bytes).into_response())
 }

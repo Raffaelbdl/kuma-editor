@@ -53,8 +53,14 @@ describe("a reversed clip on the timeline", { skip: why ? `skipping: ${why}` : f
     // end cuts off, nor one the dissolve (10.5 to 11.5) blends.
     const tiles = drawn.map((f) => { const c = CLIPS.find((c) => c.id === f.id); return { ...f, t: c.start + f.at * (c.end - c.start) }; })
       .filter((f, i) => i % 2 === 0 && f.at < 1 && !(f.t > 10.5 && f.t < 11.5));
-    const { samples, error } = await fetch(`${url}/api/sample`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ t0: 0, times: tiles.map((f) => f.t) }) }).then((r) => r.json());
-    assert.ok(samples, error);
+    const asked = await fetch(`${url}/api/sample/job`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ t0: 0, times: tiles.map((f) => f.t) }) }).then((r) => r.json());
+    let job;
+    do {
+      await new Promise((r) => setTimeout(r, 50));
+      job = await fetch(`${url}/api/jobs/${asked.job}`).then((r) => r.json());
+    } while (job.state === "running");
+    assert.equal(job.state, "done", job.message);
+    const { samples } = job.result;
     const shown = samples.map((s) => step(spawnSync("ffmpeg", ["-v", "error", "-i", s.path, "-f", "rawvideo", "-pix_fmt", "gray", "-"]).stdout[2080]));
     const say = (steps) => tiles.map((f, i) => `${f.id}@${f.t.toFixed(2)}:${steps[i]}`);
     assert.ok(new Set(tiles.map((f) => f.id)).size === CLIPS.length && new Set(shown).size > 2, say(shown).join(" "));
@@ -67,6 +73,8 @@ describe("a reversed clip on the timeline", { skip: why ? `skipping: ${why}` : f
       const px = w.getContext("2d").getImageData(0, 0, w.width, w.height).data;
       return [0.25, 0.75].map(f => { let n = 0; for (let y = 0; y < w.height; y++) if (px[(y * w.width + Math.floor(f * w.width)) * 4 + 3]) n++; return n > 0; });
     })()`);
+    // Drawn once the peaks are in, after the clip itself.
+    await page.until(`(() => { const w = document.querySelector('.clip[data-id="back"] canvas.wave'); return w.getContext("2d").getImageData(0, 0, w.width, w.height).data.some(Boolean); })()`);
     assert.deepEqual(await loud("back"), [false, true]);
     assert.deepEqual(await loud("plain"), [false, false]);
   });
